@@ -4830,3 +4830,7 @@ In mirrored two-core, 8 GiB CPU runs, median redraw frame-body times fell by 8.2
 ## Auto Colliders reference protocol (0934)
 
 Compare matched cold and warm previews, manual edits and 90-step Jolt replays on the same machine in a Hub window. The driver excludes five warmups and retains 30 iterations for median and nearest-rank p95. Report process peak working set and part count with each series. Reduced builds leave Jolt unavailable. The protocol supplies no measured release claim.
+
+## Round 1250 — Live Link load and visible latency
+
+The [capture guide](../tools/artist126/perf/README.md) covers the workload matrix, evidence fields, and per-destination timing and final accuracy checks.

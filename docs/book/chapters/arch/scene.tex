@@ -94,8 +94,7 @@ fixture measures a specified landing with a two-bone leg. It cannot establish co
 \section{Undo}
 \code{UndoState} snapshots the scene graph after each finished interaction (\code{commit\_undo}, with a label the
 History window lists); meshes are shared and copied on first write; a sculpt or paint stroke is a lighter delta step of
-the vertices or the 64$\times$64 texture tiles it touched (\adr{0074}, \adr{0081}); the Draw tab's paper and the reference
-board keep histories of their own. Vertex groups and custom normals are mended by position at each commit so a
+the vertices or the 64$\times$64 texture tiles it touched (\adr{0074}, \adr{0081}); the reference board keeps a history of its own. Vertex groups and custom normals are mended by position at each commit so a
 topology change does not lose them (\adr{0024}). Undo covers the scene, materials, textures and clips as one step per
 operation (Q-05), and the budget of kept steps is bytes, oldest out (\adr{0026}).
 
@@ -153,6 +152,32 @@ the piece is added or cut, kept by a key of numbers and modifiers (never the pla
 not one closed solid is refused with the reason in the status. The order is piece stacks, the pieces combined, the
 Blockout's stack.
 
-Every part is reachable from the console (\code{blockout new | add | draw | set | join | bake | \ldots}) and from the
+\paragraph{Editable sections and linked meshes.}
+\code{Editor::build\_blockout\_review} runs a proposed operation on a scene copy. Select pieces
+from one Blockout to group them within their original hierarchy. For whole Blockouts the editable
+join preserves the visible surfaces, UVs, material assignments and handles. Inspect the preview
+before applying it. The default origin uses the evaluated bounds. A volume centre requires a
+reliable closed volume (\adr{0244}).
+
+\ui{Convert to Editable Mesh} keeps the source Blockout hidden and linked. The Inspector's
+\ui{Shared boundary sync} offers Smart, Automatic and Manual modes on linked Blockouts.
+Use \ui{Check Seams} to inspect the boundary and lock selected faces or edges in Edit Mode when
+protecting a manual change. The link gives the editor a source for later changes to adjacent rooms.
+See \code{editor/blockout\_conversion.cpp}.
+
+Blockout tools are reachable from the console (\code{blockout new | add | draw | set | join | bake | \ldots}) and from the
 interface (B-03), and each has a test in the \code{blockout} groups named for what the user sees; the stress section
 \code{blockout} measures the interiors of 100 and 400 pieces.
+
+\section{Surface decals}
+A \code{SurfaceDecal} stores the target identifiers, source images, projector transform and
+channel settings (\adr{0251}, \adr{0252}). The projection clips triangles from the evaluated
+surface. A wrapped decal uses a separate mesh. A UV decal composites onto derived material maps
+and keeps the host's original data. Both paths share the projected triangles, so the receiver
+can use ordinary meshes and materials.
+
+For a mark that moves after a mesh edit, inspect the saved surface anchor. A frozen wrap holds its
+last visible patch. An ambiguous attachment needs review. For a UV bake, inspect the chart first.
+Two triangles sharing a diagonal can touch exactly at its endpoints. The overlap test in
+\code{image/decal\_bake.cpp} checks that contact before evaluating the signed area, since fused
+arithmetic can give a shared endpoint a tiny residual.

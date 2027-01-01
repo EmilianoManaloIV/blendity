@@ -1,6 +1,17 @@
 \chapter{The editor}
 \label{ch:editor}
 
+\section{Opening a project}
+Interactive startup resolves the project before constructing the editor. In \code{src/app/startup\_route.h},
+\code{startup::route} takes a named project or scene directly to the resolver. A launch without a target
+opens the Projects window in the Hub. The resolver distinguishes opening here, handing the request to
+another editor, cancelling and reporting an error. After a recovery choice, it rebuilds the arguments from
+the resolved paths so an earlier scene argument cannot override that choice.
+
+The Hub checks the project root and the available editor installations in \code{hub\_open.cpp}.
+A saved project may name a specific editor version. When inspecting a failed launch, check the resolved
+project and scene paths and the selected installation before investigating scene loading.
+
 \section{The toolkit}
 \code{editor/ui.*} is an immediate-mode toolkit (\code{ui::Context}): buttons, fields with expressions (\code{+=1},
 \code{*=2}, \code{L(0,10)}, \code{R(0,1)}), dropdowns, colour fields and the Color window, popups, menus, tooltips,
@@ -15,10 +26,10 @@ split, out of the editor for a window of its own on any display (\adr{0059}); a 
 (the tool groups a stage shows, \adr{0027}), and the user's layouts and the whole arrangement go into a
 \code{.blendity-ui} file. The module registry (\code{editor/modules.cpp}, \adr{0073}) is one row per window kind: title,
 icon, group, the stages it belongs to, whether a second window may hold one, whether its group folds, its shortcut.
-The 26 windows are Scene, Game, Hierarchy, Inspector, Project, Console, Learn, Research (retired), Profiler, Render, UV
-Editor, Materials, Modeling Tools, Lighting, Textures, Rigging, Animation, Sequencer, Live Link, Editing, My Tools,
-Draw, Layers, History, Board and Avatar; the tab strips, the Window menu, the layouts and the tests read the registry,
-so a new window is one row.
+The registry includes Version Control and Network alongside the scene, asset and modeling windows.
+Draw and Layers retain their old identifiers for layout compatibility. The 2D Drawing editor retired
+in 1.2.7 (\adr{0255}). Board and Sequencer can still display saved drawings. The compatibility renderer
+supplies thumbnails and exports. The Blockout construction tools and texture painting remain available.
 
 \section{Keymaps, feels and the modal pattern}
 \code{editor/keymap.cpp}: \code{shortcut\_actions()} lists every action (id, label, category, context);
@@ -33,11 +44,9 @@ Space, the pen's button or a finger held still, with a set per mode the user fil
 Assign Shortcut give any command a button or a key (\adr{0069}).
 
 \section{Tools}
-The Scene view runs the active tool each frame: the Draw tools with SketchUp inference and guides (\code{draw\_tool.cpp}; the Materials window's preview spheres are
-Blinn--Phong \cite{Phong1975}),
-the Knife, Push/Pull as a modal operator, G / R / S (\code{modal\_transform.cpp}), the gizmo with Shift-extrude and
-origin editing, the sketch pen with its guides, canvases and the camera solved from the perspective guide
-(\adr{0063}--\adr{0067}, \cite{Igarashi1997Interactive, Chen2013Sweep, Gryaditskaya2020Lifting}), Sculpt Mode
+The Scene view runs the active tool each frame. The tools include Blockout construction, the Knife,
+Push/Pull as a modal operator, G / R / S (\code{modal\_transform.cpp}), the gizmo with Shift-extrude
+and origin editing, and Sculpt Mode
 (\adr{0074}--\adr{0078}, \cite{Jacobson2013Robust, Gibson1998Constrained, Huang2018Quadriflow}), Paint Mode by
 projection (\adr{0081}, \cite{Baxter2004Impasto}), Weight Paint, Strokes and Scatter (\adr{0084}), Puppet Posing's
 handles with a learned pose prior and exact IK (\adr{0087}, \cite{Oreshkin2022Protores}), and the VR View's

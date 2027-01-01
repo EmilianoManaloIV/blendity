@@ -34,20 +34,15 @@ Blendity > **Uninstall**. Your projects are kept.
 <summary><b>Mac</b></summary>
 
 1. Double-click **`Blendity-macos.dmg`** in your Downloads.
-2. In the window that opens, drag the **Blendity** icon onto the **Applications** folder, then close the window.
-3. Open **Applications** and double-click **Blendity**.
+2. In the window that opens, drag the **Blendity 1.2.7** icon onto the **Applications** folder, then close the window.
+3. Open **Applications** and double-click **Blendity 1.2.7**.
 4. The first time, macOS says it can't check that the app is free of malware (Blendity isn't signed with a paid
    Apple certificate yet):
    - **macOS 15 (Sequoia) or newer:** click **Done**. Open **System Settings > Privacy & Security**, scroll down to
      "Blendity was blocked..." and click **Open Anyway**, then **Open Anyway** again and enter your Mac's password.
    - **macOS 14 or older:** right-click (or Control-click) Blendity in Applications, choose **Open**, then **Open**.
 
-   You only do this once. **If macOS says Blendity "is damaged":** open the **Terminal** app, paste this line and
-   press Return, then open Blendity again:
-
-   ```bash
-   xattr -dr com.apple.quarantine /Applications/Blendity.app
-   ```
+   If macOS reports a damaged application, stop and download a fresh copy from the release page.
 
 **To uninstall:** drag Blendity from Applications to the Bin.
 </details>

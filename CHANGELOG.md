@@ -1,5 +1,5805 @@
 # Changelog
 
+## Blendity 1.2.7
+
+- **Projects.** Start in the Hub, choose an editor version and migrate an older project with a backup. Review changes in the project before switching branches or resuming Live Link.
+- **Building.** Join pieces inside a Blockout, edit sections and preview repairs. Convert selected pieces into linked meshes. Use the Inspector to shape spherical rooms and hemispheres.
+- **Surfaces.** Place a decal as a transparent wrapped mesh or project it into a UV layer. Freeze the current result or keep it conforming to the surface.
+- **Live Link.** Save scene edits to synchronize them. Review mesh history and bridge replacements in the Hub and editor. Check the receiving shader when lighting moving objects with VRChat Light Volumes.
+- **Workspace.** The Board keeps existing artwork available as a reference. The separate 2D Draw and Layers windows have been retired. Room placement and mesh modeling tools remain available.
+
+See the [User Guide](docs/Blendity-User-Guide.pdf) for the steps and [Architecture and Engineering](docs/Blendity-Architecture.pdf) for the implementation. The development notes below also cover changes since the previous 1.2.3 documentation update.
+
+## 2026-12-31 (round 1714): Keep mesh history usable in deep Windows folders
+
+**Fixed** Live Link now uses extended Windows paths for mesh snapshots and frozen revisions after validating the cache directory. This lets Windows open the full hash filenames in nested project and preferences folders.
+
+**Checked** Added a regression for a binary backup beyond 260 characters, including reopening, verifying the hash and expiring the last copy. The existing damaged-blob tests use native paths so they can still exercise recovery in deep folders. Windows Full and Lite each passed 4,979 checks at the CI path length. Both paired delivery cases passed 45 checks on Full. After independent review, a separate index retention assertion passed in the 60-check Full group and 4,980-check Linux run.
+
+## 2026-12-31 (round 1713): Publish the 1.2.7 reading list
+
+**Changed** Updated the project overview and both book credits for 1.2.7. The download table points to the stable installers and both books. The release notes explain how to start with an existing project and where to check the limits of Live Link.
+
+**Checked** The release documentation uses the version from VERSION and the asset names from packaging/publish_release.sh.
+
+## 2026-12-31 (round 1712): Update the architecture book for 1.2.7
+
+**Changed** Describe project startup, linked Blockout sections, editable decals and the retired 2D editor. The Live Link diagram follows the saved scene through delivery and paired engine references.
+
+**Checked** Compared the book with the startup resolver, editor controls, decal projection and saved-scene sender. Verified the lighting and animation limits against the bridge sources. The Hub checks the compiled books.
+
+## 2026-12-31 (round 1711): Update the User Guide for Blendity 1.2.7
+
+**Changed** The guide covers project migration, joining and converting Blockout pieces, surface decals and Live Link on save. It explains how to use older drawings and removes instructions for the retired 2D editor.
+
+**Checked** Compared workflows with editor controls and bridge code. Checked the cover version, braces and nested environments across the User Guide sources. The Hub verifies both PDFs.
+
+## 2026-12-31 (round 1710): Use the opened project path for recovery tests
+
+**Fixed** Connected mesh recovery tests now use the canonical project path that Hub opens. A temporary folder alias could give the test receiver a different history directory from the one holding the selected revision.
+
+**Checked** Reproduced six macOS preview failures with a Linux scratch folder alias. Each test now checks the shared cache path before verifying the original mesh, preview bytes and recovery receipts. The combined Hub tests passed 1,226 checks on Windows Full and 1,228 each on Linux with direct and aliased paths.
+
+## 2026-12-31 (round 1709): Disable libraries through a preferences folder alias
+
+**Fixed** The Hub now resolves the preferences folder consistently when listing installed editors and disabling downloaded libraries. An alias such as macOS /var could previously prevent the Hub from moving the archive aside.
+
+**Checked** The installation test verifies the resolved library path, cancellation, retention of the original archive contents and preservation of the launcher. The Hub reproduced the original failures through a Linux path alias. The combined Hub tests passed 1,226 checks on Windows Full and 1,228 each under direct and aliased Linux test roots.
+
+## 2026-12-31 (round 1708): Check Unity bridge inspection progress before polling
+
+**Fixed** The preview test now reads the progress toast immediately. Advancing a frame first could let a fast inspection publish its final report before the test read the toast.
+
+**Checked** The test requires a pending job, the exact inspection text, a successful preview report and an absent package. Linux job 164374755658 exposed the timing issue. Five consecutive runs passed on each of Windows Full and Linux with real bridge files (38 checks per run).
+
+## 2026-12-31 (round 1707): Place the test window inside the decal
+
+**Fixed** The architectural decal test now sets the window centre explicitly. Automatic placement had already moved it clear of the door, so adding a second offset placed most of the window beyond the sign.
+
+**Checked** Linux job 164361935031 measured 1.90 square metres through the door and clipped window, then 2.62 after the resize. These match the recorded positions. The corrected test checks both opening positions and both sides of the wall after resizing. The combined Room and decal checks passed on Windows Full (688) and Linux (709), including optimized Linux UV arithmetic.
+
+## 2026-12-31 (round 1706): Preserve shared decal UV edges
+
+**Fixed** Recognize exact UV endpoint contact before evaluating the signed area. Fused arithmetic can otherwise give a shared endpoint a small nonzero area.
+
+**Checked** Added a regression for a diagonal with unequal coordinate scales, true overlap, generated chart bounds and an invalid source image. The unchanged tiled-wall test retains its sampled brick and source preservation checks. The combined Room and decal checks passed on Windows Full (688) and Linux (709), including optimized Linux UV arithmetic.
+
+## 2026-12-31 (round 1705): Keep Room clicks available and let lessons start fresh
+
+**Fixed** Plain notices no longer take a corner click during Room placement. Repeating the window and door lessons starts a separate Blockout for the new opening.
+
+**Added** Use `blockout draw room new at <x y z> normal <x y z> size <width depth height>` to start a separate Blockout at the specified surface.
+
+**Checked** Reproduced the original missed corner and occupied wall in the Linux tests. Added checks for a click over a warning, a rejected room, independent Blockouts and undo. The combined Room and decal checks passed on Windows Full (688) and Linux (709), including optimized Linux UV arithmetic.
+
+## 2026-12-31 (round 1704): Parse decal numbers on macOS
+
+**Fixed** Decal commands use the bundled number parser on all platforms. The editor accepts decimal and scientific notation and checks the original digits and exponent for whole-number settings.
+
+**Checked** Added command tests for valid values, malformed input, range limits and unchanged undo history after a rejected entry. Windows Full and Linux each passed 6,186 decal editor checks (win1704.log and audit1650/linux1704.log). An independent decimal comparison matched 2,652 cases. macOS CI remains pending.
+
+## 2026-12-31 (round 1703): Update the manual for saved artwork
+
+**Fixed** The manual now explains how to use an existing paper on the Board or in the Sequencer. Removed instructions for retired 2D drawing controls and linked the lesson on drawing onto mesh faces. The 3D modeling, VR and texture painting examples remain available.
+
+**Checked** All 39 Learn references matched the lesson source. The manual retains all 13 numbered chapters and both incoming links checked by the editor test. The unchanged manual test passed on Windows Full (five checks in win1703.log) and Linux (audit1650/linux1702.log). Independent review approved the correction.
+
+## 2026-12-31 (round 1702): Keep control names and shortcut hints consistent
+
+**Fixed** Modeling Tools shows the current Join shortcut and omits the key when unbound. The Hub focus hint uses the same key as its input handler. The Projects page now uses Create Project alongside the New Project tab.
+
+**Changed** Updated capitalization in Blockout, Hub, Live Link, crash reports and version control. The Learn lesson matches the Spheres and Domes button.
+
+**Checked** Both HCI audits reported zero findings. The widget coverage gate passed. Native tests are pending on the joined build.
+
+## 2026-12-31 (round 1701): Verify the versioned Windows installer and Live Link handshake
+
+**Fixed** The release checks now launch each edition from its versioned folder and verify the matching scene association. The relay accepts the Blender 1.2.7 handshake and checks the baseline separately.
+
+**Checked** Five installer path tests and five local relay tests passed. Hosted installer execution is pending.
+
+## 2026-12-31 (round 1700): Keep VRChat Light Volume shading on the correct side
+
+**Asked:** Match the direction of the baked red light in the Unity and Blendity arcade views.
+
+**Fixed (task 1700, ADR 0097)**
+- Preserve the voxel columns, directional coefficients and validity data on export and import. Convert the baked rotation using the same convention as the volume transform.
+
+**Checked:** Added asymmetric voxel, texture and rotation regression checks. Hub execution and native retest pending.
+
+## 2026-12-31 (round 1699): Pack VRC Light Volumes after transfer
+
+**Fixed** Live Link now asks VRC Light Volumes 3.0.1 to pack the scene atlas after receiving a changed Blendity bake. Reconnecting also restores a missing atlas from the existing textures.
+
+**Checked** Added SDK checks for coalescing, manager ownership, atlas startup and reconnects. Verified automatic red and blue shading on a non-static curved mesh in Unity with the direct light disabled.
+
+## 2026-12-31 (round 1698): Quoted Sequencer names
+
+**Fixed** Sequencer commands now accept double quotes around clip names with spaces when renaming, retiming and removing clips.
+
+**Checked** Rename, speed and removal passed on Full, Lite and Linux alongside existing Sequencer tests.
+
+## 2026-12-31 (round 1697): Preserve saved poses during Preview
+
+**Fixed** Sequencer Preview could mark a saved scene as changed. Starting Live Link during Animation or Sequencer Preview could send the temporary pose to a new client. Scrubbing now preserves the scene's saved status. Live Link reads the saved pose while either preview is active.
+
+**Checked** Windows Full, Lite and WSL Linux passed the focused Animation, Sequencer and loopback Live Link tests. The receiving client saw saved X=2 mirrored to -2 while the editor displayed X=3.
+
+## 2026-12-31 (round 1696): Keep saved status during animation Preview
+
+**Fixed** Scrubbing a clip and returning to the original pose could leave an unsaved star. Preview now redraws the pose without changing the saved status. Inserting and recording keys still mark the scene as changed.
+
+**Checked** Windows Full, Lite and WSL Linux passed the focused Animation, Sequencer and loopback Live Link tests. The receiving client saw saved X=2 mirrored to -2 while the editor displayed X=3.
+
+## 2026-12-31 (round 1695): Scroll History in a short dock
+
+**Asked:** Keep image Undo and Redo and every scene step reachable by mouse.
+
+**Fixed (task 1695, ADR 0085 F6)**
+
+- History scrolls the whole panel when its headings and image buttons leave too little space for a scene row. Taller panels keep the headings fixed.
+
+**Checked:** Eight focused runs passed on Windows Full and Lite (279 checks each) and Linux. Includes live UI sweep, History, Editing and masks.
+
+## 2026-12-31 (round 1694): Keep edits on the last render
+
+**Asked:** Open Editing from the guide and keep its controls readable in a narrow dock.
+
+**Fixed (task 1694, ADR 0058)**
+
+- Develop the Last Render selects Editing. Reopening the same render keeps the adjustment stack, masks, Undo, Redo and comparison position. Changed pixels start a new document.
+- Preset, Before / After, Undo and Redo wrap according to the available width and the text size.
+
+**Checked:** Eight focused runs passed on Windows Full and Lite (279 checks each) and Linux. Includes live UI sweep, History, Editing and masks.
+
+## 2026-12-31 (round 1693): Update editor command coverage
+
+**Changed** The command sweep now covers decal cancellation and omits retired sketch and paper commands. Brush stress testing retains texture, vertex and weight painting. The drawing guide explains how to view existing papers.
+
+**Checked** The generated command table matches the registered verbs.
+
+## 2026-12-31 (round 1692): Retire 2D drawing input
+
+**Asked:** Remove 2D drawing and preserve saved artwork.
+
+**Changed (task 1692, ADR 0255)**
+
+- Removed the sketch and paper commands, drawing shortcuts, wheel sets, hints and the Scene and Game pen overlays. Old preferences skip retired controls and retain modeling bindings.
+- Bare draw starts Polyline. An unknown shape or a former pad command leaves the current modeling tool and its settings intact.
+- Board and Sequencer pictures use the saved artwork at thumbnail scale.
+
+**Checked:** Reviewed the dispatch and overlay paths. Replaced obsolete authoring tests in test_sketch.cpp and test_input.cpp with checks for old preferences, pen input, command rejection and surviving tools. Kept the research, serialization and edge-path tests. The hub owns build and runtime verification.
+
+**Fixed** Saving a legacy scene keeps artboards even when there are no strokes.
+
+## 2026-12-31 (round 1691): Keep saved papers as references
+
+**Asked:** Retire 2D Drawing and keep existing artwork available.
+
+**Changed (task 1691, ADR 0255)**
+
+- Boards > Add Paper and Project drops link existing files. Double-click selects the item. Board export and Sequencer cards read the saved drawing.
+- Removed New Paper Here, the two Board editing commands and the retired Learn instructions. The replacement lessons cover Scene views, reference images and paper cards in the same topic positions.
+
+**Checked:** Source review covered the menu, console, thumbnail and export paths. Replaced round 325 authoring checks and the round 391 setup with serialized paper fixtures. The hub will run the Board, assets and editor groups and installed mouse replay.
+
+## 2026-12-31 (round 1690): Retire the 2D Drawing windows
+
+**Asked:** Remove the 2D editor and keep existing arrangements usable.
+
+**Changed (task 1690, ADR 0255)**
+
+- Removed Draw and Layers from the menus, palette, layouts and custom tools. Window > Board and Reference & Planning retain the reference board.
+- Saved layouts keep the surviving tabs and their selection. Empty panes collapse. An empty main layout opens Default and an empty floating window is skipped.
+- Preserved numeric IDs for saved layouts and kept the modeling tools.
+
+**Checked:** Reviewed the layout, menu and preference paths. Added tests for legacy docks, custom tools, Board and a History Redo click. Replaced obsolete authoring expectations as recorded in task 1690. The hub owns build and runtime checks.
+
+## 2026-12-31 (round 1689): Open the selected Board paper
+
+**Fixed** Double-clicking a paper on the Board could create an extra blank file before showing the drawing. Draw now switches to the selected paper after it opens successfully. A missing or damaged paper leaves the current source in place.
+
+**Checked** The Board regression counts files through creation, double-click, drawing, reopening and a second intentional creation. It checks the saved stroke and undo history. A separate case exercises missing and damaged files.
+
+## 2026-12-31 (round 1688): Reach every Sequencer track and trigger
+
+**Fixed** Short Sequencer docks could hide tracks and Add Trigger. A sequence with five or more triggers could hide entries even in a tall dock. Scroll below the toolbar to reach every track, clip setting and trigger. Adding a trigger keeps the button in reach. Clip drops use the visible part of each track.
+
+**Checked** The desktop reproduction used a three-track sequence with a trimmed animation and four triggers. The mouse regression covers adding six triggers, changing a shortcut, removing a trigger, clipping drops outside the dock and returning to the ruler. The hub records the run results in the task.
+
+## 2026-12-31 (round 1687): Preserve a narrow wall between two openings
+
+**Fixed** In Lite a 5 cm strip of wall could disappear between a door and its neighboring window. For unblended rooms the field path now checks nearby aligned box cuts for a gap narrower than the grid cell. It can halve the cell up to four times, subject to the usual surface and brick budgets. Each cut checks at most 16 nearby ends on each axis.
+
+**Checked** The regression uses the single door and grid window from the desktop scene. Rays through the strip check both wall surfaces and rays through both openings check the clear space. Further cases cover three axes, touching and separated cuts, opposite walls, a limited grid budget and cancellation. Two cutters inside empty room air keep the original mesh and grid. Adding a solid around them allows finer sampling.
+
+Windows Full passed 345 focused checks and Lite passed 328. Five WSL filters passed, including all 61 new checks. Each styled-window sweep built 2,000 arrangements with zero reported problems or overlapping faces. The grid retained five zero-area cases and 2,477 unresolved locations. The exact path retained one zero-area case. Each path accepted 120 hostile cases and refused 90 cleanly. Live drag reported zero main-thread builds. See local-build/verification/audit1650/*-final87.md and *pier87.log.
+
+## 2026-12-31 (round 1686): Keep glass visible through glTF and GLB exports
+
+**Fixed** Glass and Frosted Glass exported as opaque surfaces when their alpha was 1. Both formats now use alpha blending with the Live Link approximation for glass. Clear glass uses 15% opacity and frosted glass uses 37.75%. Lower authored opacity takes precedence.
+
+**Changed** Both formats limit exported roughness to the glTF range of 0 to 1. The source material retains its original value.
+
+**Checked** Task 1686 adds export tests for both formats, glass presets, roughness limits, custom alpha and ordinary materials. The hub records the run results in the task.
+
+## 2026-12-31 (round 1685): Leave Sculpt after clicking Undo
+
+**Fixed** Escape now leaves idle Sculpt when the pointer is outside the Scene view. A field, picker or active tool still gets its own cancellation first.
+
+**Checked** The desktop workflow exposed the failure after a Draw stroke and status bar Undo. The round adds mouse and keyboard tests for that sequence and for cancellation during a mask gesture, a stroke, a Size edit, a brush selection and a transform.
+
+## 2026-12-31 (round 1684): Keep Unity material ownership stable
+
+**Fixed** Unity can clear a redundant opaque Standard shader tag during validation. Live Link now uses the native tag before recording material ownership on both initial and bulk delivery. Empty texture slots are recorded as empty. A destroyed assigned texture still counts as an edit.
+
+**Checked** Task 1684 covers one-way material delivery, subsequent bulk replacement, cutout and transparent tags, and local texture protection. See the task for Unity results.
+
+## 2026-12-31 (round 1683): Repeat the fittings in an array of rooms
+
+**Fixed** A room Array cut openings in every copy but put the fittings only in the first room. Leading offset Arrays and upright Y radial arrays on an unbaked Blockout now use the shell spacing to place generated leaves, frames and glass. Each opening keeps its own repeats. The existing 256 placement guard applies to the product. A preceding deformation or tilted radial placement cannot be represented by the upright opening controls. Repetition stops there. The viewport and render switches move together for fitted room Arrays. Shrinking the array keeps props parented to retiring frames at their world position.
+
+**Checked** A mouse-driven three-room example went from one set of fittings to three. Changing Count to two removed one set and Undo restored it. The 1683 tests exercise spacing, ownership, materials, fit length, radial rotation, Bake, Undo and reopen. The opening modifier sweep built 84/84 with zero problems or newly overlapping faces. Bevel, Mirror and Subdivision matched the reference after dragging.
+
+## 2026-12-31 (round 1682): Show submitted geometry when raster counts are unavailable
+
+**Fixed** Scene and Game now show how many triangles and objects were submitted when a frame lacks measured draw and culling counts. Profiler marks missing stage times as unavailable and leaves gaps in its raster timing graph. Measured frames still show zero drawn triangles when every object is culled.
+
+**Checked** The 1682 tests exercise the Arcade submission counts, measured timings and full culling. See task 1682 for build evidence.
+
+## 2026-12-31 (round 1681): Select UV islands without a transform
+
+**Fixed** A click on a UV island could mark a saved scene as changed and add an Undo UV Transform entry. The editor now writes UVs only when coordinates change. A drag that returns to its starting point restores the preview. Scaling from the centre handle uses the gizmo arm as its reference when the starting radius is too small.
+
+**Fixed** The numeric Move button extended past the UV Editor's right edge. The toolbar reserves the actual widths of the fields, buttons and gaps.
+
+**Checked** The 1681 tests cover a stationary island click, the scale pivot, snapped movement, returning to the starting position, undo and the right edge of Move. See task 1681 for verification.
+
+## 2026-12-31 (round 1680): Keep open menus readable
+
+**Fixed** Hover help for Window Style could cover the first choices after a click. Opening a menu now clears the previous hover tip and pauses help from controls underneath. Menu items still explain unavailable actions. The regular hover delay resumes after dismissal.
+
+**Checked** The 1680 tests exercise a delayed hover, a mouse click, Escape and help on an unavailable menu item. See task 1680 for build results.
+
+## 2026-12-31 (round 1679): Retire a wrapped graphic after UV projection
+
+**Fixed** A saved conversion to UV Texture could leave the previous mesh overlay visible in Unity. The paired inventory now distinguishes applied projections from ordinary missing objects. Unity hides a matching, unchanged linked overlay and retains its assets for switching back.
+
+**Checked** See task 1679 for the saved scene and Unity regression cases.
+
+## 2026-12-31 (round 1678): Give automatic doors and windows separate positions
+
+**Fixed** Adding a window after a door from Modeling Tools could put both in the same spot. On an upright box room, Blendity looks for the nearest free span on the first wall, leaving 5 cm between overlapping heights. The calculation includes revolving rings and open sliding leaves. When the opening cannot fit, the warning suggests Draw Piece on another wall or a smaller width.
+
+**Checked** The regression covers a Single door and Grid window in a 4 m room, one-step undo, a full wall and a rotated and scaled room. See task 1678 for build evidence.
+
+## 2026-12-31 (round 1677): Include lights on meshes in Unity bakes
+
+**Fixed** Unity can apply and release an imported bake for a light attached to a mesh. Reopening the scene restores the same direct-light relationship. Preparing a lighting copy resets linked output on that copy while preserving native and locally edited lights.
+
+**Checked** Task 1677 covers shared pages, placement copies, scene reload, an isolated copy and protection for edited or replaced lights.
+
+## 2026-12-31 (round 1676): Preserve lights on meshes in Unity
+
+**Fixed** Live Link could drop a light attached to a mesh. Unity now keeps the light and its placements on the existing object through a scene reload. Removing the source light retires the linked components while protecting local edits.
+
+**Checked** Task 1676 records the Unity EditMode and sender checks.
+
+## 2026-12-31 (round 1675): Keep reflection probes independent of hidden meshes
+
+**Fixed** A renderer disabled in Blendity could prevent a reflection probe on the same Unity object from receiving its lighting. The Unity bridge now distinguishes authored renderers from invisible trigger helpers.
+
+**Checked** See task 1675 for Unity EditMode and paired sender checks.
+
+## 2026-12-31 (round 1674): Keep edited parts when disabling a Blockout opening
+
+**Fixed** Disabling a styled door or window could delete its leaves and repeated parts. Re-enabling the opening now restores the same objects, including their names, physics and modifiers. Parts already inactive stay inactive.
+
+**Checked** The 1674 tests cover the Inspector toggle, reopening a disabled door, deletion and detachment, repeated window parts and the Glass switch. Build results are tracked in task 1674.
+
+## 2026-12-31 (round 1673): Hide saved wrapped decals in Unity
+
+**Fixed** Hiding or disabling a wrapped decal could leave the old graphic visible in Unity. Live Link now updates the existing renderer on save and reconnect. Unity keeps the GameObject active when only the graphic is hidden. Receivers that use object visibility temporarily move visible children to world coordinates. Unity also follows the MeshRenderer checkbox on ordinary meshes while keeping their colliders active.
+
+**Checked** Paired saved-scene regression and gallery checks are recorded in task 1673.
+
+## 2026-12-31 (round 1672): Check independent visibility of two decals
+
+**Checked** Added mouse coverage for the Visible checkbox in a 320-pixel Inspector. Hiding a UV decal should restore the original surface material while the wrapped decal keeps its geometry and UVs. Showing it again should restore the baked image. Hiding the wrap should disable its renderer while the baked image stays in place. The test uses Edit > Undo to restore the wrap.
+
+## 2026-12-31 (round 1671): Read MoonRay's WSL settings despite path warnings
+
+**Fixed** A Windows path warning during startup could make Blendity report an unsupported processor and display the path in the MoonRay prompt. Blendity now reads the architecture, home folder and version separately from WSL warnings. Home folders with spaces keep their full names.
+
+**Checked** Added regression cases for clean output, repeated warnings, missing values, ambiguous replies and unsupported processors. The hub runs the Windows and Linux checks and verifies the first-run prompt.
+
+## 2026-12-31 (round 1670): Keep scene controls reachable under stacked warnings
+
+**Fixed** In the 2 by 3 layout, stacked warnings could intercept the next click on an object or its Move handle. Blendity measures the stack first and places it below the center when there is room. Shallow views still use the full space between overlays.
+
+**Checked** Added a mouse regression for picking the Cube, dragging its Move handle and opening Console from a warning with three messages on screen. Short and wrapped warnings passed 31 checks in both Windows builds, plus 79 existing drag checks and 48 checks of compact notification layouts.
+
+## 2026-12-31 (round 1669): Keep the image visible during a projection change
+
+**Fixed** When the Inspector moves a wrapped decal's projector, the previous patch keeps its world position and shading until the new projection is ready. This includes approved UV fallbacks.
+
+**Checked** Added mouse checks for both directions on moving and frozen decals, including the pending preview, its UVs, normals, winding and the original mesh. Added a zero-scale projector case and a tiled dome that requires fresh fallback approval.
+
+## 2026-12-31 (round 1668): Keep a decal visible when switching projection
+
+**Asked:** Keep a mark on the dome when changing Surface Conforming to Spherical in the Inspector.
+
+**Fixed (task 1668, ADRs 0251 and 0252):** Center the radial projector on its target and aim it through the visible mark, including a wrap frozen after the target moved. Returning to a planar or conforming projection finds the surface along that direction. If the attachment is ambiguous, keep the original projection and ask the artist to pick the surface again.
+
+**Checked:** Added Inspector mouse regressions for two moving targets, a frozen patch, ambiguous attachment, Undo, Redo and same-family placement. Full and Lite each passed 128 checks.
+
+## 2026-12-31 (round 1667): Shading on wrapped decals
+
+**Fixed (task 1667)** Wrapped decals and fallback previews retain the surface normals across every projected patch. The decal follows smooth curves and keeps sharp edges under nonuniform and mirrored scaling.
+
+**Checked** Added a regression comparing rendered positions, UVs and normals on two spherical bands through wrapping, freezing and fallback approval. Full and Lite each passed 5,479 checks. All 360 transferred normals matched the source within 0.00000007. Checked the dome in the Full candidate by mouse.
+
+## 2026-12-31 (round 1666): Verify the saved atlas after backup recovery
+
+**Checked** A paired client now verifies all 200 changed walls and the original owner's level of detail before accepting one lightmap atlas. The receiver decodes the page, checks corner UVs and waits through 24 quiet frames after acknowledgement. Full and Lite each passed 1,868 checks in the isolated regression.
+
+## 2026-12-31 (round 1665): Finish queued transfers after backup recovery
+
+**Fixed** Live Link now finishes queued transfers from the last saved revision after a failed backup recovers. Previously a 200-wall save could stop at 64 updated walls. Unsaved changes remain local.
+**Checked** Exercise paused delivery, repair, changed geometry for 200 walls and an updated level of detail in continuous and save-only modes. Allow for the backup worker's real-time retry delay.
+
+## 2026-12-31 (round 1664): Live Link loads texture profiles before the first save
+
+**Asked:** Check Live Link texture settings during decal testing.
+
+**Fixed (task 1664):** Live Link loads the Hub texture profiles on its first editor tick, even for an unsaved scene. Scene transfers still require a successful save.
+
+**Checked:** Source inspection confirmed that the save-job guard precedes profile loading and the saved-scene check precedes dispatch. Full, Lite and Linux passed Reload Profiles. Linux also passed the save-only two-client check. No geometry stress section applies to this change.
+
+## 2026-12-31 (round 1663): Decal resolution in the Inspector
+
+**Fixed** The resolution field stays editable at high UI scales. The controls wrap when space is tight. The half and double buttons describe pixel dimensions, and the preset list runs from 16 to 4096.
+**Checked** Added mouse tests for resolution, preset limits, direct entry and Undo at three Inspector widths. Full and Lite passed 156 resolution checks each. Linux passed the same mouse workflow.
+
+## 2026-12-31 (round 1662): Blockout lesson coverage
+
+**Checked** The materials and baking lesson now expects all ten actions and four questions, including linked conversion and switching between the original and the mesh.
+
+## 2026-12-31 (round 1661): Immediate UV decal previews
+
+**Fixed** Project to UV and Bake now refresh the surface texture in the viewport. Removing the decal after editing the finish also refreshes the restored surface.
+**Checked** The desktop reproduction in UVFloor1660 showed a blank floor until reopening the scene. Added a regression that reads the rendered material's texture after each change. Build and execution are pending with the Hub.
+
+## 2026-12-31 (round 1660): Distinguish recent scenes
+
+**Fixed** File > Open Recent merges equivalent paths and shows folder context for scenes with the same name. Hover over a row for its full path.
+**Checked** Added a mouse regression for two projects with matching scene names, an alternate spelling, a missing scene and the eight-entry limit.
+
+## 2026-12-31 (round 1659): Inspector checkbox targets
+
+**Fixed** The accessibility test now checks the square click target of each named Inspector checkbox with a separate label. Toggle rows still require full-width targets.
+**Checked** The Linux baseline reported six narrow rows in the Cube Inspector. The revised test requires named checkbox coverage, a focus stop and a target enclosing the visible mark. The Hub will run the test on the joined build.
+
+## 2026-12-31 (round 1658): Unity lightmap ownership checks
+
+**Asked** Investigate the first atlas import stall in the DomeBaked scratch scene.
+
+**Changed (task 1658)** Unity Live Link checks direct dependencies from non-target assets in one batch before writing UV2. It checks each target separately so references between targets still protect shared meshes. An atlas with no mesh writes skips the project scan. Successful imports taking at least 100 ms report phase timings in the Unity log.
+
+**Checked** Compared the two editor files with the 1.2.7 originals. The hub owns native verification and timings. The independent test worker owns the ownership cases. Geometry stress is outside this Unity bridge change.
+
+## 2026-12-31 (round 1657): Open Recent after Save As
+
+**Fixed** A successful scene save now places its destination at the top of Open Recent. A failed save leaves the list intact.
+**Checked** Desktop Save As reproduced missing entries for GalleryDome and DomeBaked. The lighting regression covers asynchronous saves and an invalid destination.
+
+## 2026-12-31 (round 1656): Check Save As after the lighting write completes
+
+**Fixed** The asynchronous Save As test waits for the live path to change. It checks the requested scene path and its own nonempty lighting data.
+**Checked** The desktop Lighting panel reported one 512-pixel lightmap after saving GalleryDome as DomeBaked. Both HDR maps and reflection data existed in the new folder.
+
+## 2026-12-31 (round 1655): Explain procedural texture assignment for Blockouts
+
+**Changed** Assign to Selection explains where to target Slot 0 on a Blockout and where individual surfaces are edited.
+**Checked** Mouse testing in GalleryMouse1653 distinguished the parent and piece. Texture regression tests scroll fields into view before input.
+
+## 2026-12-31 (round 1654): Blockout snap buttons stay clear of Adjust Last
+
+**Asked:** Keep the snap modes accessible while editing a new Blockout piece.
+
+**Fixed (task 1654):** The placement row sits beside Adjust Last when space permits. In a narrow Scene the panel scrolls above the row. Hiding the panel frees space for full-height snap buttons. A click on a visible mode selects it without taking the piece out of selection.
+
+**Checked:** Added layout checks for 980×300 and 980×213 at 145% scale and mouse tests for Room Hemisphere. The hub handles builds and runtime checks.
+
+## 2026-12-31 (round 1653): Read Scene warnings at larger UI scales
+
+**Asked:** Keep the Unity package warning and its remedy readable in a compact Scene view.
+
+**Fixed (task 1653, ADR 0085 F1)**
+- Wrap long notices in the space clear of the statistics, orientation gizmo, Adjust Last and Blockout snap buttons.
+- Keep the entire notice clickable for Console and retain the separate Fix target when the pane has room.
+
+**Checked:** Added mouse regression cases for the Unity remedy, tablet Fix target, narrow views above Adjust Last and short notices. The Hub will run the joined builds, groups, HCI sweep and native check. Geometry stress is inapplicable.
+
+## 2026-12-31 (round 1652): UI coverage inventory
+
+**Asked:** Include the missing test groups and the Libraries preference interaction in the UI audit.
+
+**Changed:** The coverage map reads top-level C++ sources, AC123 and LL125 tests. It bounds each witness to its registration and skips multiline raw strings. The registered Libraries fixture requires the enabled click and a positive request check. The 167 verified stale keys leave an empty baseline.
+
+**Checked:** 17 Python tests passed. Both widget gates reported zero gaps across 402 required routes and 222 widget keys. The Hub's Lite run passed 57 checks for the three Libraries layouts.
+
+## 2026-12-31 (round 1651): Libraries at high display scale
+
+**Fixed** Keep the Libraries download button in view at narrow widths and stack its confirmation choices when necessary. Wrap the build explanation.
+**Checked** The offline Windows fixture exposed Download outside a 640-pixel window at 150 percent scale. The revised fixture passed 69 checks, including stacked confirmation choices at 200 and 300 percent on a tall window.
+
+## 2026-12-31 (round 1650): Desktop workflow and UI evidence inventory
+
+**Asked** Exercise real controls and distinguish their results from source references.
+**Checked** The installed desktop Hub created an isolated Game project. The mouse audit reached the Unity bridge preview, made a hemispherical room and brick texture, changed Rows from 8 to 16 and undid it. The initial Linux run identified four failing cases for focused follow-up. Fixed fragment formatting for rounds 1639 and 1642 through 1649.
+
+## 2026-12-31 (round 1649): Shared UV contact and projection performance
+
+**Asked** Test decal workflows under production load and repair failures.
+
+**Checked (task 1649, ADR 0251 and 0252)** src/image/decal_bake.cpp now distinguishes rounding at shared UV vertices from genuine overlap. src/scene/decal_projection.cpp skips triangles entirely outside planar projectors before allocating clip polygons. The organic mean update fell from 1657 to 476 ms in paired local stress runs. All 13 workloads had zero problems.
+
+## 2026-12-31 (round 1648): Complex decal receiver replay
+
+**Asked** Exercise a doorway and an organic surface in the four native receivers.
+
+**Added (task 1648, ADR 0251 and 0252)** The synthetic replay moves a wrapped mark across a bent lintel, updates a folded patch's base map and removes the mark. The doorway stays open.
+
+**Checked** Blender and Unity passed, Godot passed 37 checks and Unreal passed with three deferred texture warnings. The headless replay covers receiver behavior. Camera comparisons and collision tests remain open. No geometry operators changed, so the round used native replay instead of geometry stress.
+
+## 2026-12-31 (round 1647): Decal artist workflows
+
+**Asked** Test decal workflows under production load and repair failures.
+
+**Checked (task 1647, ADR 0251 and 0252)** tests/test_decal_workflows.cpp passed 40 checks on Windows and Linux. Mouse and keyboard events cover an interior with Blockout and a sculpted sphere with Smart UV, subdivision, lighting, placement and reopen. Fixtures supply panels, camera and test image. The Windows chooser separately accepted test.png via the accessible File name field and Enter. The custom editor controls did not expose a comparable Windows accessibility tree. Full screen reader and Hub-to-bake coverage remain open.
+
+## 2026-12-31 (round 1646): Production decal stress
+
+**Asked** Test decal workflows under production load and repair failures.
+
+**Checked (task 1646, ADR 0251 and 0252)** stress/stress_decals.inc added an interior, a 65,536-face organic surface and a bending sleeve. All 13 workloads passed with zero repeat failures or unexpected changes. See audit1649/latest.md.
+
+## 2026-12-31 (round 1645): Architectural decal coverage
+
+**Checked** A sign spanning a door and window exposes 2.60 square metres, then 3.32 after resizing and 9.12 after removal. Undo restores 3.32. A curved column previously leaked projection through steep faces. The regression checks 1.80 square metres through the door within 0.02. Other fixtures cover mirrored and split panels, exclusions, a converted room, shared materials and lightmap coordinates.
+
+## 2026-12-31 (round 1644): Decal placement and accessible controls
+
+**Asked** Let an artist choose how to handle incompatible surfaces and use the decal tools by keyboard.
+
+**Added** The UV decal Inspector offers Preview fallback, Pause placement and Skip incompatible. The preview outlines affected faces and lists target names. Approve fallback applies a wrapped mesh. Retargeting clears approval. The `decal policy` and `decal approve` commands match the Inspector.
+
+**Fixed** Enter places the image at the scene pointer. Escape cancels. The Inspector image picker accepts keyboard focus and returns it after dismissal. Decal Channels and Decal Advanced remain reachable in Essentials. An outlined placement guide stays visible across light and dark surfaces.
+
+**Checked** The focused tests cover image-plane and asset-menu placement, UV repair, fallback approval, focus return and saved settings. The task notes identify the remaining desktop and application checks.
+
+## 2026-12-31 (round 1643): Surface attachment for decals
+
+**Asked** Keep a mark on a moving surface through poses, sculpting and subdivision.
+
+**Added** Planar and conforming decals can follow a single target by tracking the marked point in its triangle. A topology change searches near the latest pose and keeps the image direction. Equally close disconnected surfaces prompt the artist to pick the surface again.
+
+**Checked** GCC syntax validation passed for the attachment and its tests. The Windows Full suite passed 9,558 checks. The attachment tests cover a posed shoulder, a folded sheet, subdivision, ambiguous sheets, a sculpted pole and the editor's Freeze, Auto Conform, save and undo flow.
+
+## 2026-12-31 (round 1642): Protect decal output during edits and recovery
+
+**Asked** Check complex surfaces, damaged inputs, layered decals and the saved result.
+
+**Fixed** Foreground surfaces with unusable UVs or steep angles now occlude the surfaces behind them. Decals retain the previous material while an image is missing or a fallback is awaiting approval. Stored layer references let the editor remove a top layer when the image underneath is missing. Legacy scenes can keep their explicitly targeted bake. The editor settles preview animation before generating the saved decal.
+
+**Changed** New UV decals offer a preview of the wrapped fallback, Pause and Skip. Changing the set of fallback hosts invalidates approval. Texture generation verifies temporary files before publishing and reuses verified hashes during the same synchronous pass.
+
+**Checked** See the audit record in docs/tasks/1642-decal-audit.md for measured results and limitations.
+
+## 2026-12-31 (round 1641): Place decals from an image or an image plane
+
+**Asked:** Make image placement, projection settings and surface selection accessible in the editor and by command.
+
+**Added (task 1641, ADR 0251):** Choose Decal from the creation menu or Textures > New. Aim the projection volume over a surface, click to place it or press Escape to cancel. In the Inspector, choose a target, projection, output and channel settings. Freeze a wrapped mesh or refresh a projected texture. The Surface Decals lesson includes a short exercise.
+
+**Checked:** MSVC syntax checks passed for the UI, Textures window and lesson. The integrated Lite test exercised placement, Escape, Freeze, Auto Conform and Project to UV in a narrow Inspector. The hub owns the final combined runs.
+
+## 2026-12-31 (round 1640): Exercise decal transfer in the four native receivers
+
+**Asked:** Verify transparent wrapped geometry and projected UV textures in the native tools using isolated projects.
+
+**Added:** A replay harness for both outputs with a bent test mesh, an asymmetric image and unmodified material user. It also consumes actual saved scene packets and compares placement, movement and removal. Blender and Unity capture native camera views.
+
+**Checked:** An initial capture exposed a missing moved texture and mirrored image. After sender repairs, Godot 4.7.2 passed 45 capture checks. Blender 5.2.2 and Unity 2022.3.22f1 displayed the four quadrants in source order. Unreal 5.8 passed the socket replay with three deferred texture warnings. The receiver harness covered one captured planar case and the synthetic bent mesh. The full projection and PBR matrix still needs native evidence.
+
+**Checked again:** The corrected capture omitted the empty projector. In the final headless replay all four receivers passed, including 42 Godot assertions. Unity, Blender and Godot verified three objects on placement and two after removal.
+
+## 2026-12-31 (round 1639): Editable decals and saved-scene transfer
+
+**Asked** Place an image over an evaluated surface, preserve the original textures and transfer only saved changes.
+
+**Added** Decal and original surface components, wrapped transparent geometry and ordered UV composites. Data-only decals use UV projection to preserve host color. Large interactive texture jobs use an asynchronous preview. A scene save resolves pending output before Live Link reads it. Empty projector helpers stay local.
+
+**Fixed** Front-facing images read left to right. A surface shared between renderers regains the original reference after deletion. Later material assignment, roughness edits and position edits on generated UVs survive removal.
+
+**Checked** The Windows Full and Lite decal suites exercised all eight projection and output combinations. Saved placement, motion and removal reached all four native receivers. See tasks 1639 and 1640 for coverage boundaries.
+
+## 2026-12-31 (round 1638): Project decals into editable textures
+
+**Asked:** Keep a decal from repeating on tiled walls and preserve material detail when baking.
+
+**Added (task 1638, ADR 0251):** Check missing, collapsed, overlapping and tiled UVs. Generate unique UVs on a copy and remap the original textures by material slot. Composite color in linear space, preserve opacity, combine height with normals and extend texture borders. A standalone decal stores its coverage in straight alpha.
+
+**Checked:** MSVC syntax checks passed for the implementation and six test cases. The hub owns runtime verification.
+
+## 2026-12-30 (round 1637): Fit a decal to visible surfaces
+
+**Asked:** Wrap an image across curved meshes and adjacent walls while preserving target UVs.
+
+**Changed (task 1637, ADR 0251):** Clip the viewport triangles against the projector bounds, carry their host UVs and material slots, and split partially occluded faces. Planar, conforming, cylindrical and spherical modes share the same output geometry. Curved wraps split around the rear seam.
+
+**Checked:** GCC syntax checks passed for the projection and unit tests. The hub owns combined builds and execution.
+
+## 2026-12-29 (round 1554): Join pieces inside the original Blockout
+
+**Asked:** Keep the two stair-base boxes inside the basement, like joined rooms.
+
+**Changed (task 1554, ADR 0244)**
+- Ctrl+J and Blockout Tools group nested and sibling pieces under the same Blockout. A gold cross previews the origin of the selection. Selections spanning different owners identify the conflict before any move.
+- Preview likely detached joins, choose a destination and review affected surfaces before applying a repair. Cancel leaves the scene intact.
+
+**Checked:** See task 1554 for scratch project, keyboard, geometry and recovery checks.
+
+## 2026-12-28 (round 1553): Quiet Live Link and refresh unbaked Unity geometry
+
+**Asked:** Check a wall extension that remains visible after removal and stop the editor flooding the Console while connected.
+
+**Changed (task 1553, ADR 0244)**
+- Keep adaptive pacing internal, preserving queue budgets. Continue to send the last saved state on connection and changed geometry on save.
+- On a verified change to an existing uncharted Unity mesh, update the position buffer explicitly and request a Scene view repaint.
+
+**Checked:** See the task record for live and scratch evidence.
+
+## 2026-12-28 (round 1552): Saved Unity meshes and editable Blockout pivots
+
+**Asked:** Update the original Unity mesh after saving an editable Blockout, center joined objects and keep crash reports when retiring prompt tools.
+
+**Fixed (task 1552, ADR 0244)**
+- A saved Unity scene can still point to an earlier generated mesh. Reconcile its catalog entry when both assets verify and the replacement is unused. Keep local edits protected and pause when the active pairing changes.
+- Join Blockouts defaults to Bounding Box Center. Volume Center accounts for overlapping boxes and reports a fallback when a reliable volume is unavailable.
+- Retire AI prompts and their shortcut. Window > Crash Reports and Hub retain local crash history and Copy report.
+
+**Checked:** Isolated Unity 2022.3.22f1 replay reproduced the stale mesh and verified two updates on the original GUID plus an unchanged save. The quick merge sweep joined 36 of 36 pairs with no invalid results, moved pieces or new overlaps. It uses --merge because editable joins replace scene references. See the task record for additional evidence.
+
+## 2026-12-28 (round 1551): Local crash reports and editor prompts
+
+**Asked:** Help artists copy useful crash details and describe changes to the controls and objects they use.
+
+**Added (task 1551, ADR 0243)**
+- Interactive editor sessions keep bounded operation records and a separate process checks for interrupted exits. Review reports in Hub or Window > Crash Reports. Pin reports and adjust retention and operation limits.
+- Use Create AI Prompt on a context menu or Ctrl+Shift+F11 while hovering. Choose the request type, review suggested context and edit the redacted preview. Screenshots require separate review and attachment. Copying never contacts an AI service.
+
+**Checked:** See the local verification record for 1551. Platform evidence is scoped to the tested configurations.
+
+## 2026-12-28 (round 1546): Join rooms within their original Blockout
+
+Ctrl+J keeps sibling rooms together inside their original Blockout so overlapping rooms and hallways retain their openings. Expand Joined Rooms to edit the individual rooms.
+
+## 2026-12-28 (round 1545): Recover missing meshes and preserve openings
+
+Joined Blockouts keep openings through adjoining walls. Unity Live Link recovers missing managed meshes on existing objects and reports conflicts. The Hub remembers its window and interface size. Edit > Preferences > Project exports sets defaults per asset category.
+
+## 2026-12-28 (round 1544): Preserve joined surfaces and engine mesh identities
+
+Join Blockouts keeps evaluated surfaces, materials, UVs and editable section handles. Live Link groups engine references by placed instance. Unity keeps local object labels and asset GUIDs while correcting managed mesh names and skipping unchanged mesh saves.
+
+## 2026-12-28 (round 1543): Keep joined Blockout sections editable
+
+Join Blockouts preserves editable sections and handles. Live Link can pair saved scenes, transfer Unity references in batches and restore the five previous bridge installations for a project.
+
+## 2026-12-28 (round 1542): Join and convert selected Blockout pieces
+
+Select Blockout pieces, groups or nested rooms and use Ctrl+J or GameObject > Blockout > Combine... to review a Compound, Boolean Union (Full) or Smart Combine. Review affected objects and shared walls before applying. Convert to Mesh keeps editable sources linked and lets a cutter keep shaping its host or become an independent solid.
+
+## 2026-12-28 (round 1541): Create spherical rooms from Modeling Tools
+
+**Added:** Choose Create → Blockout → Spheres and domes to add a solid sphere, spherical cut, hollow room, hemisphere, domed ceiling or observatory. The Architecture selector also includes both dome presets.
+
+**Changed:** Select the Blockout Piece to adjust its radius, segments, rings, height, cut and orientation with Inspector Essentials enabled. Rooms also expose wall, floor, rim and pole opening controls.
+
+## 2026-12-28 (round 1540): Migrate older projects from the Hub
+
+**Added:** In Projects, choose **Migrate to 1.2.7** and select a closed project folder. Blendity verifies a separate backup before preparing the new project. Existing scene files keep their original bytes. The Hub shows both locations and opens the converted project on request.
+
+## 2026-12-28 (round 1539): Connect the project Hub and editor
+
+**Changed:** The Hub and editor share project settings. Editing a familiar option keeps newer preferences intact.
+Workspace choices stay in the local settings file. Linked blockouts retain their editable partner when saved.
+Live Link checks the current placement before applying mesh and material changes.
+
+**Checks:** The integration suite covers preference round trips, shared geometry, recovery, reference filtering,
+blockout conversion, export settings and selective Git staging.
+
+## 2026-12-28 (round 1538): Verify both Windows editions after a local update
+
+**Asked:** Check the installed paths and preserve custom files through recovery.
+
+**Added (task 1538)**
+- The local verifier checks four bridge descriptor versions and rechecks file hashes before each launch, opens the Hub and a scratch room in each edition, and requests a verified rollback on failure.
+
+**Checked:** Scratch deployments with simulated interactive launches cover success, a replaced Lite executable after Full, startup failure, modified custom files and a damaged backup. Native verification remains with the Hub.
+
+## 2026-12-28 (round 1537): Reversible local Windows folder update
+
+**Asked:** Update the existing Windows distribution after verification and preserve custom files and recovery copies.
+
+**Added (task 1537)**
+- The Hub can stage both editor variants beside the destination, check hashes and editor exit, retain the original folder and roll back after failed final checks. Only explicitly managed files may be retired or replaced.
+
+**Checked:** Twelve temporary-folder tests on Windows cover preservation, repeated updates, stale inputs, junctions and hard links, editor wait, interrupted swaps and rollback retries. Geometry stress does not apply to Python deployment tooling. Live installation and launches remain with the Hub.
+
+## 2026-12-28 (round 1536): Prepare the local Windows 1.2.7 distribution
+
+**Asked:** Build Full and Lite from the reviewed source and verify their contents and launches before local delivery.
+
+**Changed (task 1536)**
+- Aligned the application, installer example and four bridge descriptors and discovery labels at 1.2.7. Unreal uses plugin revision 7. Live Link protocol versions stay unchanged.
+- Added a Windows packaging command that checks the combined review, copies the reviewed source into separate build folders and inventories the binaries, runtime files, shaders, licenses, manual, guides and bridges. It records file hashes only after checking both isolated launches.
+
+**Checked:** Offline package tests exercised bridge contents, wrong versions, swapped binaries, stale files, missing libraries, invalid shaders, launch failures and PNG frames with missing or incomplete scanlines. Full and Lite builds and native launches require the Hub window. No geometry changes.
+
+## 2026-12-28 (round 1535): Check the combined 1.2.7 review evidence
+
+**Asked:** Recheck source, documentation and upgrades together after resolving discrepancies.
+
+**Added (task 1535)**
+- Compare local files with the packaging pin, check planned documentation and test registration, and check the workflow and four native reports against the reviewed candidate.
+- Recompute four comparisons from raw trials and check the connected Unity receipt, captures and staged input hashes.
+- Record missing evidence, unresolved findings and affected reruns before local packaging.
+
+**Checked:** Thirteen scratch tests passed. Both intercepted launches selected the correct joined groups with the repaired producer scripts. The partial Hub scan remains incomplete. Joined runs, upgrade recovery and independent review are pending.
+
+## 2026-12-28 (round 1534): Check native room and reference regressions
+
+**Asked:** Repeat room and reference checks in four editors on copies and compare resource use with the baseline.
+
+**Added (task 1534)**
+- Discover installed Windows editor versions, plan one disposable trial at a time and retain logs for room persistence and receiver checks. Report missing runtimes and separate unsupported capabilities from unverified ones.
+- Reuse the paired room budget checks for asset counts, startup and edit times, memory, transfers and cache growth.
+
+**Checked:** Seven offline checks passed. Windows discovery found all four editor families. Unreal scratch staging copied the replay fixture. Native trials and timing await Hub slots. No geometry changes required stress.
+
+## 2026-12-28 (round 1533): Reopen a recovered room after a collider-only commit
+
+**Asked:** Check that an artist can recover a scene offline and commit one component while keeping other edits.
+
+**Added (task 1533)**
+- Exercise the Hub recovery controls and reopen both Git HEAD and the saved room in headless editors. Check that the light change stays local and the original scenes survive.
+- Check a changed import source and a missing preferred editor. Require all three cases in the isolated workflow runner.
+
+**Checked:** Both independent runner tests, the joined artist launcher check and nine review checks passed with the repaired runner. A failure row or second summary invalidates the report. Joined editor and Git tests await Hub verification.
+
+## 2026-12-28 (round 1532): Check a connected room in Unity
+
+**Asked:** Catch duplicated linked meshes and lost bindings after a wall edit and a platform change.
+
+**Added (task 1532)**
+- A disposable room trial combines two box rooms with a doorway, widens a shared wall and switches from desktop to standalone VR. The Unity probe compares both live snapshots, tests the opening and counts the source assets.
+
+**Checked:** Fourteen offline controls and the mocked launcher registration check passed. The trial compares each imported triangle to C5 face corners and rejects collapsed UVs and conflicting asset identities. The paired Unity run and joined C++ checks await a Hub slot.
+
+## 2026-12-28 (round 1531): Compare room measurements on fixed hardware
+
+**Asked:** Record startup, idle memory, mesh updates, wire bytes, cache growth and asset counts under agreed conditions.
+
+**Added (task 1531)**
+- A read-only room report checks the frozen editor and room, five launches and ten edits per launch against a supplied comparison plan. It retains per-run observations and lists exceeded ceilings.
+
+- A paired driver launches the stock editor on fresh room copies, samples the idle working set and records ten serial edits through native adapter hooks.
+
+- Blender compares the verified embedded catalog index length in UTF-8 bytes. The other receivers compare recovery files on disk.
+
+**Checked:** Offline Python tests on Windows cover both Blender pins, raw evidence replay and the unchanged growth ceiling. Live results await an isolated reservation.
+
+## 2026-12-28 (round 1530): Review project and scene changes in Project Git
+
+**Asked:** Show who will author and push changes, and let artists stage a small edit without including other work.
+
+**Changed (task 1530, ADR 0180)**
+- Project Git shows the branch, commit author, push account and change counts together. Select project files by folder or file, or choose objects and components in a modified scene.
+- Mixed selections have a text label. Review required changes and their reasons, include them explicitly, then confirm the exact selection. Refresh clears the review. An unsuccessful stage points back to status and the index.
+
+**Checked:** Local source and fragment checks only. Joined Windows and Linux editor tests await Hub verification. No geometry changes.
+
+## 2026-12-28 (round 1529): Offline Hub settings and lessons
+
+**Asked:** Let artists set defaults and read examples before opening a project.
+
+**Added (task 1529)**
+- Settings saves new-project choices and independent texture and lightmap preferences locally. Each engine profile can inherit individual fields. A stale save leaves the newer choices intact.
+- Learn offers room and lighting examples, the offline lesson library and a route to New Project.
+
+**Checked:** Added Hub mouse-event tests for local settings, inheritance, competing saves, damaged records and Learn navigation. Joined execution awaits the Hub test slot.
+
+## 2026-12-28 (round 1528): Preview recovery choices in the Hub
+
+**Asked:** Separate project recovery, earlier mesh versions and deleted references.
+
+**Added (task 1528)**
+- Inspect loose scenes and their dependencies, choose a destination and restore upgrade backups to a separate folder.
+- Review saved mesh revisions before downloading a new file. Choose a restore mode and confirm it in Live Link after pairing the original scene. If another editor is preferred, Recovery explains how to continue there before launching anything. Changed scene files require a fresh selection. A matching engine receipt gates the source update. Deleted references restore into the closed scene after checking the selected copy against the preview. The original recovery file stays intact.
+
+**Checked:** Static API and fragment checks only. Joined builds, UI tests and host transaction wiring remain with the Hub.
+
+## 2026-12-28 (round 1527): Preview Live Link bridges from the Project Hub
+
+**Asked:** Check bridge versions and compatibility before opening a project.
+
+**Added (task 1527, ADRs 0086 and 0211)**
+- The Live Link page shows bundled versions for Unity, Blender, Godot and Unreal. Preview checks a chosen folder without starting sync. Install and backup with replacement require a separate action. Blender users select their extensions folder and enable the add-on in Blender.
+- If the selected folder, bridge files or planned settings change after preview, installation stops before creating backups and asks for another preview.
+
+**Checked:** Manifest and source checks locally. Disposable project and Hub event tests await the coordinated build.
+
+## 2026-12-28 (round 1526): Clone a GitHub project from the Hub
+
+**Asked** Choose a branch and check project status before opening the editor. Keep other projects intact when retrying a failed clone.
+
+**Added** Check the active GitHub account or sign in through the browser. Review the repository and folder before cloning. A failed transfer leaves partial files alone. Choose another empty destination to retry. On a clean new clone, select a local or cached origin branch before opening. Existing checkouts can show local changes and cached tracking counts.
+
+**Fixed** Opening the same project from another Hub page waits for cloning or switching to finish. Retry to use the updated editor preference.
+
+**Checked** Clang C++17 syntax checks passed against the producer headers. Scratch retry, branch selection and Hub interaction tests await the joined editor run.
+
+## 2026-12-28 (round 1525): Choose project settings and an installed editor in the Hub
+
+**Asked:** Browse new project templates and installed versions without starting an editor.
+
+**Added (task 1525)**
+- New Project lets artists change the template, target platform and renderer before creating the folder. The Mobile template and Mobile target have distinct controls. It shows which lighting and performance settings come from Global defaults and lets you keep either template value for this project.
+- Installations lists detected editors and optional libraries. Choose a compatible version for a project and back it up before upgrading. The Hub remembers a confirmed choice and keeps the requested scene.
+- Install a local Windows Full or Lite package or Linux AppImage alongside another version. The Hub checks local packages and library archives against the published release online. Disable downloaded libraries without deleting them, or restore a verified upgrade backup into a new folder.
+
+**Checked:** Added shell event tests for browsing, cancellation, displayed and saved settings, changed defaults, occupied folders, backup, version confirmation, rejected package changes, disabled libraries and separate restore. The Windows run exposed a duplicate Mobile label. Added coverage for each choice separately. The repaired tests await a joined rerun.
+
+## 2026-12-28 (round 1524): Browse projects before opening the editor
+
+**Asked:** Find an existing project by its scene layout, name or location.
+
+**Changed (task 1524, ADR 0184)**
+- Search favorites and recent projects, open the first match with Enter, or use Escape to cancel a search. Open a folder directly or go to New Project from an empty list.
+- Show a layout thumbnail from the newest supported scene in Assets/Scenes. Unavailable folders stay listed with opening disabled until the drive returns and the artist refreshes.
+
+**Checked:** Static checks only. Shell tests for empty and disconnected folders, cancellation, keyboard opening, favorites and scene previews await the joined build.
+
+## 2026-12-28 (round 1523): A common Project Hub window
+
+**Asked:** Make all eight sections reachable before opening a project, with frequent actions first and advanced options close to the task.
+
+**Changed (task 1523, ADR 0145 and 0184)**
+- Start on Projects. Keep navigation alongside the content or use a section picker in short and narrow windows. F6 moves between navigation and content. Each section remembers its own scroll position and advanced controls.
+- Route project selections after drawing. Keep the Hub open on cancellation or failure and show recovery and version choices in the same window.
+
+- Choose a closed project scene in Recovery to browse its mesh history or restore a deleted reference. A restore saves the previous scene in project history first.
+
+**Checked:** Headless cases cover labels, contrast, keyboard focus, scaling, navigation, cancellation, selection outcomes and closed-scene recovery. Execution awaits the joined build.
+
+## 2026-12-28 (round 1522): Review local commits and retry a push
+
+**Asked:** Show the staged files and author before committing and keep a failed push recoverable.
+
+**Changed (task 1522, ADR 0169)**
+- Review the author, branch and message with the selected files. Keep merge completion on the full index.
+- Confirm the push account, destination and committed revision separately. A retry prepares a fresh confirmation and keeps the local commit.
+- Check that the active scene is ready before pausing collaboration to stage reviewed components.
+
+**Checked:** Static review and fragment validation. Scratch Git and editor runs await the coordinated build. No geometry changes.
+
+## 2026-12-28 (round 1521): Stage reviewed scene components
+
+**Asked:** Commit a staircase collider while keeping lighting changes in the saved scene.
+
+**Added (task 1521, ADR 0169)**
+- Build a candidate from the reviewed index, reload it and verify its changes against the selection. Refuse unsupported combinations and offer explicit whole-file staging.
+- Preserve saved modifier order when staging additions and check the remaining edits after reload.
+- Check the saved and staged bytes again under the Git index lock. Replace just the selected entry and leave working files untouched.
+
+**Checked:** A scratch Git script exercised the index transaction and selected-path commit using byte fixtures. The native scene regression awaits joined verification.
+
+## 2026-12-28 (round 1520): Review dependencies before staging a scene selection
+
+**Asked:** Explain which other scene changes a selection needs and let the artist review them.
+
+**Added (task 1520, ADR 0169)**
+- Check selected changes against the staged and saved scenes. List affected parents, children, object metadata, shared geometry and material users with reasons. Require explicit selection of each additional row.
+- Refuse stale rows, broken mesh colliders and unsupported scene settings without writing files.
+
+**Checked:** Added six dependency review cases. Native execution awaits the coordinated build.
+
+## 2026-12-28 (round 1519): Compare saved and staged scene edits
+
+**Asked:** Show which object and component edits are staged and which are still on disk.
+
+**Changed (task 1519)**
+- Compare the last commit with the index, then the index with the saved scene. Match object IDs across renames and report shared geometry changes on affected components. Refuse ambiguous selections before returning either list.
+- Show staged scene edits as read-only rows even when the artist has no further saved changes. Allow unrelated edits in scenes with linked blockouts and require whole-file review when the links change.
+
+**Checked:** Inspected the shared room fixture for unique object IDs and six wall placements using mesh 0. Native scene comparison tests await the coordinated build.
+
+## 2026-12-28 (round 1518): Stage project changes by folder or file
+
+**Asked:** Let artists stage or unstage a project, a folder or individual files while preserving other staged work.
+
+**Changed (task 1518, ADR 0169)**
+- The Git worker expands reviewed selections into literal changed paths. It skips ignored files and conflicts and rejects stale or missing selections before the index write.
+
+- Before the first commit, unstaging a file edited again keeps the earlier staged tree under refs/blendity/unstaged/ and reports its name. The working copy stays intact.
+
+- Select staged files to review a whole project, folder or individual file before unstaging. Both file pickers omit ignored changes.
+
+**Checked:** Added scratch repository and editor tests in test_git_stage.cpp and test_git_change_panel.cpp. An isolated Git 2.54.0.windows.1 script verified recovery, abort and sibling preservation. Native runs await the Hub build slot. Geometry stress does not apply.
+
+## 2026-12-28 (round 1517): Keep commit authorship separate from GitHub push access
+
+**Asked:** Use the signed-in artist's private address while preserving repository author settings and offline work.
+
+**Changed (task 1517, ADR 0169)**
+- Resolve missing author fields from the verified GitHub profile and pass them only to the current Git command. Review and commit use the same defaults.
+- Check the active viewer and the destination repository's write permission independently of the commit author.
+- Use the default GitHub CLI account directory throughout and request the reviewed username when pushing.
+
+**Checked:** Added isolated Git and simulated GitHub tests. Native verification awaits the Hub build slot.
+
+## 2026-12-28 (round 1516): Sign in to GitHub through the browser
+
+**Asked:** Connect a GitHub account without typing terminal commands or saving credentials in project files.
+
+**Changed (task 1516, ADR 0169)**
+- The GitHub worker opens GitHub's device page and asks GitHub CLI to copy a one-time code. It checks the active login after authorization. Cancelled and unsuccessful attempts return no account.
+- GitHub CLI manages credentials. The worker ignores token overrides and the CLI configuration directory override during browser login and verification.
+
+**Checked:** Added isolated command and browser fixtures for account changes, cancellation, missing tools, offline and revoked access. Native execution and shared editor controls remain with the Hub.
+
+## 2026-12-28 (round 1515): Keep Git status with the selected repository
+
+**Asked:** Keep Setup, Project Git and GitHub in agreement when switching repositories.
+
+**Changed (task 1515, ADR 0169)**
+- Associate each status read with the selected directory and a single refresh. Discard late replies even after returning to the same directory. Clear partial branch, origin and file information after a failed read.
+
+- Route reviewed files to staging and verify the selected GitHub profile for commit authorship. Keep scene dependency review and push confirmation in the existing editor worker flow.
+
+**Checked:** Added scratch checkout, staging and delayed completion tests in test_repository_state.cpp and an injected browser fixture in the integration patch. The patch applied to isolated source copies. Joined editor verification awaits Hub wiring and a build slot.
+
+## 2026-12-28 (round 1514): Editable domes and observatories
+
+**Asked:** Start from a dome or observatory, adjust its dimensions and keep the room editable.
+
+**Changed (task 1514, ADR 0129)**
+- GameObject > Blockout > Architecture offers Domed Ceiling and Observatory. The first leaves the rim open. The second starts with a floor and a 15-degree aperture.
+- Add a solid or hollow hemisphere or a spherical room. Set Sphere Height, Cut Angle, Inverted, Open Rim and Pole Opening in the Inspector. The selection wire follows the retained section.
+- Use `blockout add dome 4 3 90` for a dome with a 4 m radius and 3 m height. Use `blockout add observatory` for a room with a view of the sky.
+- Learn explains Free, Blockout and Editor snapping and walks through opening an observatory roof and removing its floor.
+
+**Checked:** The initial implementation passed Clang C++17 syntax checks with B2, B4 and B7 headers. The updated sphere and lesson regressions await the joined native run and Blockout stress.
+
+## 2026-12-28 (round 1513): Cut spheres for Blockout solids and rooms
+
+**Asked:** Make domes and bowls with adjustable height, thickness and openings.
+
+**Added (task 1513, ADRs 0128 and 0129)**
+- A sphere can retain an arc from either pole. Its height follows the arc unless a height is set. A room can have an open rim, a flat floor under a dome or a ceiling over a bowl. A polar aperture and the existing window cutters can open the shell.
+- Default spheres keep their original primitive. Custom solids use the mesh operand path, which does not support Blend. Rooms use closed air and shell operands with the room's existing wall policy.
+
+**Checked:** Added geometry and kernel tests in test_blockout_sphere. Native suites and Blockout stress await the Hub's joined run.
+
+## 2026-12-28 (round 1512): Smart Combine shared walls
+
+**Asked:** Choose how each pair of rooms connects while keeping the rooms editable.
+
+**Changed (task 1512, ADRs 0129 and 0206)**
+- Preview shared walls on upright, unscaled, world-aligned box rooms. Keep both walls by default. Flag ambiguous contacts for manual review.
+- Apply individual choices with ordinary editable cuts and a two-sided partition. Recheck the preview and opening sizes before grouping.
+
+- Check up to 2048 active pieces on a background worker and refuse previews over 256 contacts. Scripts use `blockout wait` after `blockout join --smart`. Distant rotated rooms no longer produce warning rows.
+
+**Checked:** Added scene fixtures for Keep, a two-material partition, Remove, doorway and arch cuts, stale previews and refusal. Native tests and stress await the joined Hub build.
+
+## 2026-12-28 (round 1511): Combine Blockout solids by Boolean union
+
+**Asked:** Merge intersecting Blockouts and keep hidden originals.
+
+**Added (task 1511)**
+- A scene operation uses the existing Manifold solver on evaluated meshes. Each input keeps its own material slots. The new mesh uses the first Blockout's origin.
+- The operation refuses invalid solids, external mesh sources that could reappear, stale builds and edits during the solve. Only a successful application hides the original roots. Builds without Manifold report the missing solver.
+
+**Checked:** Focused tests written for intersecting boxes, a mirrored transform, a through opening, materials, invalid inputs and rollback. Joined native runs and Blockout stress pending the hub's slot.
+
+## 2026-12-28 (round 1510): Combine editable Blockouts as a Compound
+
+**Asked:** Move two rooms and a hall together while keeping each editable.
+
+**Added (task 1510, ADRs 0129 and 0206)**
+- Select whole Blockouts and run `blockout join --compound`. The new group keeps each owner, its editable pieces and its material inheritance. Touching neighbors stay outside. Undo restores the original hierarchy.
+- Mixed parents contribute transform frames so rotated rooms under uneven scale keep their shape.
+
+- Choose Compound, Boolean Union or Smart Combine in the Inspector. Union runs on a worker and leaves the originals active on refusal. Preview and adjust each shared wall before applying Smart Combine.
+
+**Checked:** Added headless Inspector, cancellation, invalid opening, Union, undo and selection refusal cases. Native execution awaits the coordinated build.
+
+## 2026-12-28 (round 1509): Keep compatible edits on a converted room
+
+**Asked:** Keep a hand-beveled frame when resizing a room and let the artist decline a conflicting rebuild.
+
+**Changed (task 1509, ADRs 0128 and 0129)**
+- Match generated faces by piece, side and oriented corner loop. Carry the edited mesh and its layers through a compatible resize. Require intact matching faces on moving planes.
+- Keep the existing mesh for ambiguous edits or missing conversion history. Preview the replacement and reject approval if either mesh changed during review.
+- Refuse incomplete conversions and replacements. Preserve artist material overrides for retained source slots and remap new paint on explicit replacement.
+
+**Checked:** Ten focused tests prepared. Joined Windows, Linux, editor and blockout stress checks await Hub scheduling.
+
+## 2026-12-28 (round 1508): Keep the original Blockout when converting a mesh
+
+**Asked:** Edit a mesh without losing the Blockout or creating another export identity.
+
+**Added (task 1508)**
+- Convert to Editable Mesh keeps the live Blockout hidden. Show either partner or inspect its properties without switching visibility.
+- The pair resolves both display choices to the original export owner. Repeating conversion leaves existing mesh edits alone.
+- Conversion copies the original collider so the editable mesh keeps its collision shape and can change its settings independently.
+
+**Fixed after review**
+- Model exports prefer the edited mesh when both partners are active, including exports that waited for a job.
+
+**Checked:** Static wiring check only. The hub still needs to run the paired object, scene and editor tests and verify the export path.
+
+## 2026-12-28 (round 1507): Keep the Blockout snap choice visible
+
+**Asked:** Keep Free, Blockout and Editor available when selecting and resizing pieces after drawing them.
+
+**Changed (task 1507)**
+- Draw Piece, the Scene selection bar and the Inspector use the same project setting. Ctrl temporarily frees a resize. Free skips snapping, Blockout uses architectural targets and Editor follows the editor grid.
+- Whole Blockouts and pieces use the same mode during Move gizmo and G moves. Typed distances stay exact. Ctrl requests grid movement in Blockout and Editor.
+- Moving a piece ignores the other selected pieces as targets.
+
+**Checked:** Static checks only. The Hub coordinates the native headless tests.
+
+## 2026-12-28 (round 1506): Blender float previews and reference qualification
+
+**Asked:** Verify Blender reload, shared geometry, float previews and one-way references.
+
+**Changed (task 1506)**
+- Paired Blender accepts JPEG and linear EXR copies alongside PNG. The preview keeps floating-point highlights and releases temporary images. Automatic updates preserve a manual color-space choice within the current binding.
+- The reference collector exports evaluated local triangles, world transforms and filter metadata. Generated mesh users and children of mirror objects stay out of return snapshots. Archive and restore update catalog membership after native validation.
+
+**Checked:** 114 offline checks passed, including the joined managed geometry adapter. Both native Blender 5.2.2 suites passed, including save and reopen, float EXR decode and local return filtering. The complete editor return path awaits coordinated verification.
+
+## 2026-12-28 (round 1505): Godot save, reimport and restart checks
+
+**Asked:** Qualify the paired Godot adapter while keeping artist content and native lighting intact.
+
+**Changed (task 1505)**
+- Added saved native mesh reference extraction, scoped recovery reads and a paired PNG import status in the Godot dock. Automatic handling preserves a replacement texture. Export only keeps the existing binding.
+- Added a disposable Godot runner that checks scene persistence and compares imported texture artifacts across launches.
+
+**Checked:** Six offline checks and the Godot 4.7.2 headless suite passed, including 41 save, reimport and restart checks. Symbolic link creation was unavailable. Live sender verification remains open.
+
+## 2026-12-28 (round 1504): Unreal preview and saved scene checks
+
+**Asked:** Distinguish linked lighting from a native lighting build and protect disconnected scenes during reconnect.
+
+**Added (task 1504)**
+- The Unreal Live Link panel explains the preview and PNG limits. Inspect paired texture copies shows dimensions, color space and estimated base-level memory for up to six transient BGRA8 copies.
+- Added a geometry-only reader for native static mesh actors and a checked, read-only lookup of current and retired CPU mesh descriptions. Missing rows cannot establish deletion.
+- Extended the disposable receiver test with scene baking, reload and two reconnects. The qualification runner uses a new project with auto-connect off and reopens the UV fixture in another editor process.
+
+**Checked:** Eleven Python checks passed. Native compilation, disposable maps, package reload and the joined receiver remain unverified. No geometry operator changed.
+
+## 2026-12-28 (round 1503): Unity reference capture and project replay
+
+**Asked:** Check a disposable Unity project and a copy of Sample Residence for UV alignment, saved lighting, prefab preservation and unsolicited VRChat components.
+
+**Changed (task 1503, ADR 0211)**
+- The paired Unity receiver checks exported PNG dimensions before decoding. It can capture saved native placements, transforms, mesh geometry and filter metadata for the reference receiver. Omission alone gives no deletion authority.
+- The qualification runner stages the interrupted wall transfer, nested room prefab and SDK fixtures. It requires a fresh work directory and checks the results of both projects separately.
+
+- The paired client answers bounded reference polls and forgets pending data on disconnect. The recorded replay allows deferred SDK setup to finish before closing the scene.
+
+**Checked:** Four offline runner tests passed. Initial fresh replay passed 53 tests with two skips. The house copy passed 51 with three skips and one delayed UdonSharp exception. After the replay fix all five targeted house tests passed, including socket reconnect and atlas reload. The full headless repeat passed 56 of 58 cases in each project, with two expected skips and zero failures. It covered missing and installed Light Volumes, manual SDK ownership, and corrupted atlas rejection.
+
+## 2026-12-28 (round 1502): Paired Blender placements share live geometry
+
+**Asked:** Keep linked placements and local rigs safe when a mesh changes.
+
+**Changed (task 1502)**
+- Paired Blender placements with the same managed source share compatible mesh data. Position edits keep the active mesh. Layout changes stage a replacement and leave unverified users on their original data.
+- Freeze detaches a placement. Follow rejoins the current mesh. Unlink stops future placement updates. Local armatures, vertex groups and material overrides block unsafe writes.
+- A full update can elect a new source after a freeze. Follower packets cannot overwrite an active source with older geometry.
+
+**Checked:** 99 offline receiver and existing Blender policy tests passed. Native Blender and joined sender verification await a Hub slot.
+
+## 2026-12-28 (round 1501): Share Godot geometry across a paired scene
+
+**Asked:** Keep one active mesh for intentional instances through save, reload and reconnect, with recovery outside the import scan.
+
+**Changed (task 1501, ADR 0211)**
+- A paired Godot receiver offers managed127 when the hello fits. Static geometry tagged with a shared source updates one ArrayMesh per level. Frozen and unlinked placements keep separate meshes.
+- Only the elected owner can replace shared geometry. A frozen former owner keeps its copy when another placement takes over. Ignore terminal replay before staged publication.
+- Reuse saved resources only after the paired snapshot passes ownership checks. The existing private catalog keeps recovery under user://.
+
+- Reject stale follower, frozen, unlinked and misrouted mesh previews before hiding a Godot instance or recording a revision.
+
+**Checked:** Static wiring and fragment checks. Native disk round trip and reconnect await the Hub's Godot slot.
+
+## 2026-12-28 (round 1500): Unreal shared mesh previews follow edits
+
+**Asked:** Keep shared placements current while leaving disconnected packages independent.
+
+**Changed (task 1500)**
+- Unreal updates transient placements that share the previous live mesh. A local override keeps its own copy. Paired placements can follow a canonical source, freeze or unlink. Explicit scene baking keeps its existing save and disconnect path.
+- Delayed follower previews keep the latest shared geometry visible. When the canonical placement freezes, native copies sharing its exact body can follow the promoted source.
+
+- A paired connection accepts the initial managed mesh for each announced placement, including frozen and unlinked copies. An invalid source cannot detach an existing placement.
+
+**Checked:** Eight scene bake source checks passed. Added SharedPreview automation and paired offer coverage. Native execution and the disconnected package reopen await a Hub slot. No modeling stress applies to bridge routing.
+
+## 2026-12-28 (round 1499): Shared Unity wall meshes
+
+**Asked:** Keep one managed Unity mesh for linked placements and preserve each placement's components.
+
+**Changed (task 1499)**
+- Paired static placements can follow the source mesh at each LOD. A follower borrows its reference without claiming the source GUID. Freezing or unlinking detaches the borrowed levels before the next source edit.
+- Keep the existing ownership, asset fingerprint and unrelated-reference checks. Reject an unknown source, stale handoff or mismatched geometry. When a source freezes, its verified successor keeps the same asset and the frozen wall retains its prior geometry.
+- A surviving placement can start a new managed asset when the previous source is removed or its mesh splits. Other placements retain their mesh until their own verified update.
+
+**Checked:** Roslyn syntax and offline replay inventory checks. The removal and rebind regression awaits a native Unity run.
+
+## 2026-12-28 (round 1498): Compare export preferences with encoded results
+
+**Asked:** Show artists which texture and lightmap settings took effect and let them restore inheritance one field at a time.
+
+**Added (task 1498, ADR 0223)**
+- Compare inherited and requested settings with output dimensions, format and compression. Show fallback or refusal details and keep missing results unknown.
+- Show transfer payload bytes separately from an estimate for uncompressed base-level image memory. Label the assumed pixel format.
+
+- Choose Quest, standalone VR or mobile at creation and switch project targets in the Inspector. Show the active target recommendation, per-peer results and refusals. Label transport queueing separately from atlas application receipts.
+
+**Checked:** Static checks only. The Hub still needs to register and run export_results and editor on Windows and Linux and verify the connected settings and export views.
+
+## 2026-12-28 (round 1497): Preserve manual engine import settings
+
+**Asked:** Let artists choose automatic, enforced or export-only imports per project or asset.
+
+**Added (task 1497, ADR 0211)**
+- Plan compatible writes for managed textures and lightmaps. Automatic mode compares each field with the last successful engine readback. Enforce reapplies compatible settings and export only leaves engine settings untouched.
+- Set project and texture import modes in the Texture copy inspector. Platform choices inherit the shared texture mode, then the project default.
+- Connect final paired texture import directives to all four bridges. Preserve local settings during automatic updates and reapply compatible defaults on enforce.
+- Signal export only explicitly to paired receivers that understand import modes. Leave the material binding unchanged, including an empty slot.
+
+**Checked:** Nine offline Blender qualification tests passed. The Unreal wire fixture passed Clang C++17 syntax checks. Native bridge verification pending. The Hub still needs to register and run the import override tests with project settings and editor on Windows and Linux.
+
+## 2026-12-28 (round 1496): Transfer a complete bake revision
+
+**Asked:** Keep the last complete bake if a replacement page is missing or invalid.
+
+**Changed (task 1496, ADRs 0183, 0211 and 0213)**
+- Peers offering bake127 receive the complete set of referenced HDR pages, renderer assignments, scale, offsets and ordered UV2 in one acknowledged atlas transfer. Existing peers continue to receive deltas.
+- Validate the snapshot against current assignments before committing native resources and advancing the revision journal.
+- Check complete revisions on the Unity installation path, Blender and Godot previews and Unreal atlas inspection. Retain the previous assignments when validation fails.
+
+**Checked:** Ten offline Blender fixture tests passed, including chunk receipts and rollback on a simulated link failure. Six offline Godot qualification checks passed. Native engine runs remain pending.
+
+## 2026-12-28 (round 1495): Preserve linear lightmap pages during export
+
+**Asked:** Keep bright texels, chart borders, directional lighting and all four shadow channels intact.
+
+**Added (task 1495, ADRs 0213 and 0226)**
+- Encode a validated atlas as linear BAP1 or separate full-precision EXR planes. ZIP uses the negotiated image encoder. Uncompressed EXR is available for local files.
+- Refuse incomplete planes and size limits that would require filtering across chart borders. Keep the existing texture transfer rules.
+
+- Send Scene Atlas checks saved lightmap preferences before replacing a bake. The BAP1 receiver requires linear HDR and cannot accept EXR files.
+
+**Checked:** Static integration and fragment checks. Full and Lite decode tests await the joined build.
+
+## 2026-12-28 (round 1494): Resize and encode texture copies
+
+**Asked:** Apply resolved texture settings without changing source pixels.
+
+**Added (task 1494, ADR 0226)**
+- Resolve original, automatic and custom long-edge limits before encoding. Filter color in linear light, preserve coverage and normalize reduced normal maps.
+- Map compression to PNG effort or JPEG quality. Hold unsupported copies and require approval for losses reported by the image encoder.
+
+**Checked:** Added six known-sample and refusal tests in test_texture_export.cpp. Joined native execution awaits the Hub build slot.
+
+## 2026-12-28 (round 1493): Check image copies before replacing an asset
+
+**Asked:** Warn when the selected format or receiver would lose alpha, HDR range or precision.
+
+**Added (task 1493, ADR 0226)**
+- Check PNG effort, JPEG quality and ZIP FLOAT EXR against the current connection and available encoders. Keep the previous asset when approval is missing or the receiver cannot accept the copy.
+- Distinguish 8-bit quantization from clipping of negative values and bright highlights. Leave data maps out of JPEG and preserve packed alpha.
+- Live Link asks before sending a lossy texture. Send this copy approves only the displayed final image for that receiver. Keep previous texture discards the pending copy.
+- A PNG receiver can review an HDR texture converted to PNG. Automatic EXR and shared-map restrictions show the reason when a transfer is held.
+
+**Checked:** The paired worker test validates preview dimensions and pairs each preview with its final session and revision before checking import settings. Clang C++17 syntax checks passed for the implementation and five focused tests. Full and Lite execution awaits the joined build.
+
+## 2026-12-28 (round 1492): Preview texture and lightmap limits for a build target
+
+**Asked:** Compare desktop, standalone VR and mobile without reducing quality when the build target is missing.
+
+**Added (task 1492)**
+- A preview names the destination and target, reports the proposed long edges in pixels and flags receiver limits. Missing or unknown targets leave both resolutions unset.
+
+**Checked:** Static interface and fragment checks only. Joined runtime checks await Hub registration.
+
+## 2026-12-28 (round 1491): Resolve export preferences per field
+
+**Asked:** Let a platform limit a texture to 1K while keeping the shared format and compression.
+
+**Added (task 1491, ADR 0223)**
+- Resolve texture and lightmap fields separately across global defaults, project settings, the engine profile, shared asset settings and the selected platform. Clearing a field restores inheritance.
+
+- Add a platform selector to Texture copy and use the selected project's target when preparing negotiated Live Link previews and final copies. Hold unapproved lossy copies and show actual dimensions, format and compression after the final frame queues.
+
+- Reload Profiles in Live Link reads saved Hub changes without reconnecting. It retires pending texture copies and lets artists retry after repairing a damaged profile.
+
+**Checked:** The base and joined patches passed applicability checks. The saved-profile test exercises the Hub reader through outgoing PNG encoding and decoding. Windows and Linux runs remain pending Hub integration.
+
+## 2026-12-28 (round 1490): Explicit VRChat components in Unity
+
+**Asked:** Keep ordinary Live Link sync from changing VRChat setup.
+
+**Changed (task 1490, ADR 0100)**
+- Unity ignores inferred avatar and spring data and leaves the scene root alone. Explicit native components still sync, with Pipeline Manager selected separately.
+- Explicit updates reuse only components the bridge recorded on that object. Manual descriptors and pipeline managers stay untouched, and a manual PhysBone can coexist with a linked one.
+- The replay checks ordinary sync before selecting components and reconnecting. A third scratch project exercises the bridge without SDK types.
+
+**Checked:** The seven offline replay gate tests passed. Unity replay and SDK checks await a Hub slot.
+
+## 2026-12-28 (round 1489): Recover deleted engine references
+
+**Asked:** Allow recovery after a confirmed deletion and offer a choice before removing a reference.
+
+**Added (task 1489)**
+- Keep a local geometry copy for seven days by default. Projects can set a different interval, keep missing references or review removals individually.
+- Restore a reference locally with its placement and geometry. A newer engine change invalidates an older review or recovery action.
+- Discarding a restore or review decision returns to the saved scene's recovery choices. A failed save leaves the original copy available until its deadline.
+
+**Checked:** Added tests for failed scene publication, discard, retry, reload, expiry, missing references, review decisions, failed writes, damaged copies and one-way restoration. Joined execution awaits the Hub.
+
+## 2026-12-28 (round 1488): Keep engine references through temporary absence
+
+**Asked:** Preserve references when a connection drops, a scene unloads or a layer disappears from view.
+
+**Added (task 1488)**
+- Classify filtered placements separately from deletions. Only a fresh explicit deletion or omission from a complete matching inventory can reach the recovery policy.
+- Ignore incomplete batches, contradictory rows and evidence from another scene or connection.
+- Send confirmed native removals through the paired Unity, Unreal, Blender and Godot bridges. Hidden and unsupported geometry stays outside deletion evidence.
+
+**Checked:** Six Blender dispatcher tests passed offline. Six focused receiver tests written, including a live reference store in a scratch scene. Execution awaits the coordinated build.
+
+## 2026-12-28 (round 1487): Keep engine references out of Live Link sends
+
+**Asked:** Show engine geometry in Blendity without sending copies or automatic colliders back to a bridge.
+
+**Changed (task 1487)**
+- Filter marked owners and managed trigger children before Live Link builds a snapshot, compares edits or sends a recovery inventory. The sender still validates scene membership and sends ordinary objects with the same name.
+
+**Checked:** Added inventory and loopback cases for sync, edits, deletion, Undo and reconnect. The Hub will run them on the joined build after wiring the reference marker and editor deletion journal.
+
+## 2026-12-28 (round 1486): Update engine references in place
+
+**Asked:** Keep one reference per engine placement across moves, mesh replacements and reconnects.
+
+**Changed (task 1486, ADR 0221)**
+- Apply extracted geometry to a neutral scene object and check its placement before reuse. Bake shear into a private mesh when a local transform cannot preserve the shape.
+- Protect reference subtrees from local Duplicate and Delete. Keep other references syncing when an older scene contains a missing or ambiguous binding.
+- Keep a revision journal per placement. Reject stale deliveries and retain deletion history through local recovery.
+- Receive bounded inventories on paired connections, save placement checkpoints with the scene and expose project filters and recovery in Live Link.
+
+**Checked:** Shared wiring patch and protocol sizing checks passed. Added reference application tests for moves, replacement, reconnect, shared geometry, failed updates and recovery. Joined native execution awaits Hub coordination.
+
+## 2026-12-28 (round 1485): Filter automatic engine references
+
+**Asked:** Let artists narrow automatic imports and keep their choices across project sessions.
+
+**Changed (task 1485, ADR 0223)**
+- Build the selection controls from fields advertised by the connected destination. Match exact layer and collection membership, prefab and visibility together. Keep unsupported choices in project settings for later use.
+- Return a separate filtered result so the inventory can hide a placement without removing its identity.
+
+- Open reference review from Live Link and save recovery policy, days and supported filters together. Reject stale saves and checkpoint visibility changes against delayed updates.
+
+**Checked:** Static checks against R1 and C3. Focused scratch tests await the joined build.
+
+## 2026-12-28 (round 1484): Extract evaluated reference surfaces
+
+**Asked:** Preserve nested placement and shape without importing engine components or appearance.
+
+**Added (task 1484)**
+- Read evaluated local triangle surfaces and their full affine world matrices. Build a fresh mesh with default shading and reject invalid replacements before scene application.
+
+**Checked:** Static fixture and contract checks only. Windows, Linux and editor stress await the joined Hub run.
+
+## 2026-12-28 (round 1483): Identify incoming engine placements
+
+**Asked:** Keep each instance of shared geometry distinct and skip objects generated by Blendity.
+
+**Added (task 1483, ADRs 0212 and 0221)**
+- Reference intake qualifies C2 placement and mesh keys by engine and carries the full world matrix per placement. Only confirmed native placements with a matching scope and finite affine transform qualify.
+
+**Checked:** Added focused cases for shared meshes, movement, replacement, reconnects and rejected input. Execution awaits the joined Hub build.
+
+## 2026-12-28 (round 1482): Unity shared wall recovery proof
+
+**Asked:** Verify that four placements follow edits to one wall while frozen and unlinked copies retain their geometry and all six keep their engine components.
+
+**Added (task 1482)**
+- A disposable Unity EditMode proof sends C5 room wall meshes through the paired Live Link client, interrupts a partially buffered mesh, reconnects twice and reopens the scene. It checks the mesh asset, placement count, geometry, transforms and local colliders.
+
+**Checked:** Three offline fixture tests passed. Unity 2022.3.22f1 passed the shared wall, managed mesh and plain replay EditMode cases in one headless run with no skips.
+
+## 2026-12-28 (round 1481): Restore or download a mesh version
+
+**Asked:** Let artists review an earlier engine mesh, restore both copies or retain the earlier engine version until the next geometry edit.
+
+**Added (task 1481)**
+- The history core verifies selected bytes, prepares both destinations before committing and gates sends by the selected policy. A download checks its staged file byte for byte before publishing to a new path.
+
+- Paired Blender, Godot, Unity and Unreal bridges report a restored revision after applying a managed final and recording its revision.
+
+- A two-sided restore now checks the engine before publication. An interrupted final confirmation preserves the source and keeps the selected version available for retry.
+
+- If an engine explicitly refuses a final restore before writing, Blendity reinstates the previous shared mesh only while the source and saved scene remain unchanged. A missing receipt still preserves the published source for reconciliation.
+
+**Checked:** Nine offline Blender managed geometry tests passed, including restore acknowledgement, stale revisions, wrong sources and invalid payloads. Four scratch cases in test_history_restore cover the policies, failed staging, revision checks, corruption and download collisions. Execution awaits the joined Hub build.
+
+## 2026-12-28 (round 1480): Keep a linked mesh safe when its backup fails
+
+**Asked:** Keep unrelated updates moving by default and let each project choose how to handle failed mesh backups.
+
+**Added (task 1480)**
+- The Live Link history queue retains the original snapshot and warns on failure. The next worker tick retries the affected backup. Projects can also ask for a decision on that edit or hold the entire batch until storage recovers.
+- An explicit replacement applies once. A newer edit, cancellation or a change away from the prompt policy invalidates the choice.
+
+**Checked:** Added six history_failure cases including a 200-object batch and a scratch cache recovery. Joined execution and native integration remain pending.
+
+## 2026-12-28 (round 1479): Mesh history budgets and recovery copies
+
+**Asked:** Bound backup storage while keeping active and frozen meshes safe.
+
+**Added (task 1479)**
+- Apply per-mesh counts before the project byte limit, expire least recently used eligible revisions and charge shared payloads once per cache.
+- Keep local backups when a selected portable project or engine cache cannot accept its copy. Require separate directories before reporting a second copy.
+
+- Choose a local Unity, Godot or Unreal project for engine backups in Live Link. The destination path stays in this computer's preferences.
+
+**Checked:** Static checks only. Joined Windows and Linux history_budget and editor runs await Hub registration and a build slot. No geometry changes.
+
+## 2026-12-28 (round 1478): Verified local Live Link mesh backups
+
+**Asked:** Retain completed mesh changes outside imported assets without duplicating identical payloads.
+
+**Added (task 1478, ADRs 0221 and 0230)**
+- LinkHistory stores one SHA-256 payload per distinct byte sequence in a dedicated cache. It verifies the index and selected bytes before returning a snapshot and tracks last use for retention.
+
+- The paired static mesh worker backs up the previous source GLB before sending changed geometry. A failed backup can retry or offer the configured choices. Recovery can browse and download the same project cache.
+
+- Check the whole mesh batch before releasing a paused sync. Keep dependent levels behind their accepted base and exclude superseded sends from the next backup. Per-source counts and frozen placements constrain retention.
+
+**Checked:** Added scratch tests for reopen, replay, shared expiry, invalid roots, corruption, missing files, scoped recovery and stale prompt answers. Added 200-wall session and socket regressions, including a failed last backup, plus cancellation, cache switching and frozen retention cases. Shared wiring passed patch applicability checks. Joined Windows and Linux runs await Hub registration and a build slot. No geometry or timed stress applies.
+
+## 2026-12-28 (round 1477): Control a linked copy
+
+**Asked:** Keep intentional copies following by default while letting an artist hold one copy or disconnect another.
+
+**Changed (task 1477, ADRs 0221 and 0223)**
+- Added Freeze Copy, Resume Following and Unlink Copy Permanently for a selected mesh in Live Link. The panel displays the requested mode. Each setting uses the scoped placement identity.
+- Added a mesh binding operation that retains the current geometry on freeze or unlink, reuses a frozen snapshot on retry and resumes with the active mesh. A disconnected placement rejects resume.
+
+**Checked:** Added six-placement, stale binding and settings reload cases in tests/test_link_instances.cpp. Joined builds and native checks await Hub coordination.
+
+## 2026-12-28 (round 1476): Identify repeated Live Link mesh deliveries
+
+**Asked:** Preserve intentional instances and manual assets during duplicate cleanup.
+
+**Added (task 1476, ADRs 0212 and 0221)**
+- Compare local creation records with observed resource IDs, scoped component and mesh keys, level, revision and delivery. Recommend quarantine only for an unchanged, unused generated extra. Leave uncertain records for review.
+
+**Checked:** Four focused test cases await the combined C2 build and Hub test slots. No geometry changes or stress runs apply.
+
+## 2026-12-28 (round 1475): Update linked mesh geometry in place
+
+**Asked:** Keep linked placements attached to one validated destination mesh.
+
+**Changed (task 1475, ADRs 0178, 0212 and 0221)**
+- Send the persistent mesh source on base, LOD and deformation messages to paired peers that offer managed geometry. Check worker geometry before export and withhold empty exports.
+- Validate scoped static mesh updates before swapping geometry into the existing resource. Preserve renderer references and retain omitted UV channels only when corners still match.
+- Keep a shared source per compatible level. Resend full geometry when the source or instance mode changes. Use the original Blockout placement for its editable representation.
+- Replay unchanged box volume groups, baked pages and bindings when an existing socket finishes pairing. Other clients keep their delivery state.
+
+**Checked:** Added mixed-client coverage for implicit base level zero, explicit LODs and owner removal. Static checks only. The joined build, loopback and native asset checks await hub scheduling.
+
+## 2026-12-28 (round 1474): Open a project or scene in its preferred editor
+
+**Asked:** Let artists open a project or scene directly, including when the preferred editor or original project is missing.
+
+**Changed (task 1474, ADR 0184)**
+- Resolve project folders, Blendity.project files and scenes under Assets before launching an editor. Send loose scenes to Recovery and missing versions to Installations.
+- Pass paths as separate arguments to the selected installation. A failed or repeated handoff stops the launch.
+- Reject incomplete scene line endings and truncated compressed headers or first blocks before starting another editor.
+
+**Checked:** Added scratch cases for normal launch, direct opens, offline recovery, missing versions, malformed inputs and single dispatch. Native verification awaits the joined Hub build. No geometry changes.
+
+## 2026-12-28 (round 1473): Recover loose scenes
+
+**Asked:** Find a standalone scene's project and explain which files are missing before opening it.
+
+**Added (task 1473)**
+- Compare nearby and bookmarked projects against native scene references. Show identical scene copies separately from matching asset paths.
+- Locate opens against a selected project. Import and New Project reserve a fresh scene name, preserve existing files and accept an explicit source for missing assets.
+- Locate and Import apply the startup manifest and legacy folder checks before changing the destination.
+
+**Checked:** Scratch cases cover two matching projects, cancellation, collisions, stale input and paths outside Assets. Joined native execution is pending.
+
+## 2026-12-28 (round 1472): Keep the previous editor and project
+
+**Asked:** Check packages before installing and recover an interrupted upgrade.
+
+**Changed (task 1472, ADR 0033)**
+
+- Give Windows releases distinct installer records, folders, shortcuts and scene handlers. Give each macOS bundle a versioned name on the disk image. A hidden relative link preserves the path used by the release checks.
+- Check the local package against the release checksum before handing it to the installer. Register completed installs only.
+- Offer a project copy before upgrading. Check the copy before recording completion and restore to a new folder so later edits survive.
+
+**Checked:** Four offline package layout checks passed, including the mounted paths used by the release workflow. Native package runs and the C++ tests await coordinated verification.
+
+## 2026-12-28 (round 1471): Choose an editor for each project
+
+**Asked:** Keep a project's preferred editor and ask before switching versions.
+
+**Added (task 1471, ADRs 0184 and 0223)**
+- Resolve the saved choice against installed editors. If the original is missing, identify its platform installer with checksums and list newer stable patches in the same series.
+- Keep selection separate from saving so the artist can cancel or back up first. Reject a save if another editor changed the settings or the chosen executable disappeared.
+- Keep the version choice separate for legacy projects so 1.2.6 can still read lighting overrides. Exclude older editors when the project contains newer settings.
+- Check for the original installer while showing compatible editors. Explain when the original cannot read newer project settings and allow retry when availability is unknown.
+
+**Checked:** Scratch cases in test_hub_versions cover independent projects, cancel, missing installers, stale choices and unreadable settings. Joined native runs await Hub scheduling. Geometry stress does not apply.
+
+## 2026-12-28 (round 1470): Discover side-by-side editors
+
+**Asked:** List local editor versions and optional libraries without replacing a stable installation.
+
+**Added (task 1470, ADR 0033)**
+- Discover the current launcher, Windows installer entries and explicitly registered launchers. Track bundled and downloaded Full programs separately. The launcher still checks whether libraries load.
+- Store a version's directory in local preferences without changing the installation or opening a project.
+
+**Fixed during review**
+- Keep the originating editor current when Lite starts Full from the download cache. Reject registration folders that resolve inside the installation before writing anything.
+
+**Checked:** Added isolated registration, conflict, interrupted record and missing launcher cases in test_hub_editors. Native execution awaits the coordinated build.
+
+## 2026-12-28 (round 1469): New project templates
+
+**Asked:** Choose a template, target platform and renderer without risking an existing project.
+
+**Added (task 1469, ADRs 0184 and 0223)**
+- Studio, Game and Mobile presets supply editable platform and renderer choices and project lighting and performance defaults.
+- The first sample scene uses the chosen F12 renderer. Later scene edits survive reopening.
+- Cancellation skips disk access. Creation uses the existing empty-folder check and saves settings only when none exist.
+
+**Checked:** Focused tests cover saved settings, first-save renderer selection, reopening edited scenes, cancellation, stale selections, occupied paths and repeat creation. Native execution awaits the coordinated build.
+
+## 2026-12-28 (round 1468): Find recent projects after a move
+
+**Asked:** Keep favorites and recent projects searchable when a drive goes offline.
+
+**Added (task 1468)**
+- The Hub index reads existing local bookmarks, searches paths and identities and keeps favorites first. Confirming a new location transfers its pin and bookmark identity. Use Locate or Open folder to confirm a move. Ambiguous identities block relocation. Forget removes local metadata only, including the identity when used from the editor.
+
+**Checked:** Scratch tests cover a disconnected folder, a relocated favorite, reused paths, damaged records and unchanged scene bytes. Native execution awaits the coordinated build.
+
+## 2026-12-28 (round 1467): Choose a project before editor startup
+
+**Asked:** Open Projects without touching a default project or starting Live Link.
+
+**Changed (task 1467, ADR 0184)**
+- Route interactive launches through Projects or the direct file resolver before constructing an editor. Cancel closes the launcher. A confirmed choice replaces any stale launch paths.
+- Accept a preferred editor handoff only for an explicit project and consume its launch marker before editor initialization.
+- Keep the chosen workspace layout and UI scale when another installation opens the project.
+- Keep automated checks and screenshots on their existing paths.
+
+**Checked:** Static launch order and fragment checks. Native checks await the joined Hub build. No geometry changes.
+
+## 2026-12-28 (round 1466): Map local build and review ownership
+
+**Asked:** Assign the 80 local tasks and flag shared edits before integration.
+
+**Changed (task 1466)**
+- Mapped file owners, direct dependencies, proposed refinements and existing integration points. Reserved shared startup, scene persistence, Live Link and panel wiring for the Hub.
+
+**Checked:** The board matches 80 approved entries and 167 dependencies. Four Python checks passed, including conflicting paths and missing overlap notices. No editor behavior changed.
+
+## 2026-12-28 (round 1465): Common controls for narrow panels
+
+**Asked:** Give 1.2.7 panels consistent keyboard controls and a safe way to review a conflict.
+
+**Added (task 1465, ADR 0145)**
+- Shared IMGUI rows wrap status and progress, edit a search, request Undo and present a preview with Keep current first. Replace requires a separate choice and an available preview.
+
+- Projects uses shared search and progress. Settings can undo the last local profile change. Live Link shows progress and defaults to keeping the installed bridge during conflict review.
+
+**Checked:** Hub keyboard, dismissal, replacement and stale profile tests await execution. Five common controls tests cover panel switches at the same revision, including a 300 px canvas at 200% scaling. Execution awaits the coordinated build. No geometry changes or stress measurements.
+
+## 2026-12-28 (round 1464): Check Live Link receiver features separately
+
+**Asked:** Keep the last complete result when an older bridge cannot accept part of an update.
+
+**Added (task 1464, ADR 0211)**
+- Group negotiated features by geometry, image, lighting and import support. Check every requested feature before calling the staged update and respect PNG-only pairing.
+
+**Checked:** Four C++ cases await the shared Windows and Linux runs. No mesh operator changed.
+
+## 2026-12-28 (round 1463): A shared room for engine checks
+
+**Asked:** Exercise six placements of one wall alongside mirrored geometry, alpha maps, HDR lighting, a doorway, stairs and a nested prefab.
+
+**Added (task 1463)**
+- Generate a fresh scratch scene and record mesh, material, texture and placement bindings in room.json. Include an engine-only Entry prefab with a nested Bell for Godot and a Unity editor builder for the same hierarchy.
+
+**Checked:** Five Windows Python tests passed for scene and asset records, deterministic generation, refusal to overwrite edits and detection of missing files. Native engine verification remains pending.
+
+## 2026-12-28 (round 1462): Keep the latest confirmed change through replay
+
+**Asked:** Prevent repeated or late revisions from replacing a newer confirmed result.
+
+**Added (task 1462)**
+- A per-stream journal checks revisions and content identities before a transaction. It retains the previous confirmed change for recovery and advances only on success.
+
+**Checked:** Added four revision journal tests. Native execution awaits Hub registration and a build slot.
+
+## 2026-12-28 (round 1461): Saved project settings
+
+**Asked:** Keep older projects usable and preserve unfamiliar settings when saving.
+
+**Added (task 1461, ADR 0223)**
+- Project defaults for templates, rendering, mesh history, imports, engine references and image export. Missing settings require no write. Legacy edits can retain newer and unknown records.
+- Guard saves against stale reads using the existing project file publisher.
+
+**Checked:** Added project_settings cases for missing files, legacy and future records, competing writers and malformed input. Native execution awaits the Hub build slot.
+
+## 2026-12-28 (round 1460): Live Link mesh and placement identity
+
+**Asked:** Keep placements distinct when they share a mesh across renames and reconnects.
+
+**Added (task 1460, ADRs 0212 and 0221)**
+- Derive a component binding and shared mesh key for each level of detail from existing persistent IDs. Reject incomplete IDs, foreign scopes and unsupported levels.
+
+**Checked:** Fragment validation passed. Native tests await Hub registration and a build slot. No geometry changes or stress runs.
+
+## 2026-12-28 (round 1459): Freeze the local 1.2.6 comparison inputs
+
+**Asked:** Preserve a reproducible starting point for local 1.2.7 checks.
+
+**Added (task 1459)**
+- Record the Git commit and tree, Windows executable hashes and 16 fixture hashes. Create fresh room and volume projects from Git blobs with separate scratch trash.
+
+**Checked:** Eight Python tests cover hard-linked executable and junction rejection before executable reads or scratch creation, isolation, repeated runs, hard links and stale or missing inputs. The room and three volume scenes matched their generators. Native launches remain unverified.
+
+## 2026-12-27 (round 1458): Bundle the Windows collaboration license
+
+**Changed:** Windows builds now use a local copy of the upstream plog license.
+The staging script verifies the same SHA-256 before including it in the SDK.
+An outage at the license host can no longer interrupt this step.
+
+**Checks:** Offline tests cover archive retries, missing or changed notices and cleanup.
+
+## 2026-12-27 (round 1457): Room lighting help
+
+**Fixed (task 1457)**
+- The room guide explains when a bake replaces existing lighting. The lesson opens with the current lighting controls.
+
+## 2026-12-27 (round 1456): Isolate Unity replay lightmaps
+
+**Fixed (task 1456)**
+- Unity replay tests now restore the original lightmaps and lighting mode after closing each scratch scene. Atlas Undo no longer leaves pages behind for the next chart test.
+
+**Checked:** The Unity 2022.3 Built-in scratch comparison passed bulk material, atlas Undo, chart and directional lighting checks with the isolated fixture.
+
+## 2026-12-27 (round 1455): Unity 6 atlas test compatibility
+
+**Fixed (task 1455)**
+- Compare lightmap entity IDs on Unity 6.5 and newer while preserving the existing instance ID checks on earlier editors.
+
+## 2026-12-27 (round 1454): Share the Apple Silicon release runner
+
+**Fixed (task 1454)**
+- Run the Live Link package checks on the same Mac as the installer build. Windows, Linux and macOS still verify both Unity formats and all ZIPs.
+
+## 2026-12-27 (round 1453): Keep macOS checks on one runner
+
+**Changed:** The macOS build, unit tests and quick stress test now share one runner allocation. Each suite downloads the build artifact into a fresh checkout. The protected check requires both suites to pass whenever a build is required.
+
+**Checked:** Offline workflow checks cover artifact isolation, failure handling and the documentation-only bypass. Hosted execution remains pending.
+
+## 2026-12-27 (round 1452): Record installed Windows editor hashes
+
+**Asked:** Identify both Windows editors tested by the installer smoke check.
+
+**Changed (task 1452)**
+- The existing Windows installer check logs the SHA-256 of the installed Full or Lite editor immediately before its screenshot. The Windows workflow artifact also retains the verified Lite executable for review. Release downloads are unchanged.
+
+**Checked:** Local Git Bash controls for both flavors, log extraction, missing files, copy integrity and release staging.
+
+## 2026-12-27 (round 1451): Keep Unity materials through mesh refreshes
+
+**Asked:** Investigate disappearing reusable materials in the mirrored checker transfer.
+
+**Fixed (task 1451)**
+- Unity keeps the applied reusable material when an ordinary mesh or lightmap chart refreshes the same submesh slot. A new material message still updates the surface.
+
+**Checked:** Offline transfer payload and receiver path checks on both branches. Native replay remains pending.
+
+## 2026-12-27 (round 1450): Verify Unity atlas identity on fresh import
+
+**Asked:** Resolve a first-import replay failure on Unity 2022.3.22f1.
+
+**Fixed (task 1450)**
+- The atlas replay test checks the native texture, persistent asset identifiers and pixels across the renderer boundary. Unity can return distinct managed wrappers for the same asset.
+- The test preserves link reference checks and tracks both accepted pages through stale updates and Undo. Runtime behavior is unchanged.
+
+**Checked:** Unity 2022.3.22f1 Built-in EditMode atlas replay on disposable fresh and reused projects.
+
+## 2026-12-27 (round 1449): Protect Unity lightmap UVs on ordinary reconnect
+
+**Asked:** Keep the Unity bake intact when reconnect sends the same static surface before a lighting update.
+
+**Fixed (task 1449)**
+- Live Link retains the owned mesh and its native UV2 when corresponding triangle corners prove the same surface, including vertex renumbering at seams. Changed geometry still follows mesh replacement. Explicit lighting imports keep their existing checks.
+
+**Checked:** Standalone C# receiver and test compilation and focused CPU controls. Native replay and cold reopen remain with Hub. No geometry stress applies.
+
+## 2026-12-27 (round 1448): Live Link room guide
+
+**Asked:** Explain what the room trials established and how to upgrade safely.
+
+**Changed (task 1448)** Describe lighting fallbacks for each destination, warn about Unity scene-wide lighting changes and explain the scope of the 3559 and e9ae reviews and the automated 901f checks.
+
+**Checked:** Compared the guide with the room run reports and Unity controls. All 24 guide checks passed with strict Learn verification.
+
+## 2026-12-27 (round 1447): Back up the Unity scene before overriding lightmaps
+
+**Asked:** Explain the scope of automatic lightmap replacement and the limits of turning it off.
+
+**Changed (task 1447)**
+- The 1.2.5 notes and Live Link guide warn that incoming bakes can detach lighting from unlinked objects too, even on reconnect. Turning the option off does not restore previous lighting.
+
+**Checked:** Compared the warning with the Unity confirmation dialog and receiver README.
+
+## 2026-12-27 (round 1445): Retry temporary collaboration SDK outages
+
+**Asked:** Keep a brief HTTP 503 outage from stopping Windows SDK staging.
+
+**Changed:** When opening the pinned SDK archive or plog license returns HTTP 503,
+the staging script retries that resource after two seconds and then four seconds.
+Both downloads retain their SHA-256 checks. Other failures still stop staging immediately.
+
+**Offline checks:** Mocked requests and a small ZIP fixture cover recovery, exhausted
+retries, invalid downloads, local failures and scratch cleanup.
+
+## 2026-12-27 (round 1444): Preserve the Unity paired room baseline
+
+**Asked:** Prevent a second save from changing the lighting bytes under verification.
+
+**Fixed (task 1444)**
+- Keep the first-session scene files through reload, reject unexpected dirty scenes and retain exact file hashes.
+
+**Checked:** Offline paired room controls and Unity reference compilation. Fresh editor trials await the joined pin. Geometry stress does not apply.
+
+## 2026-12-27 (round 1443): Isolate Godot sky shutdown warnings
+
+**Asked:** Compare bridge-free and linked editor shutdowns under controlled sky changes.
+
+**Added (task 1443)**
+- A disposable observer and randomized trial plan track resource lifetimes, reconnects and paired texture reports.
+
+**Checked:** CPU controls only before staging. Runtime evidence belongs to the scheduled Hub trial. No product stress workload changed.
+
+## 2026-12-27 (round 1442): Keep volume probe ticks readable during replacement
+
+**Asked** Prevent a disappearing tick marker from interrupting Unreal controls.
+
+**Fixed (task 1442)** The disposable sender closes and replaces each marker in place. Windows sharing conflicts have a bounded retry. Unreal reads once per poll, defers unavailable ticks and rejects malformed or skipped values.
+
+**Checked** Isolated Windows CPU tests covered concurrent polling, locked destinations, write failures and strict progression. A fresh matched four-editor trial is still required.
+
+## 2026-12-27 (round 1441): Align the Blender joined probe with its mesh header
+
+**Asked:** Investigate the joined loopback probe before the next native trial.
+
+**Fixed (task 1441)**
+- Send a static mesh with both triangles on the single declared receiver material. Keep the rigged fixture for mesh asset and rejection tests.
+
+**Checked:** Offline mesh decoding, rig and slot validation, and regression tests. Native capture remains pending. No production or stress workload changed.
+
+## 2026-12-27 (round 1440): Defer Unity lightmap cleanup during scene replacement
+
+**Asked:** Prevent a Unity 2022 crash when the transfer checker creates its next scene.
+
+**Fixed (task 1440)**
+- Unity scene callbacks now schedule lighting work for a later editor pass with a loaded active scene. Opening or creating a single scene discards the previous lightmap ownership records.
+- Additive reopen processes unused trailing pages before restoring saved bindings. Lighting work waits for an active bake to finish and preserves native lighting data.
+
+**Checked:** 25 simulated lifecycle checks, 8 transfer controls and 7 Unity gate checks passed. The package and replay tests compiled against Unity 2022.3 and 6000.6. Hub still needs to run the native transfer and replay suites.
+
+## 2026-12-27 (round 1439): Live Link performance evidence
+
+**Asked:** Keep stale receiver observations and inconsistent texture revisions out of load comparisons.
+
+**Fixed (task 1439)**
+- The load report checks every stage across object aliases for each receiver and run. Stale observations make the run partial and exclude it from matched coverage.
+- The baseline trace now requires a single revision for both texture payloads, as the sender does. A complex drag with a preview can still advance at release.
+
+**Checked:** 21 performance and 17 baseline trace tests passed. Both CLIs accepted the synthetic control and rejected a stale epoch during upload and a texture revision change with matching readbacks. Native measurements remain with the Hub.
+
+## 2026-12-27 (round 1438): Protect Blender lightmap previews and bakes
+
+**Asked:** Keep a valid preview when a replacement contains collapsed or overlapping UV2 triangles.
+
+**Fixed (task 1438, ADR 0055)** Blender checks each owner's lightmap triangles before staging an atlas.
+Local previews and bakes check the mesh's loop triangles, including quads. Shared boundaries and
+seams are allowed. A failed update keeps the previous preview and revision.
+
+**Checked:** Standalone Python with NumPy passed 37 Blender bridge tests and eight atlas decode
+and bake job tests. Native Blender and joined checks are pending.
+
+## 2026-12-27 (round 1437): Validate deferred lighting work and bake guidance
+
+**Asked:** Align the lighting acceptance checker with the bake queue and ownership policy.
+
+**Fixed (task 1437)**
+- Fully Automatic queues expensive edits during a drag and rebuilds after release.
+- The checker distinguishes local and source bake guidance from completed work and metadata-only support.
+- The capture guide requires original display evidence for live review.
+
+**Checked:** 23 CLI tests passed. All 384 policy decisions and three queue traces matched production C++. Live receiver evidence remains open.
+
+## 2026-12-27 (round 1436): Verify editable room faces against the source
+
+**Asked:** Catch a shared material or UV error in the clean import and Live Link evidence.
+
+**Fixed (task 1436):** The patterned-room checker validates both snapshots at every editable-room phase against the checked-in room 10 cache. It checks all 22 face bindings, positions, UV0 and wound boundaries, including Office Ceiling and the concave stairs.
+
+**Checked:** Synthetic receiver matrix. Native verification remains pending.
+
+## 2026-12-27 (round 1435): Stair counts and traversal checks
+
+**Asked:** Reject inconsistent stair part counts and implausibly short
+controller walks in the physics acceptance report.
+
+**Fixed (task 1435)**
+- Compare each receiver's unchanged stair fit across directions and stages,
+  including Blender metadata.
+- Require enough ticks for the horizontal distance across the flights.
+  Document boundary crossings and the speed cap for native trace review.
+
+**Checked:** 31 isolated Python tests. This validator change uses synthetic
+fixtures. Native trace checks remain with the Hub.
+
+## 2026-12-27 (round 1434): Auto Colliders in Learn
+
+**Asked:** Show artists how to inspect doorway collision before saving a fit.
+
+**Changed (task 1434)** The doorway lesson names the Collision only view and explains when Auto Fit Collision applies a fit immediately, how to preview one mesh and how to save selected results in a batch.
+
+**Checked:** Compared the lesson with the single-mesh and batch controls in the Inspector and the Auto Colliders guide.
+
+## 2026-12-26 (round 1433): Find Auto Colliders and review a fit before applying it
+
+**Asked:** Help artists open collision setup and decide when to apply a new fit.
+
+**Fixed (task 1433)**
+- The guide and manual show how to open hidden setup, apply a single fit immediately or review selected objects before committing a batch.
+- The walkthrough explains saved compound updates, manual regeneration and stair shapes, including direct mesh collision.
+
+**Checked:** Compared the instructions with the Inspector controls and collision timing source. All 15 guide tests passed, including checks that reject obsolete instructions. No runtime behavior changed.
+
+## 2026-12-27 (round 1432): Unity mesh recovery guide
+
+**Asked:** Make recovery and transfer controls clear to artists.
+
+**Changed (task 1432)** Explain when to keep an original mesh, what cleanup can change, and how to preview the destination bridge before upgrading.
+
+**Checked:** Compared the guide with the Unity recovery controls and ran the candidate guide tests.
+
+## 2026-12-26 (round 1429): Keep an original Unity mesh when cleanup is blocked
+
+**Asked:** Resume interrupted recovery without risking unknown references.
+
+**Fixed (task 1429)**
+- Keep original mesh pins a verified, unchanged original when usage checks block deletion. The paired trial distinguishes this outcome from removal and restore.
+
+**Checked:** Paired Unity and recovery storage controls passed, along with reference compilation for Unity 2022 and 6. Native restart awaits Hub verification. Geometry stress does not apply.
+
+## 2026-12-26 (round 1428): Blender wall transfer verification
+
+**Asked:** Verify the movement of a wall after Live Link refresh.
+
+**Fixed (task 1428)** Compare wall coordinates numerically across reconnect, refresh and offline reopen. Reject nonfinite values and require exactly 250 mm of movement.
+
+**Checked:** Three CPU tests passed. The recorded Blender wall now passes replay. The same replay still rejects the missing Unreal owner.
+
+## 2026-12-26 (round 1427): Preserve Godot legacy collision capabilities
+
+**Asked:** Explain the missing owner 20 trigger during the legacy volume trial.
+
+**Fixed (task 1427)** The disposable Godot probe removes only the final VG1 field from the discovery hello. Re-encoding the parsed offer had turned AC2 integer limits into decimal tokens rejected by the sender.
+
+**Checked:** CPU controls reject decimal offers and missing trigger sets. The silence audit also requires a real applied trigger and crossing. Fresh native delivery remains with the Hub.
+
+## 2026-12-26 (round 1426): Generate Unreal lightmap charts for untextured panels
+
+**Asked:** Correct the initial saved wall copy refusal without skipping mesh validation.
+
+**Changed (task 1426, ADR 0055)**
+- In generate mode, an untextured mesh with constant UV0 can use padded lightmap charts for independent triangles or two-triangle faces. Existing material coordinates and supplied lightmap charts stay intact.
+- Reject lost classic triangles, invalid render indices and unusable charts. Report the LOD and triangle and channel counts on build validation failure.
+
+**Checked:** CPU geometry replay of both captured Wall66 revisions and existing static asset checks. Unreal build, live refresh and offline reload pending.
+
+## 2026-12-26 (round 1425): Default material capture
+
+**Asked:** Fix the joined Live Link build.
+
+**Fixed (task 1425)** Compare the default material with its recorded Live Link identity and retain the fresh property and name check.
+
+**Checked:** Reproduced the missing field in Windows Full and Lite. Rebuild both configurations before installation.
+
+## 2026-12-26 (round 1424): GitHub download notes
+
+**Asked:** Prepare the 1.2.5 downloads for publication.
+
+**Changed (task 1424)** Include an upgrade checklist and the Unity lightmap override setting in the release notes.
+
+**Checked:** Checked the setting label against the Unity bridge. Public download checks follow publication.
+
+## 2026-12-26 (round 1423): Keep saved Unreal mesh refresh within its project and branch
+
+**Asked:** Prevent another paired workspace from refreshing a saved actor with the same scene and owner IDs.
+
+**Fixed (task 1423)** Refresh now requires the original validated project, branch and scene. Reconnecting to that same pair still works while the saved owner remains loaded. Paired and legacy copies cannot authorize each other's updates.
+
+**Checked:** CPU identity and source controls. The disposable SavedPair1423 editor test covers changing the current level, replacing the receiver and refusing a different project or branch before saving a package. Native execution remains with the Hub.
+
+## 2026-12-26 (round 1422): Combined receiver compatibility
+
+**Asked:** Preserve 1.2.5 fixes in the artist workflow update.
+
+**Fixed (task 1422)** Use the same saved material check in both Unity capture paths and retain deferred mesh handling when integrating Unreal saved asset refresh.
+
+**Checked:** The original Unity package failed compilation against both editor references. Repeat reference and native checks on the combined candidate.
+
+## 2026-12-26 (round 1421): Align the 1.2.6 app and bridge versions
+
+**Asked:** Identify the release candidate and all four bundled bridges as 1.2.6 while preserving 1.2.5 interoperability.
+
+**Changed (task 1421, ADR 0123)**
+- Added artist release notes with upgrade checks, known limitations and a migration guide.
+- Aligned the application version, installer example, bridge descriptors and discovery labels. The Unreal plugin descriptor advances to numeric revision 6.
+- The candidate four-peer probe checks the 1.2.6 label. The historical relay remains pinned to 1.2.5 by default, with a separate explicit 1.2.6 mode. Live Link capabilities continue to use negotiated protocol versions.
+
+**Checked:** Offline packaging and receiver controls cover archive contents, mixed descriptor rejection and the separate 1.2.5 and 1.2.6 relay expectations. Joined builds and native verification remain with the Hub.
+
+## 2026-12-26 (round 1420): Identify the original Unity mesh recovery blocker
+
+**Asked:** Investigate the shader, gizmo and package findings in both private mesh trials.
+
+**Fixed (task 1420)**
+- Check built-in resource identity and loaded dependencies, and verify the shipped uGUI EventSystem script separately. Record the actual rejection before replay in the disposable probe.
+
+**Checked:** Offline paired and storage controls and both Unity reference builds passed. Native recovery and restart need a fresh trial.
+
+## 2026-12-26 (round 1419): Unreal gameplay observation before VG1 discovery
+
+**Asked:** Cover the initial sync when the sender discovers the alarm later.
+
+**Fixed (task 1419)** Exercise the gameplay subscription before connecting and through each apply without an alarm. Record the first real binding separately from sync markers. Missing witnesses, receiver ticks or crossings leave a gap.
+
+**Checked:** CPU controls only. Hub retains native build and live verification.
+
+## 2026-12-26 (round 1418): Distinguish Godot texture warnings from room results
+
+**Asked:** Investigate recurring Compatibility texture leaks during editor shutdown.
+
+**Added (task 1418)**
+- An offline room log check reports texture IDs and bytes by lifecycle. A controlled trial plan distinguishes editor and linked scene skies.
+
+**Checked:** Retained P5 and four-editor logs show the same pair size in two processes. Attribution and native retesting remain open. No production changes.
+
+## 2026-12-26 (round 1417): Keep Unity built-in textures from blocking mesh recovery
+
+**Asked:** Resolve the hidden default font texture rejection and show concurrent blockers.
+
+**Fixed (task 1417)**
+- Keep scanning past verified built-in 2D textures while retaining dirty project data, unknown objects and referenced meshes. Report multiple blockers in the disposable Unity probe.
+
+**Checked:** Paired offline tests and storage checks passed. The package and probe compiled against both Unity reference sets. Native recovery awaits a fresh trial.
+
+## 2026-12-26 (round 1416): Verify the saved Unreal wall across refresh
+
+**Asked:** Prevent partial box movement or replacement of a saved actor from passing the volume audit.
+
+**Fixed (task 1416)** The disposable probe records root and manual component identity, package metadata and numeric transforms. The reader checks all 66 saved boxes at four checkpoints, both action results, and the two mesh revisions independently of the saved map.
+
+**Checked:** CPU tests exercise 264 position mutations, component replacement, malformed IDs, action errors and package changes. A fresh Hub build and native capture remain required. No production geometry stress path changed.
+
+## 2026-12-26 (round 1415): Unreal gameplay listener across sync
+
+**Asked:** Observe real Unreal gameplay callbacks during live volume synchronization.
+
+**Fixed (task 1415)** Keep a begun-play probe world and alarm listener across the controls reconnect. Record receiver activation and positive crossings separately from sync callbacks. Keep unsupported modes visible in the gap journal.
+
+**Checked:** CPU tests only. Hub must verify a fresh native build and simultaneous live run.
+
+## 2026-12-26 (round 1414): Godot wall and legacy callback coverage
+
+**Asked:** Observe group-free sync with real listeners and verify wall persistence.
+
+**Changed (task 1414)** Mount the runtime before connection. Trace subscriptions around sync, exercise a local alarm during controls and check actual legacy trigger overlap. Inspect the stored runtime on offline wall reopen.
+
+**Checked:** Focused CPU source and rejection checks. Fresh joined native evidence remains with the Hub.
+
+## 2026-12-26 (round 1413): Exercise mirrored Unity geometry transfers
+
+**Asked:** Check reusable geometry and ordinary mesh arrival in either order.
+
+**Added (task 1413)**
+- Connect the mirrored checker sender test to a disposable unpaired Unity receiver and verify native mesh identity, UVs, rejection and a fresh retry.
+
+**Checked:** Offline relay controls, focused C++ syntax and Unity 2022.3 and 6000.6 reference compiles. Joined sender execution and native transfer await a reserved slot.
+
+## 2026-12-26 (round 1411): Check Mansion landmarks against retained pixels
+
+**Asked:** Distinguish camera projection from visible landmark evidence.
+
+**Added (task 1411)**
+- Project six fixed probes on two room edges using each recorded camera and measure linear RGB steps independently at both pilot ticks. Keep ambiguous edges unresolved and the report blocked.
+
+**Checked:** CPU projection and pixel controls only. No visual acceptance.
+
+## 2026-12-26 (round 1410): Observe frozen Mansion material assignments
+
+**Asked:** Collect source and Unity material evidence independently for both Mansion shots.
+
+**Changed (task 1410)**
+- The diagnostic records the evaluated default slot and exported material key per source owner. Unity independently checks each linked submesh, assigned material, shader and property overrides at capture.
+- Offline replay checks both reports against the frozen fingerprints and pilot evidence. It remains blocked for visual approval.
+
+**Checked:** CPU fixtures cover corrupted and missing reports, changed assignments and overrides. Fresh joined captures remain with the Hub.
+
+## 2026-12-26 (round 1409): Probe the Mansion shader clock separately
+
+**Asked:** Distinguish recorded time from a shader response to time.
+
+**Added (task 1409)**
+- A disposable Path and Unity probe stages separate clock swatches, changes only the shader time, restores it and checks the readbacks against the frozen pilot.
+
+**Checked:** CPU staging and synthetic readback tests. Actual renderer consumption awaits a fresh instrumented build and paired live pilot.
+
+## 2026-12-26 (round 1408): Refresh a saved Unreal mesh in place
+
+**Asked:** Keep the saved wall and its manual attachments when the linked geometry changes.
+
+**Changed (task 1408)** Select the current preview and stage a higher revision with the same Blendity.Mesh.Copy options. Choose Refresh saved mesh to switch only the matching saved instance to the new mesh and collision. Save the level after checking the result. Refresh requires the same open level and unchanged generated asset. Reopening the level ends refresh authority. Copy still refuses duplicate owners.
+
+**Checked:** CPU identity, revision and compound source controls. The disposable editor test covers shared owners, collision, attachment, Undo and reload. Native execution and the joined wall trial remain pending.
+
+## 2026-12-26 (round 1407): Keep mirrored UV seams on reusable Live Link meshes
+
+**Asked:** Prevent Unity from rejecting an unchanged static mesh when a mirrored UV island changes the tangent direction.
+
+**Fixed (task 1407, ADR 0183 and 0213)**
+- Reusable geometry now uses the same MikkTSpace tangent frames as ordinary and lightmapped mesh delivery. Vertices on opposite sides of a mirrored seam keep their separate tangent signs. The existing payload limit still applies.
+
+**Checked:** 15 Python geometry, atlas and mesh controls passed. A CPU model reproduced the index mismatch and matched both routes with the fix. The native sender regression, joined builds, stress and live Unity checks remain with the Hub.
+
+## 2026-12-26 (round 1406): Godot Freight listener coverage
+
+**Asked:** Observe the initial Freight sync and distinguish tagged visits from untagged crossings.
+
+**Changed (task 1406)** Attach the disposable probe to a real volume runtime before Freight and controls connect. Retain callback ranges and require tagged positive controls and actual untagged overlap.
+
+**Checked:** CPU checks and read-only rejection of the earlier missing listener. Hub owns fresh native trials.
+
+## 2026-12-26 (round 1405): Unreal volume listener evidence
+
+**Asked:** Investigate missing sync and alarm observations in the disposable Unreal probe.
+
+**Fixed (task 1405)** Watch editor groups before connection and through bake. Separate retired alarm groups from missing listeners and check real target crossings against a prior positive control.
+
+**Checked:** CPU controls only. Gameplay sync, reconnect and offline qualification require a new Hub run.
+
+## 2026-12-26 (round 1404): Observe Unity alarm listeners across reconnect
+
+**Asked:** Distinguish retired triggers from missing Unity observers in the disposable volume trial.
+
+**Changed (task 1404)**
+- Attach local controls listeners before receiver construction. Record native callback windows and require real positive crossings around disabled observations. Other fixtures retain their explicit gaps.
+
+**Checked:** Thirteen Unity CPU checks and four walk checks passed. Native evidence remains with Hub. No geometry stress applies.
+
+## 2026-12-26 (round 1403): Unity capture and lightmap ownership
+
+**Asked:** Preserve capture and lightmap behavior when updating Unity Live Link.
+
+**Fixed (task 1403, ADR 0183, 0213)**
+- Capture checks use the receiver’s material snapshot to detect texture changes.
+- The atlas test covers paired ownership and deferred replacement alongside legacy delivery.
+
+## 2026-12-26 (round 1402): Save the Godot trial scene once
+
+**Asked:** Prevent nested editor frames from repeating the final room save.
+
+**Fixed (task 1402)**
+- The trial observer stops processing before calling the editor save API and keeps failed saves terminal.
+
+**Checked:** CPU controls only. Native retry remains with Hub. No product stress workload changed.
+
+## 2026-12-26 (round 1401): Godot volume probe disconnect
+
+**Asked:** Fix the closed socket read after the sixth controls tick.
+
+**Fixed (task 1401)** Check for a clean close immediately after polling. Reject transport errors and trailing bytes before acknowledging disconnect. Validate each receive count before reading.
+
+**Checked:** Both new CPU source controls failed before the fix and passed afterwards. A fresh native reconnect trial remains with the Hub.
+
+## 2026-12-26 (round 1400): Preserve object IDs in Unity room checks
+
+**Asked:** Fix the obsolete Unity calls in the staged room probes.
+
+**Changed (task 1400)**
+- Record full Unity entity IDs in linked items, scene inventories and stair history. Reject invalid IDs in live and reopened evidence.
+
+**Checked:** Both room probes compiled offline against Unity 2022.3.22f1 and 6000.6.7f1. Native serialization remains unverified.
+
+## 2026-12-26 (round 1399): Enable persistent identity in the concurrent room trial
+
+**Asked:** Diagnose why Unreal exited without a saved room after the four editors observed deletion.
+
+**Changed (task 1399)**
+- Enable identity on the disposable sender scene before starting Live Link. Check Unreal session announcements against the saved identity through reconnect and clean import.
+
+**Checked:** Offline sender and relay controls and replay of the original live observations through deletion. A fresh native trial is still required.
+
+## 2026-12-26 (round 1398): Keep built-in Unity scripts from blocking mesh recovery
+
+**Asked:** Investigate why Unity refused recovery for an unused generated mesh.
+
+**Fixed (task 1398)**
+- Continue checking for mesh references when Unity marks a hidden built-in editor script dirty. Dirty project assets and unidentified persistent objects still block recovery.
+
+**Checked:** Offline receiver and diagnostic scans, paired tests, bundle checks and both Unity reference builds passed. Native recovery awaits a fresh Hub trial.
+
+## 2026-12-26 (round 1397): Check applied Mansion sampling in native Look
+
+**Asked:** Verify renderer-specific sampling and preserve strict legacy comparisons.
+
+**Added (task 1397)**
+- The native sampling policy checks applied Path and URP settings separately. Offline replay binds the records to the original pilot and both shot times. Legacy imports reject conflicting sampler claims.
+
+**Checked:** Python control tests and read-only archived replay. Native compilation, joined verification, temporal shader evidence and visual review remain open.
+
+## 2026-12-26 (round 1396): Replay Blender and Unreal sync after capture
+
+**Asked:** Reject matching journals and raw sidecars that contradict the original stream or applied sync log.
+
+**Fixed (task 1396)** The offline transport verifier now checks every Blender wire prefix against decoded frames and owner IDs. It checks each Unreal receipt against ordered native sync counts, generation, active port and socket closure.
+
+**Checked:** CPU controls cover complete captures and contradictory evidence. Archived Mixed and Freight streams replayed with 23 and 246 owners. Fresh native receipts remain unverified. No geometry stress path changed.
+
+## 2026-12-26 (round 1395): Keep Unity destruction IDs at native width
+
+**Asked:** Support Unity EntityId while retaining older editor behavior.
+
+**Changed (task 1395)**
+- Match hierarchy destruction to the registered owner using the native key and preserve numeric IDs in paired evidence.
+
+**Checked:** Receiver and paired probe compiled offline against 2022.3 and 6000.6 references. All 16 paired offline tests passed. The separate room harness still uses obsolete APIs on 6000.6.
+
+## 2026-12-26 (round 1394): Check paired Unreal events at confirmation
+
+**Asked:** Diagnose the paired recovery failure after the first Restore.
+
+**Fixed (task 1394)**
+- The disposable Unreal probe checks event zero through replay and event one after confirmation. Errors identify the pass and failed stage.
+
+**Checked:** Offline paired controls. Fresh native verification remains with Hub. No product or geometry stress changes.
+
+## 2026-12-26 (round 1390): Check volume plans across receiver probes
+
+**Asked:** Catch the Unity token and Godot baseline handshake mismatches before staging four editors.
+
+**Added (task 1390)** A CPU preflight feeds serialized sender plans to the Unity, Blender and Unreal readers and checks Godot phase and receipt wiring. Optional read-only checks compare retained streams and inspect actual sender and peer receipts.
+
+**Checked:** Both regressions reproduced at the base pin. The joined 1387 and 1388 controls passed, including all five launches. Historical Mixed and Freight streams matched across Godot and Blender. Fresh native receipts remain unverified. No geometry stress path changed.
+
+## 2026-12-26 (round 1389): Record distinct Mansion sampler controls
+
+**Asked:** Preserve the applied Path seed and the absence of a raster seed.
+
+**Added (task 1389)**
+- Frozen Mansion diagnostics show the algorithm, sample count and seed applicability for each renderer. Missing controls block validation. Archived v1 audits remain replayable.
+
+**Checked:** CPU sampler regressions and offline replay. Native Look and visual approval remain separate.
+
+## 2026-12-26 (round 1388): Godot baseline transport evidence
+
+**Asked:** Supply missing Mixed and Freight handshake records for the supplemental audit.
+
+**Fixed (task 1388)** Preserve the sent hello and connected port and journal observed sync completion with normalized capabilities at the first tick.
+
+**Checked:** Focused CPU routing and invalid handshake controls. Fresh native runs remain with the Hub.
+
+## 2026-12-26 (round 1387): Match Unity volume plan tokens to sender restarts
+
+**Asked:** Unblock legacy and effects probes without weakening reconnect evidence.
+
+**Fixed (task 1387)**
+- Unity now requires an explicit empty second token for legacy and effects and two distinct sender tokens for controls, wall and offline wall inspection.
+
+**Checked:** The CPU reader accepted five launch inputs and rejected 130 malformed variants. Fifteen existing tests passed. Native qualification remains with Hub. No geometry stress applies.
+
+## 2026-12-26 (round 1386): Check volume journals before export
+
+**Asked:** Join four independent receiver journals without weakening the live volume checks.
+
+**Added (task 1386)** An offline reader checks transport receipts, raw artifacts, controller traces, persistence and measured controls before staging all four supplements through the existing checker. Missing capabilities block export.
+
+**Checked:** Focused CPU rejection and temporary export tests passed. Read-only 470b replay found 24 walks and four missing supplements. Native qualification remains with Hub. No geometry stress path changed.
+
+## 2026-12-26 (round 1385): Blender volume observations
+
+**Asked:** Retain Blender evidence for the four-receiver volume checks.
+
+**Added (task 1385)** The disposable probe records applied metadata, separate connections, local boxes, saved wall inspection and explicit exposure previews. Unsupported observations remain gaps.
+
+**Checked:** CPU fixture controls only. Hub retains native runs and release verification. No geometry stress changes.
+
+## 2026-12-26 (round 1384): Godot volume trial observations
+
+**Asked:** Separate received collision, reconnect and offline persistence evidence.
+
+**Added (task 1384)** Optional Godot sandbox journals for native queries, volume signals, local effects and a saved wall with a manual box. A separate process inspects the saved scene offline.
+
+**Checked:** CPU source and malformed inventory controls. Native runs and the joined journal audit remain with the Hub. No production or geometry changes.
+
+## 2026-12-26 (round 1383): Unreal volume diagnostics
+
+**Asked:** Capture supplemental Unreal evidence for the four-receiver volume run.
+
+**Fixed (task 1383)** Added an opt-in disposable Lobby probe for native connection, collision, saved wall and game delegate observations. It keeps unsupported measurements in the gap journal.
+
+**Checked:** Focused CPU controls and replay of the previous Unreal stair traces. Hub still needs a fresh matching UE build, live run and offline reopen.
+
+## 2026-12-26 (round 1382): Record disposable Unity volume observations
+
+**Asked:** Preserve the five baseline cases and collect evidence across reconnect and offline reopen.
+
+**Changed (task 1382)**
+- Added opt-in Unity probe journals, physical crossing controls and an Edit Mode wall save with a fresh-process reimport check. Missing observers and bindings remain qualification gaps.
+
+**Checked:** Managed compile against Unity 2022.3 references, eight probe source checks, four walk checks, one staging manifest test and two read-only baseline replays passed. Native sessions remain with Hub. No geometry stress applies.
+
+## 2026-12-26 (round 1381): Schedule disposable volume sessions
+
+**Asked:** Exercise supplemental receiver controls after the five-scene baseline.
+
+**Added (task 1381)**
+- The opt-in sender changes collider and volume profiles, disconnects and rejoins four peers, refits a 66-brick wall and schedules an offline reopen. Source snapshots and session counters stay separate from receiver evidence.
+
+**Checked:** CPU scheduler and failure controls, archived baseline audit and sender syntax. Joined launches and release qualification remain open.
+
+## 2026-12-26 (round 1379): Restore Unity capture script metadata
+
+**Asked:** Unblock joined Live Link packaging for 1.2.5.
+
+**Fixed (task 1379)**
+- Regenerated the Unity metadata for FrozenDisplay, MansionCapture and MansionTransaction so both Unity installers use the package's stable script GUIDs.
+
+**Checked:** The generator reported no remaining differences. Four bridge package tests passed and two joined runs produced five byte-identical archives each. No geometry stress applies.
+
+## 2026-12-26 (round 1378): Check Unreal in the concurrent room trial
+
+**Asked:** Observe the same room edits in Unreal 5.8 alongside three other editors.
+
+**Changed (task 1378)**
+- Stage a disposable editor probe that checks the ceiling edit, reconnect, stair deletion and saved level against native meshes, material pixels and a fresh import.
+
+**Checked:** Offline staging and synthetic evidence controls. The simultaneous editor trial and rendered comparison remain open.
+
+## 2026-12-26 (round 1377): Observe Blender in the shared room trial
+
+**Asked:** Check that the linked room survives a ceiling edit, reconnect, stair deletion and restart.
+
+**Added (task 1377)**
+- Capture Blender 5.2 ownership, surface pixels, UV corners and visibility at shared barriers. Compare the reopened scene with a fresh import.
+
+**Checked:** Offline Python controls and P4 replay. Native concurrent verification remains with Hub. No production geometry or stress workloads changed.
+
+## 2026-12-26 (round 1376): Observe Godot during a four-editor room trial
+
+**Asked:** Verify that the shared ceiling edit and stair deletion survive reconnect and reopening.
+
+**Added (task 1376)**
+- A disposable Godot 4.7.2 editor probe and offline comparison against a clean final import.
+
+**Checked:** Offline controls only. Native runs and the shared slow-reader check remain with Hub. No product stress workload changed.
+
+## 2026-12-26 (round 1375): Compare the shared room in Unity
+
+**Asked:** Check what Unity keeps through a ceiling change, reconnect, staircase removal and restart.
+
+**Changed (task 1375)**
+- Added a disposable Unity lane with native mesh, texture, collision and camera evidence. Compare the saved room with an offline reopen and a clean import.
+
+**Checked:** Offline controls and compilation against Unity 2022.3.22f1 references. Concurrent editor verification remains with Hub.
+
+## 2026-12-26 (round 1374): Coordinate four native room receivers
+
+**Asked:** Check whether four editors follow one ceiling change and staircase removal through a slow connection, reconnects and restart.
+
+**Added (task 1374)**
+- Coordinate the disposable sender, four native probes, cold reopen and clean comparison on a common timeline.
+
+**Checked:** Offline controls and MSVC sender syntax. Native trials require a reserved Hub slot.
+
+## 2026-12-26 (round 1373): Wait for Unreal before starting the paired sender
+
+**Asked:** Preserve the sender frame budget through delayed editor startup and distinguish empty editor folders from project data.
+
+**Fixed (task 1373)**
+- The disposable Unreal trial waits for editor readiness, checks both peers and accepts only known empty editor directories during evidence verification.
+
+**Checked:** Offline paired controls. Native verification awaits a fresh Hub stage. No product stress workload.
+
+## 2026-12-26 (round 1372): Identify blocked Unity mesh recovery checks
+
+**Asked:** Identify which protection stopped the disposable Unity recovery trial.
+
+**Changed (task 1372)**
+- Report the first rejected recovery check and separately diagnose its current state before stopping the trial.
+
+**Checked:** Offline guard controls and Unity 2022 reference compilation. A fresh Hub trial is needed to identify the native blocker.
+
+## 2026-12-26 (round 1371): Stage a live Mansion capture pilot
+
+**Asked:** Exercise both frozen URP shots on one disposable connection after the calibration card.
+
+**Added (task 1371)**
+- A diagnostic supervisor stages the camera, lamp and embedded Unity package, checks the card, joins the native probes and verifies the original image hashes. Peer failure or timeout stops the run.
+
+**Checked:** Focused CPU controls and read-only 1125 card replay. Joined editor verification and rendered qualification remain with the Hub.
+
+## 2026-12-26 (round 1370): Verify frozen Mansion diagnostic pairs
+
+**Asked:** Keep disconnected reference and Unity URP exports out of synchronized comparisons.
+
+**Changed (task 1370, ADR 0216)**
+- Verify both transactions, raw saves, clocks, camera matrices, per-engine sampling, applied state and calibrated display controls. Replay measured scene probes through the visual thresholds. Preserve the inapplicable raster seed and block Look v1 qualification.
+- Restore relay replay against the recorded owner after the deletion verifier gained a target parameter.
+
+**Checked:** Focused offline Python regressions and read-only replay of the earlier card and four independent captures. Joined editor and GPU evidence remains with the Hub.
+
+## 2026-12-26 (round 1369): Verify the Unity diagnostic display path
+
+**Asked:** Measure effective exposure and transfer on the frozen Mansion shot.
+
+**Changed (task 1369, ADR 0216)**
+- Calibrate the URP float camera with isolated clears and a double-gain control. Derive and decode-check the diagnostic display PNG from one scene readback. Keep ordinary captures unchanged.
+
+**Checked:** Eight CPU checks passed and the editor assembly compiled against Unity 6000.6.7f1. No geometry stress applies. Hub owns native checks and paired runs.
+
+## 2026-12-26 (round 1368): Center CPU Path rays for diagnostic captures
+
+**Asked:** Align the primary sample with a raster pixel center and identify the random stream used for shading.
+
+**Added (task 1368, ADR 0216)**
+- Headless reference jobs can request `BLENDITY_REFERENCE_SAMPLING=center-v1` with a valid reference ID. The completed one-sample CPU Path receipt records the center algorithm and PCG seed. Incompatible settings produce no reference receipt. Ordinary rendering keeps its existing offsets and random sequence.
+
+**Checked:** Focused CPU ray and random-state comparisons against 214db0f36. Joined render and editor suites and paired URP captures remain with the Hub.
+
+## 2026-12-26 (round 1367): Guard diagnostic Unity Mansion captures
+
+**Asked:** Bind both frozen Mansion shots to the same live Unity application session.
+
+**Changed (task 1367)**
+- An opt-in batch receiver checks the applied camera, meshes, surfaces, light and lightmap bindings. It gates each save on a matching capture request and releases the freeze on acknowledgement or abort.
+
+**Checked:** CPU transaction fixtures cover both shots and invalid controls. Joined live URP captures and release verification remain with the Hub.
+
+## 2026-12-26 (round 1366): Frozen Mansion sender
+
+**Asked:** Capture Mansion before and after the west wall edit on one live Unity connection.
+
+**Added (task 1366)** A headless diagnostic checks the evaluated camera, static scene, retained lightmap, render clock and applied sampling. It saves through the reference renderer and verifies both sides’ original files and receipts through acknowledgement. Ordinary captures and the wire format stay unchanged.
+
+**Checked:** Focused CPU tests cover clock and sampling mismatches, state and connection drift, scratch confinement and receipt reuse. Joined live capture and visual comparison remain pending.
+
+## 2026-12-26 (round 1365): Frozen Mansion capture records
+
+**Asked:** Detect stale and incompatible evidence before comparing the two renders.
+
+**Added (task 1365)** Native and Python diagnostic validators check both frozen shots, their shared session, applied sequence, clocks and engine-specific sampling. Successful validation alone cannot establish visual parity.
+
+**Checked:** Focused CPU transaction vectors. Geometry stress does not apply to offline record validation.
+
+## 2026-12-26 (round 1364): Check Live Link deletion identity
+
+**Asked:** Close the wrong-target replay gap found in audit470b.
+
+**Fixed (task 1364)**
+- Wire verification checks the deleted object against the recorded victim across disconnects and reconnects. Driver captures also require matching sender IDs and a fresh strict driver audit during replay.
+
+**Checked:** CPU relay and qualification tests include a changed victim with a refreshed digest. The Hub retains joined release verification.
+
+## 2026-12-26 (round 1363): Diagnose missed Unity removal events
+
+**Asked:** Explain where a disposable paired Unity trial stopped after a local deletion.
+
+**Changed (task 1363)**
+- Bound each removal wait and record the Unity destruction event and saved receiver counter before continuing. Compare against a separate same-update trial.
+
+**Checked:** Offline receipt controls and compilation against Unity 2022.3 references. Hub owns native timing checks.
+
+## 2026-12-26 (round 1362): Blockout save and reopen check
+
+**Asked:** Investigate a Linux suite failure when saving a scene during a Blockout build.
+
+**Fixed (task 1362)** The test now waits for the editor to process background save and open results. The former 400-frame limit could expire while a job was still running. Diagnostics separate a timeout from a failed save, unreadable output or an empty reservation.
+
+**Checked:** The test still reopens the saved scene and checks the pieces, moved position, rebuilt mesh and clean state. No production or geometry changes.
+
+## 2026-12-26 (round 1361): Allow cold starts in paired room trials
+
+**Asked:** Avoid losing a diagnostic trial when sender startup takes most of a minute.
+
+**Changed (task 1361)**
+- Wait up to 180 seconds for verified pairing within the remaining slot budget. Keep the five-second cleanup reserve.
+
+**Checked:** All 17 offline sender tests passed, including a simulated response at 179 seconds and rejection at both the startup and shorter slot limits. Live trials remain with Hub. No geometry changed.
+
+## 2026-12-26 (round 1360): Exercise 120 dense mesh changes in Live Link
+
+**Asked:** Investigate the four-client regression that counted 119 deformations in 120 frames.
+
+**Changed (task 1360):** Start the scale cycle one step past the synced sphere. Check the deformation counter on each tick and keep the original deformation, pose and clip thresholds.
+
+**Checked:** Compiled the Live Link test with Clang. An independent float check counted 120 changes including 12 returns to rest. The joined four-client and sanitizer runs remain with Hub. No stress run for this fixture-only change.
+
+## 2026-12-26 (round 1359): Keep lighting counts in view
+
+**Asked:** Keep the Lighting summary readable in a short pane and make editor actions easier to understand.
+
+**Changed (task 1359)**
+- Moved bake counts directly below the update mode, added help for Add Reflection Probe and registered disabled button reasons before hover.
+- Matched GitHub repository and activity button capitalization across the window, Learn and click tests.
+
+**Checked:** Both HCI wording audits passed with zero findings. Joined editor interaction tests remain with Hub. No geometry changes require stress testing.
+
+## 2026-12-26 (round 1358): Inspector guidance before the first modifier
+
+**Asked:** Investigate the hosted 0855 failures with optional modifier stacks.
+
+**Changed (task 1358)**
+- Check that the empty stack stays hidden and Mesh Tools explains how to enable Apply Modifiers. Continue checking Apply All on the populated stack.
+
+**Checked:** Windows Clang C++17 syntax check of tests/test_blockout.cpp passed. Joined editor tests remain with Hub. Geometry stress is inapplicable because only the regression test changed.
+
+## 2026-12-26 (round 1357): Stairs fit defaults in Auto Colliders
+
+**Asked:** Keep the Inspector and the fit summary consistent when choosing Stairs.
+
+**Fixed (task 1357, ADR 0242)**
+
+- The Stairs preset now treats 0.20 m as the default missed distance. The summary no longer marks it as an edit. Saved distances stay intact.
+
+**Checked:** Focused Windows checks compared both distances for all eight presets. Joined editor checks remain with the Hub.
+
+## 2026-12-26 (round 1356): Keep wall openings clear after manual collider edits
+
+**Asked:** Restore the detached rear wall regression in the Auto Collider fit tests.
+
+**Fixed (task 1356)**
+- A box fit could lose every detected opening, allowing a later manual edit to fill a doorway. The fitter now retains clear openings and discards only samples that overlap a proven unpadded reconstruction.
+
+**Checked:** The focused Windows CPU run reproduced four failures before the change. All 660 checks passed afterward, including the new side opening and safe edit assertions, across 27 fit, angled surface and stair choice cases. Joined suites and stress remain with Hub.
+
+## 2026-12-26 (round 1355): Keep History labels readable with missing metadata
+
+**Asked:** Restore selection coverage for the Base scene commit in the Version Control History refresh regression.
+
+**Fixed (task 1355)**
+
+- History rows and tooltips add a separator only when the author or date is present. Clicking a row still selects its full commit ID.
+
+**Checked:** The focused History suite reproduced six label and tooltip failures before the fix and passed all 86 checks afterward. Joined editor checks remain pending. Geometry stress does not apply to label formatting.
+
+## 2026-12-26 (round 1354): Missing material recovery
+
+**Asked:** Investigate the missing material check failing on hosted builds.
+
+**Changed (task 1354)**
+- Check the complete reconstructed material file and reload its Live Link ID. Keep the separate byte comparison for the file that returned while its material had local edits.
+
+**Checked:** Focused verification recorded in task 1354. Joined editor tests and CI remain with Hub.
+
+## 2026-12-26 (round 1353): Replay strict Live Link evidence during qualification
+
+**Asked:** Close the gap that let evidence labels stand in for verified live observations.
+
+**Fixed (task 1353)**
+- Qualification reruns the 1130 verifier with the pinned revision, gallery, strict receiver records and mandatory relay bytes. All 40 observations must agree with the reviewed report.
+
+**Checked:** CPU qualification regressions and read-only historical replay. The Hub still needs fresh captures for the joined release revision.
+
+## 2026-12-26 (round 1352): Block blanket visual exceptions
+
+**Asked:** Keep missing gallery captures from qualifying a release.
+
+**Fixed (task 1352)**
+- Require standard profiles to pass. Check each absent Unreal Path tracing cell against an independent hardware decision and a separate probe log.
+
+**Checked:** Synthetic CPU qualification cases cover blanket and individual waivers, evidence mismatch and a reviewed hardware exception. Native acceptance stays with Hub.
+
+## 2026-12-26 (round 1351): Northlight stair controller probes
+
+**Asked:** Diagnose the Unity and Godot first stair failures in the physical qualification run.
+
+**Fixed (task 1351)** The first stair controllers exclude only their matching Walker capsule and check horizontal arrival again after collision response.
+
+**Checked:** Offline trace and probe source checks cover signed positions, capsule matching and displacement. Native reruns remain with the Hub. No geometry stress path changed.
+
+## 2026-12-26 (round 1350): Unreal Northlight controller probe
+
+**Asked:** Investigate stationary Unreal stair tracks in the volume sandbox.
+
+**Fixed (task 1350)** Run the probe in a temporary game world with a flat-ground control. Reuse received static mesh collision for the stairs and require actual grounded travel. Save the control separately in unreal-flat.txt.
+
+**Checked:** Focused offline regression checks cover the probe contract. Hub still needs to build and run the native probe. No geometry changes.
+
+## 2026-12-26 (round 1349): Volume probe scene identity and Unreal callbacks
+
+**Asked:** Let four-engine volume diagnostics progress through Unreal observation.
+
+**Fixed (task 1349)** Each disposable sender project now has separate identities for its saved scene and any copied input. The Unreal probe skips nested ticks during observation and resumes on the next tick.
+
+**Checked:** CPU launcher and callback regressions cover scratch isolation and error handling. Physical runs remain with the Hub. No geometry stress path changed.
+
+## 2026-12-26 (round 1348): Live Link two-client stream check
+
+**Asked:** Investigate unequal client streams in the Linux release suite.
+
+**Fixed (task 1348)** The test reads each material and transform pair on both sockets before the next edit can replace a queued message. It checks all five pairs and compares the complete raw lines. Production coalescing is unchanged.
+
+**Checked:** The loopback case also covers disconnect during a mesh send, continued delivery and reconnection. No geometry stress path changed.
+
+## 2026-12-26 (round 1347): Unity volume sandbox dependencies
+
+**Asked:** Resolve missing NUnit references in the disposable volume project.
+
+**Fixed (task 1347)** The volume sandbox now stages Unity Test Framework 1.1.33 alongside the existing Unity 2022 modules, matching Live Link qualification projects.
+
+**Checked:** Offline staging checks the generated dependency list, editor version and recorded manifest hash. Native physical qualification remains with the Hub. No geometry stress path changed.
+
+## 2026-12-26 (round 1346): Joined qualification guide
+
+**Asked:** Align Hub evidence instructions with the joined qualification tools.
+
+**Changed (task 1346)** Documented report hashes, bake refusal controls, scheduled gallery replay, URP diagnostics and native relay observations.
+
+**Checked:** CPU evidence tests only. No native qualification or change to editor stress paths.
+
+## 2026-12-26 (round 1345): Relayed Blender observations
+
+**Asked:** Verify delayed Blender disconnects against independent Live Link evidence.
+
+**Fixed (task 1345)** The visual collector checks relay bytes, stage peers and original Blender engine readbacks before binding a live observation. Use --live ROOT/strict --wire ROOT/wire alongside ROOT/run.
+
+**Checked:** Offline binding checks only. Visual approval and joined qualification remain separate. No editor stress path changed.
+
+## 2026-12-26 (round 1344): Check every scheduled gallery capture
+
+**Asked:** Prevent a single visual pair from standing in for a complete gallery.
+
+**Fixed (task 1344)**
+- Check the joined collector report against each scheduled tick and eye, replay raw evidence and reject reused receipts, failed measurements and diagnostic captures.
+
+**Checked:** Focused CPU qualification fixtures. Native visual acceptance remains with the Hub.
+
+## 2026-12-26 (round 1343): Verify bake evidence before release qualification
+
+**Asked:** Prevent reviewed bake claims from overriding receiver refusals.
+
+**Fixed (task 1343)**
+- Qualification reruns the 1131 checker on the reviewed capture bundle. Missing raw evidence, inconsistent probe identities and contradicted routes block the bake matrix. Verified refusals require documented exceptions and earn no passes.
+
+**Checked:** Synthetic CPU regression tests only. Joined captures, native checks and release review remain with the Hub.
+
+## 2026-12-25 (round 1342): URP display and linear pass formats
+
+**Asked:** Check Unity URP capture formats against the targets used for each pass.
+
+**Changed (task 1342)** The collector accepts 8-bit sRGB display observations and requires the linear pass to match the declared 32-bit float target. Unlocked captures remain blocked diagnostics.
+
+**Checked:** Synthetic CPU ingestion and rejection cases. Native capture and joined qualification remain pending. No editor stress path changed.
+
+## 2026-12-25 (round 1341): Include Godot project script identifiers
+
+**Asked:** Keep packaged Live Link scripts intact across platforms.
+
+**Changed:** Include four script identifiers generated by Godot in a disposable test project.
+
+**Checked:** Native script sources matched and the four identifiers were unique.
+
+## 2026-12-25 (round 1340): Normalize Unity package metadata
+
+**Asked:** Keep the four Live Link packages installable.
+
+**Changed:** Generated Unity sidecars for seven new editor and test files using the package metadata tool. Three unpublished editor scripts now use their path-derived identifiers.
+
+**Checked:** The package check passes and a second run writes zero files. No existing package references used the three replaced identifiers.
+
+## 2026-12-25 (round 1339): Keep Unreal mesh and camera components when saving a baked scene
+
+**Asked:** Fix missing mesh bindings and detached cameras on offline reopen.
+
+**Fixed (task 1339)**
+- The explicit scene bake now clears the preview flag on validated native roots and camera components. The room trial reports invalid components before saving.
+
+**Checked:** Receiver and room CPU controls. Fresh Unreal build and offline reopen pending with Hub. No modeling stress workload.
+
+## 2026-12-25 (round 1338): Unity scene-linear evidence ingestion
+
+**Asked:** Distinguish native URP float captures from display-only exports.
+
+**Changed (task 1338)** The visual collector checks native image hashes, camera matrices, source settings and URP pass observations. It keeps unlocked captures as diagnostics.
+
+**Checked:** Focused Python checks and read-only Mansion replay. Editor, GPU, joined qualification and human review remain pending. Offline tooling has no editor stress path.
+
+## 2026-12-25 (round 1337): Unity scene-linear diagnostics
+
+**Asked:** Collect native HDR and render settings for visual verification.
+
+**Changed (task 1337, ADR 0216)**
+- Unity editor probes can request separate display and scene-linear frames from a Linear URP camera with post processing off. Each pass reports its camera, frame and controls. Missing pass data blocks export.
+
+**Checked:** CPU mock passed 20 refusals, recovery, orientation and hashes. Package compilation and PNG writer checks passed against Unity 2022.3 and 6000.6. Native calibration and joined checks remain with Hub. Geometry stress does not apply.
+
+## 2026-12-25 (round 1336): Bind reference controls to saved renders
+
+**Asked:** Distinguish observed Blendity render settings from visual comparison requests.
+
+**Added (task 1336, ADR 0216)**
+- Opt-in headless diagnostics pair saved PNG and OpenEXR digests with the completed CPU job, evaluated camera matrices, local playback state, display transform, available filter descriptors and sampling details. Ordinary renders and file formats stay unchanged.
+
+**Checked:** Focused CPU checks only. Joined editor and render suites, paired captures and cross-renderer qualification remain with the Hub.
+
+## 2026-12-25 (round 1335): Probe paired Unreal room recovery
+
+**Asked:** Exercise local loss and recovery on the disposable paired room.
+
+**Added (task 1335)**
+- A Hub-only Unreal trial checks native inventory, Restore, Unlink, retained references, local confirmation and cancellation, interrupted catalog writes and cold reload.
+
+**Checked:** Offline staging and evidence controls. Native build and run reserved for Hub. No product stress workload.
+
+## 2026-12-25 (round 1334): Check paired Blender recovery in disposable rooms
+
+**Asked:** Verify paired inventory and Blender recovery across reload.
+
+**Added (task 1334)**
+- A Blender trial separates live Protected Sync inventory from locally authorized removal, replay and recovery checks.
+
+**Checked:** Six offline controls passed. Native trials await Hub scheduling. No product stress changes.
+
+## 2026-12-26 (round 1333): Check Godot paired room recovery
+
+**Asked:** Provide a disposable native Godot check for paired inventory and recovery.
+
+**Changed (task 1333)**
+- Check protected room inventory and scene reload. Exercise local Restore, Unlink, reverse cancellation and interrupted Recovery in a separate authorized fixture.
+
+**Checked:** Offline harness tests only. Hub runs the native trial. No product or geometry changes.
+
+## 2026-12-26 (round 1332): Verify paired Unity rooms on disposable projects
+
+**Asked:** Check Unity inventory, local recovery choices and persistence across editor launches.
+
+**Added (task 1332)**
+- Stage the joined bridge and a protected room probe. Exercise native mesh recovery and cancellation in a separate local replay scene and verify saved evidence offline.
+
+**Checked:** Offline staging and receipt checks, plus C# compilation against Unity 2022.3 references. Native trials remain with Hub. No geometry changes.
+
+## 2026-12-26 (round 1331): Prepare a paired room sender for native checks
+
+**Asked:** Give four disposable receiver trials one saved source and a verified pairing code per run.
+
+**Changed (task 1331)**
+- Check the local CLI response against the saved identity, revision ledger and process discovery. Retain sender receipts and a verification-only command include for Hub builds.
+
+**Checked:** Offline fixture and process controls and C++ syntax. Native pairing and persistence remain open.
+
+## 2026-12-25 (round 1330): Unity can retry rejected atlas updates
+
+**Asked:** Keep the session connected after Unity protects a local lighting edit.
+
+**Fixed (task 1330, ADR 0183, 0213)**
+- Unity no longer treats its own transfer rollback as an operator Undo when a local material or edited chart differs from the imported version. Restoring the lighting or geometry allows a retry.
+
+**Checked:** Focused offline C# rollback and ownership checks passed. Live Unity replay remains pending.
+
+## 2026-12-25 (round 1329): Unity matches meshes without texture coordinates
+
+**Asked:** Fix rejected Live Link assets when a lightmap adds a default UV channel.
+
+**Fixed (task 1329, ADR 0183, 0213)**
+- Unity now gives missing texture coordinates the same zero values as the lightmapped mesh. Authored coordinates still use the usual V conversion.
+
+**Checked:** Offline GLB replay on r5 and r8 reduced UV mismatches from 456 to zero per run. Hub owns live replay.
+
+## 2026-12-26 (round 1328): Check paired recovery messages offline
+
+**Asked:** Verify the joined paired catalog routes before native recovery trials.
+
+**Changed (task 1328)**
+- Feed production inventories through receiver code and validate returned receipts at the source. Document native doubles, Godot static coverage and disposable editor follow-up.
+
+**Checked:** Focused offline wire and recovery checks. No engine or geometry changes. Native acceptance remains open.
+
+## 2026-12-26 (round 1327): Check paired inventory owner limits
+
+**Asked:** Resolve the paired sender regression after catalog integration.
+
+**Changed (task 1327)**
+- Exercise all five policy inputs with the largest supported scene owner. Check exact decimal revisions through UINT64_MAX, catalog version, retention and rejection of complete inventories containing an unsafe owner. Production behavior is unchanged.
+
+**Checked:** Focused Windows sender and reconcile groups. No stress run because only tests changed. Joined builds remain with the Hub.
+
+## 2026-12-25 (round 1326): Unity offline API version checks
+
+**Asked:** Resolve the false GetInstanceID compile failure on Unity 6000.6.
+
+**Fixed (task 1326)**
+- The three offline checks now select the receiver's GetEntityId branch from Unity 6000.5 onwards.
+
+**Checked:** Four version cases, 32 import policy cases, all three diagnostics on 2022.3.22f1 and 6000.6.7f1, export rollback and retry. An injected compiler error failed 1095 as expected.
+
+## 2026-12-26 (round 1325): Release Godot catalog test objects
+
+**Asked:** Investigate shutdown leaks after 104 successful checks.
+
+**Fixed (task 1325)**
+- Free the two disposable Undo histories after their cases return. Check that each history releases its detached wall.
+
+**Checked:** Static ownership and coverage checks only. Hub native shutdown verification is pending. Geometry stress does not apply to fixture cleanup.
+
+## 2026-12-25 (round 1324): Enable saved identity for Unreal room persistence
+
+**Asked:** Resolve the temporary source refusal during the Unreal bake trial.
+
+**Fixed (task 1324)**
+- The first disposable persistence sender enables saved scene identity. The probe checks the generated marker across reconnect and verifies both fixture copies against staging.
+
+**Checked:** Offline controls only. Native bake and reopen remain with Hub. No product stress workload.
+
+## 2026-12-25 (round 1323): Verify Unity bake probe scene activation
+
+**Asked:** Fix the eligibility probe that stopped before testing static mesh selection on Built-in, URP and HDRP.
+
+**Fixed (task 1323)**
+- Skip redundant scene activation and check the active scene before creating the probe object. Abort if the wrong scene remains active.
+
+**Checked:** All 16 bake harness tests passed, including five simulated activation and cleanup cases. In-memory C# diagnostics passed against Unity 2022.3.22f1 and 6000.6.7f1. All three previous successful scratch retries used the same probe source after newline normalization. Fresh joined editor runs remain with Hub. Geometry stress does not apply to the harness.
+
+## 2026-12-25 (round 1322): Keep Live Link mesh triangles aligned with lightmaps
+
+**Asked:** Fix linked meshes rejected when the sender delivered the same geometry through different routes.
+
+**Fixed (task 1322, ADR 0183 and 0213)**
+- Ordinary and reusable Live Link meshes now choose diagonals in source space before reversing winding for GLB. This keeps triangle corners aligned with supplemental meshes and baked lighting while preserving UV seams.
+
+**Checked:** All 37 focused CPU checks passed. Both meshes matched all 228 baked triangles across seven offline captures. Joined tests, stress and live editor checks remain with the Hub.
+
+## 2026-12-25 (round 1321): Stop repeated Live Link asset submissions after refusal
+
+**Asked:** Keep an unchanged static asset from flooding a connected bridge after repeated rejection.
+
+**Fixed (task 1321, ADR 0055)**
+- Live Link retries a refused asset once per peer and keeps the last accepted binding. Independent objects can continue syncing. Changing the geometry gives it another chance. For image-only or receiver-side fixes, apply the preset again or reconnect.
+
+**Checked:** The CPU adapter fixture covers repeated refusals, stale receipts, edits, reconnects and ordered removal. Joined bridge checks remain with the Hub.
+
+## 2026-12-25 (round 1320): Unity keeps exact UV2 charts across lightmap updates
+
+**Asked:** Fix rejected page updates when Unity receives both lightmap formats.
+
+**Fixed (task 1320, ADR 0183, 0213)**
+- After Unity commits an atlas chart, supplemental mesh deliveries for that owner can no longer round its UV2 values or detach the page before validation. Other owners can still use legacy lightmaps.
+
+**Checked:** Nine offline C# checks passed. Unity replay and live verification pending.
+
+## 2026-12-26 (round 1319): Protect paired Unreal mesh copies
+
+**Asked:** Keep linked assets recoverable and confirm reverse deletion separately.
+
+**Changed (task 1319)**
+- Record native preview owners, verified material and texture bindings and private mesh descriptions in the paired project. Keep baked packages and shared data outside automatic cleanup.
+- Move private mesh copies into Recovery after explicit source removal and complete inventory. Accept a newer source restore. Expire only with local authorization.
+- In two-way mode, request deletion for one locally removed preview with separate confirmation in Unreal and Blendity.
+
+**Checked:** Standalone Clang tests passed 61 catalog and 90 receiver checks. Native compilation, live editor and saved scene checks remain with Hub.
+
+## 2026-12-26 (round 1318): Recover replaced Blender meshes
+
+**Asked:** Connect Blender native assets to paired project recovery.
+
+**Changed (task 1318, ADR 0230)**
+- Paired snapshots index generated mesh, material and texture data-blocks and their scene users. Superseded meshes can be kept in the mesh picker. Expiry requires current local confirmation.
+- Two-way sync can send an explicit local removal request for separate confirmation in Blendity.
+
+**Checked:** Synthetic Blender session and recovery checks. Native save, reopen and joined sender verification remain Hub work.
+
+## 2026-12-26 (round 1317): Recover Godot Live Link files
+
+**Asked:** Protect local work when linked objects are removed.
+
+**Changed (task 1317, ADRs 0212 and 0230)**
+- Bind private mesh and texture copies to paired owners. Move verified copies to Recovery after explicit deletion and a complete sync. Recheck local permission before expiry.
+- Offer an undoable local removal in two-way mode and ask separately before requesting deletion in Blendity.
+
+**Checked:** Added a disposable Godot catalog fixture. Native editor and sender verification remain pending.
+
+## 2026-12-25 (round 1316): Recover paired Unity meshes
+
+**Asked:** Keep generated Unity assets recoverable and protect local deletions.
+
+**Changed (task 1316)**
+- A paired Unity scene can unlink a missing object or restore it on reconnect. In two-way mode, a recorded live removal can request separate confirmation in Blendity.
+- Newly generated Unity meshes keep their native GUID and metadata in local Recovery when a confirmed retirement and reference checks permit cleanup. Permanent expiry needs local permission for the project retention period, seven days by default.
+
+**Checked:** 23 disposable storage checks passed, including interrupted restore, collisions, changes and revoked expiry. Live Unity verification remains with Hub.
+
+## 2026-12-26 (round 1315): Review paired source removals
+
+**Asked:** Keep recovery decisions scoped to the paired scene across reconnects.
+
+**Changed (task 1315)**
+- Record explicit source deletions and Undo for paired replay. Show destination inventory receipts in Live Link and require a separate confirmation for two-way source deletion. Share project retention with paired destinations. Recovery files stay under native control.
+
+**Checked:** Focused sender checks. Joined editor and native recovery verification remains with the Hub.
+
+## 2026-12-25 (round 1314): Verify Unreal scene baking before offline reopen
+
+**Asked:** Exercise the production scene bake after the missing texture and stair deletion trial.
+
+**Added (task 1314)**
+- The opt-in Unreal probe checks baked owners, mesh and material bindings, saved texture packages and cleanup before reopening the level in a disconnected editor.
+
+**Checked:** All 30 Unreal and 14 shared offline controls passed. Native verification remains with the Hub. No product stress workload.
+
+## 2026-12-25 (round 1313): Keep an Unreal scene after disconnecting
+
+**Asked:** Retain the linked room across an explicit level save and offline reopen.
+
+**Added (task 1313)**
+- Bake Scene Assets and Disconnect creates Unreal mesh, material and texture assets for the current owners. The level stays under the artist's save control.
+
+**Checked:** Six receiver source checks and 23 room harness controls passed. Native build and cold reopen reserved for the Hub. No modeling stress workload.
+
+## 2026-12-25 (round 1312): Check the Unreal room after saving and reopening
+
+**Asked:** Verify whether the room survives an editor restart without a sender.
+
+**Added (task 1312)**
+- The disposable Unreal trial can save its final level, reopen it offline and check owner identity, staircase removal, geometry, UVs and material bindings against the live trial and source.
+
+**Checked:** All 23 Unreal and 14 shared room offline controls passed. The Hub retains Unreal build and live verification. No product stress workload.
+
+## 2026-12-25 (round 1311): Reopen the Blender room offline
+
+**Asked:** Check the saved room after texture recovery and stair deletion.
+
+**Added (task 1311)**
+- The optional Blender room trial saves a scratch project and checks native owners, meshes, UVs, materials and packed pixels in a second Blender without a sender.
+
+**Checked:** Offline Python controls. Native acceptance remains with Hub.
+
+## 2026-12-25 (round 1310): Check Godot room persistence
+
+**Asked:** Verify the edited room survives a scene save and a fresh editor without a sender.
+
+**Added (task 1310)**
+- The Godot room probe can compare saved owners, geometry, UVs, material slots and recovered texture pixels after reopening offline.
+
+**Checked:** Fifteen offline controls passed. Native stress workloads are unchanged. Hub editor verification remains pending.
+
+## 2026-12-25 (round 1309): Check Unity room persistence offline
+
+**Asked:** Verify destination persistence after texture recovery and staircase deletion.
+
+**Added (task 1309)**
+- The optional Unity room trial saves the actual scene and compares a separate offline editor load against the live mesh, UVs, materials, maps and ownership. The original captures remain available.
+
+**Checked:** Offline room controls passed. Native Unity verification awaits a reserved Hub run. Geometry stress does not apply to this probe.
+
+## 2026-12-25 (round 1308): Keep authored material names in Unity
+
+**Asked:** Keep room materials recognizable through repeated Live Link updates.
+
+**Fixed (task 1308)**
+- Unity uses the name inside the glTF material when the update omits a top-level name. Later unnamed updates and texture refreshes retain the last authored name for that material.
+
+**Checked:** Nine CPU checks covered name selection and frame preservation. All 14 offline room controls passed. Unity replay and the live room rerun remain with Hub.
+
+## 2026-12-25 (round 1307): Identify the Unreal room environment across reconnect
+
+**Asked:** Account for the gradient sky without hiding stale room helpers.
+
+**Fixed (task 1307)**
+- The disposable observer reads the active lighting session's exact sky actor and checks retirement, replacement and survival through stair deletion. Unmatched actors still fail verification.
+
+**Checked:** Fifteen Windows offline controls passed. A new native trial is pending with the Hub. No product stress workload changed.
+
+## 2026-12-25 (round 1306): Inspect Unity room containers safely
+
+**Asked:** Fix the native room check on parent objects without mesh components.
+
+**Fixed (task 1306)**
+- The Unity probe checks for a live MeshFilter before reading its mesh. Renderer and assignment checks still apply to the three mesh owners.
+
+**Checked:** Fourteen offline controls passed. A fresh Unity run is pending.
+
+## 2026-12-26 (round 1305): Skip unused Godot material surfaces
+
+**Asked:** Avoid missing-surface warnings when a renderer keeps unused material slots.
+
+**Changed (task 1305)**
+- Send Godot descriptors for the source slots in each delivered base mesh. Keep the complete renderer slot list and refresh occupied surfaces after every base mesh replacement, even when the same geometry returns.
+
+**Checked:** Focused CPU and local socket checks. Native Godot room and override verification remains with the Hub.
+
+## 2026-12-25 (round 1304): Wait for a current Godot session during the room check
+
+**Asked:** Prevent an early reconnect capture from obscuring the texture and deletion results.
+
+**Fixed (task 1304)**
+- The live room check waits for the active peer, scene and session before counting quiet frames.
+
+**Checked:** Ten offline controls passed and the corrected room fixture verified. Live rerun pending.
+
+## 2026-12-25 (round 1303): Reject invalid Light Volume rotations
+
+**Asked:** Fix the Windows release failure when a VRChat Light Volume bake and its starting placement share an invalid rotation.
+
+**Fixed (task 1303)**
+- Blendity now rejects rotations containing NaN or infinity before accepting or transferring a bake. Equivalent rotations with opposite quaternion signs still work.
+
+**Checked:** A focused Windows release test of bake completion passed all 40 checks, including 12 that failed before the fix. The full native suite remains with Hub.
+
+## 2026-12-26 (round 1302): Draw Piece placement feedback
+
+**Asked:** Resolve the Windows failures when choosing and reopening Draw Piece placement modes.
+
+**Fixed (task 1302, ADR 0223)**
+- The underline and idle label follow the saved choice on mouse release. A rejected save keeps the previous mode. Round 1299 supplies the shared Windows settings fix required for valid choices to save.
+
+**Checked:** An optimized MSVC probe reproduced rejection of all three keys on win4 source. With the round 1299 store, all three saved and reopened and stale writes failed. Joined viewport and drag checks remain with Hub. No geometry algorithm changed.
+
+## 2026-12-26 (round 1301): Isolate command refusals from cube creation
+
+**Fixed (task 1301):** Two modeling tests counted the pending Create Cube step against the first command search. They now verify creation in its own frame and check Undo separately from geometry and command history. The selection-loss case also checks Undo.
+
+**Checked:** Reproduced both failures in 185 win4 checks and compiled the revised test with MSVC. The joined runtime rerun is pending with Hub. Geometry stress was outside this test-only change.
+
+## 2026-12-25 (round 1300): Keep Blockout test material paths stable
+
+**Asked:** Resolve the Windows Bake and Unbake material regression.
+
+**Fixed (task 1300)**
+- The room test now gives each material its file stem and verifies the created name and path. Opening the Unbake dialog previously let the editor rename all four files to variants of Paint. All face and UV comparisons remain in place.
+
+**Checked:** Reproduced 11 failures in 480 checks with win4. The revised test compiled with MSVC and passed Clang syntax checking. Joined rerun pending with Hub.
+
+## 2026-12-25 (round 1299): Windows saves artist settings again
+
+**Asked:** Fix rejected settings in the Windows native settings, quality and recovery tests.
+
+**Fixed (task 1299, ADR 0223)**
+- Store each list of choices inline so Windows accepts valid options such as project deletion policy and lighting overrides. Reject empty or unknown options without changing an existing selection.
+
+**Checked:** Optimized Windows CPU tests passed all 340 settings, 96 quality policy and 103 recoverywire checks. The separate scene case awaits the joined build. Geometry stress does not apply.
+
+## 2026-12-26 (round 1298): The public room keeps its authored material names
+
+**Asked**
+Keep the authored material names when the public room opens in Blendity or passes through the receiver probes.
+
+**Fixed (task 1298)**
+The room generator uses each authored name as its material filename. The scene, Blockout overrides and manifest reference those files with the same spelling and case.
+
+**Checked**
+Eight Windows Python tests and public fixture verification passed. The tests check the exact path inventory and fresh generation under a path containing spaces. Joined native and receiver checks are pending.
+
+## 2026-12-25 (round 1297): Diagnose Blender room material assignments
+
+**Asked:** Explain the first room surface rejection and expose active assignments during native trials.
+
+**Added (task 1297)**
+- Log active Blender and sender material names and keys by owner and slot before capture and keep the last rejection on disconnect. Existing acceptance checks remain in force.
+
+**Checked:** Fifteen offline controls passed on Windows. Native retry reserved for the Hub. No product stress workload changes.
+
+## 2026-12-26 (round 1296): Match Godot material updates to source slots
+
+**Asked:** Diagnose the Office Ceiling material check and investigate additional Godot material issues.
+
+**Changed (task 1296, ADR 0215)**
+- Resolve material descriptors through the source slot saved on each GLB surface. Keep revision checks with that slot when an earlier slot disappears or surfaces change order.
+- Report missing slots separately from missing material keys. Keep the sender's native asset names and preserve artist overrides.
+
+**Checked:** Ten offline room controls passed. The original room run failed the name check and lacked the reconnect session at capture. Fresh Godot replay remains pending.
+
+## 2026-12-26 (round 1295): Wait for complete Live Link snapshots
+
+**Asked:** Keep a valid destination scene when a source owner cannot transfer yet.
+
+**Changed (task 1295)**
+- Check all owners before starting a snapshot. Explain the first invalid binding or mesh in the log and retry after repair. Missing texture pixels can arrive separately without discarding existing images.
+
+**Checked:** Focused CPU checks. Joined editor and receiver verification remains with the Hub.
+
+## 2026-12-25 (round 1294): Include project pairing in Unity replay checks
+
+**Asked:** Check every Unity pairing and preview case during integration.
+
+**Fixed (task 1294)**
+- The runner now expects all 48 cases. Only the two previously identified rendering and environment checks may be omitted in the headless runner.
+
+**Checked:** Seven offline checks passed against the current C# tests, including rejection of each missing case and each unauthorized skip.
+
+## 2026-12-25 (round 1293): Include image and texture sources in full builds
+
+**Asked:** Resolve missing image and texture code during linking.
+
+**Fixed (task 1293)**
+- Windows, shell and CMake builds now discover eight image and codec files directly inside their production folders. Windows uses distinct names for test and production objects.
+
+**Checked:** Audited source locations against six missing Windows symbols. Clean rebuild pending.
+All four discovery and include checks passed, including flat image and texture folders in Windows, Bash and CMake.
+
+## 2026-12-26 (round 1292): Pair Unreal live previews with a saved project
+
+**Asked:** Show temporary mesh and texture edits safely and protect destination removals.
+
+**Changed (task 1292)**
+- Match an explicit project, branch and scene with the current peer and session. Preserve legacy exact delivery for unpaired projects.
+- Display temporary meshes and PNG maps on a separate transient component. Check owner, material token, slot, channel and bytes before replacing generated maps.
+- Track live inventory and revision barriers under Saved. Offer Restore or Unlink for missing previews. Automatic restore needs both ends to opt in. Two-way requests retain protection and leave the source untouched.
+
+**Checked:** Standalone C++17 receiver tests passed 90 checks each on MSVC and Clang. The sender adapter probe passed eleven checks including negotiated hello, inventory, preview, final, delete and restore. Unreal compilation, ProjectSync126 automation, live rendering, restart and timing await Hub verification.
+
+## 2026-12-26 (round 1291): Pair a Blender mirror with a Blendity project
+
+**Asked:** Preview edits, apply matching geometry and maps and protect missing Blender owners.
+
+**Changed (task 1291, ADRs 0055 and 0212)**
+- Manual project pairing isolates the mirror and checks the session and revision before applying previews and exact replacements.
+- Protected recovery offers Restore and Unlink. Automatic restore requests a fresh snapshot. Source deletion hides owned objects without purging data.
+
+**Checked:** Offline Blender Python tests cover the session, GLB UVs, material and texture routing, failure recovery and native inventory doubles. Live display and save/reopen remain Hub checks.
+
+## 2026-12-26 (round 1290): Pair a Godot destination with a saved Blendity project
+
+**Asked:** Keep Godot edits scoped to the intended project and protect local work during synchronization.
+
+**Changed (task 1290, ADR 0212)**
+- Bind project, branch and scene locally before receiving revisioned GLB geometry and PNG material maps. Use temporary displays for previews.
+- Retain absent native owners, offer Restore or Unlink after local removal and require local permission for automatic recovery or hiding.
+
+**Checked:** The C++ offer parser and revision codec accepted focused fixtures. Godot and joined sender replay remain pending.
+
+## 2026-12-25 (round 1289): Pair a saved Unity scene with Blendity
+
+**Asked:** Synchronize geometry, textures and ownership while preserving local work.
+
+**Added (task 1289)**
+- Paste a project pairing into the Live Link window in an empty saved scene. Paired projects can show a temporary Scene view overlay before the exact mesh or PNG arrives.
+- Keep omitted objects, offer restore or disconnect for missing linked objects and allow reversible deactivation of linked leaves. Two-way mode leaves the source untouched.
+
+**Checked:** Offline protocol and legacy replay checks. Unity editor acceptance remains with the Hub.
+
+## 2026-12-26 (round 1288): Pair saved scenes with Live Link destinations
+
+**Asked:** Keep temporary edits and linked ownership scoped to a chosen project.
+
+**Changed (task 1288)**
+- Enable pairing in Live Link and copy a project, branch and scene code for a compatible destination. Send session-bound previews, exact edits, material identities and source inventories to paired bridges with matching capabilities. Protected Sync is the default. Destination changes do not automatically delete source data.
+
+**Checked:** Focused sender checks. Joined editor and native bridge verification remains with the Hub.
+
+## 2026-12-25 (round 1287): Validate headless Unity replay results
+
+**Asked:** Distinguish known headless omissions from Unity replay failures.
+
+**Fixed (task 1287)**
+- The scratch runner checks all 44 current replay cases and lists the graphics and environment checks separately when Unity ignores them for their expected reasons. The SDK runner still requires a full pass.
+
+**Checked:** Seven offline tests passed, including a comparison against the C# fixture. A saved URP report with 42 passes and two expected skips qualified for headless replay. Failed and incomplete reports were rejected. This check covers XML parsing only.
+
+## 2026-12-25 (round 1286): Check newly joined native test headers
+
+**Asked:** Verify the clean Windows build with all artist modules joined.
+
+**Fixed (task 1286)**
+- Resolve both recovery test headers relative to the source. Add a check for missing quoted includes across the joined native artist test files.
+
+**Checked:** Both Python tests passed and Clang accepted the recovery unit without a custom include path.
+
+## 2026-12-25 (round 1285): Check Unreal room transfers in a disposable editor
+
+**Asked:** Check native owners, UVs, materials and staircase cleanup through a missing ceiling map and reconnect.
+
+**Added (task 1285)**
+- An isolated Unreal project stages an editor observer and uses the first room trial's sender. A verifier compares native actor and mesh observations with the Office Ceiling source.
+
+**Checked:** Thirteen Windows offline controls passed, including fresh staging and rejection of overlapping triangles. Unreal compilation and live trials remain with the Hub. Test tooling adds no product stress workload.
+
+## 2026-12-25 (round 1284): Check the Office Ceiling room in Blender
+
+**Asked:** Verify Blender ownership, UVs, materials and cleanup through a real room reconnect.
+
+**Added (task 1284)**
+- A disposable Blender probe follows two Blendity senders and checks native mesh and texture data through missing-map recovery and stair deletion.
+
+**Checked:** Twelve offline controls passed on Windows. Hub native trial pending. No product stress workload changes.
+
+## 2026-12-25 (round 1283): Inspect a room in a disposable Godot editor
+
+**Asked:** Check Office Ceiling recovery and stair removal through Godot Live Link.
+
+**Added (task 1283)**
+- A trial runner checks native node ownership, mesh UV channels, material maps and staircase cleanup across two sender connections.
+
+**Checked:** Windows offline rejection tests and generated source checks passed. Live editor testing remains with the Hub. No product stress workload changed.
+
+## 2026-12-26 (round 1282): Preserve Unreal mesh UVs and authored LODs
+
+**Asked:** Keep linked mesh UVs and saved lower-LOD material assignments intact in UE 5.8.
+
+**Fixed (task 1282)**
+- Store the exact authored UV count on the source mesh and initialize extra fast-build UV storage to zero. Verify the UVs of every indexed corner against its transmitted position, including UV0-only replay.
+- Build each supplied LOD from its own geometry with reduction disabled. Report differences in material references, named slots and section assignments before saving. Exercise the current and original section maps in both stage and reopen.
+
+- Keep the last valid preview when an incoming LOD group exceeds Unreal's limit or a mesh uses an invalid LOD index.
+
+**Checked:** Focused Clang C++17 scene and lighting suite passed 120 checks. Hub's native SceneBridge, Stage1207 and fresh-process Reopen1207 rerun is pending.
+
+## 2026-12-25 (round 1281): Preserve local Unity edits during bulk material updates
+
+**Asked:** Fix rejected material revisions in active URP replay.
+
+**Fixed (task 1281)**
+- Repeated assignments leave verified slots untouched. New assignments check the original serialized material and texture references so Unity can replace an unchanged material while preserving local edits.
+
+**Checked:** Unity 2022.3.22f1 Built-in and URP EditMode each passed 42 cases with zero failures. Both skipped captured environment and rendered lightmap tests. Desktop editor stress does not exercise this receiver.
+
+## 2026-12-25 (round 1280): Preserve manual collider fit history
+
+**Asked:** Make automatic fitting optional on stairs and angled geometry.
+
+**Changed (task 1280)**
+- Remember the last fitted dimensions across saves and offer Regenerate for stale manual fits. Wait for an up-to-date mesh before fitting.
+
+**Checked:** Clang syntax checks passed for the controller, scene and World Kit. Full runtime regression checks remain open.
+
+## 2026-12-25 (round 1279): Activate URP in the Unity world replay
+
+**Asked:** Resolve the missing Volume in the Unity replay.
+
+**Fixed (task 1279)**
+- The disposable world project now selects a Universal Render Pipeline asset before replay. The avatar project keeps Built-in rendering. Both projects retain their existing scene assertions.
+
+**Checked:** Mock runner checks passed for fixture isolation, repeated runs and failed pipeline setup. Unity 2022.3 world replay passed RecordedSessionLeavesTheScene with the URP Bloom and exposure checks. The latest headless URP run had 40 passes and two skips. Native editor stress does not apply to the test fixture.
+
+## 2026-12-25 (round 1278): Isolate Unity replay lighting
+
+**Asked:** Investigate a blocked HDR page after atlas Undo in the Unity replay suite.
+
+**Fixed (task 1278)**
+- Closing a Unity scene releases unused trailing Live Link lightmaps so they cannot block HDR page restoration on immediate reopen. Shared pages and native directional maps remain protected.
+- Activating a reopened scene restores color-only mode when Live Link owns every lightmap slot and there is no native lighting asset or active bake.
+- Replay teardown restores the original lightmap array and mode after closing its additive scene. A separate replay checks that a color page cannot replace local directional lighting.
+
+**Checked:** Unity 2022.3.22f1 Built-in replay passed 40 tests, including HDR reopen and directional protection. Two tests required separate driver captures or graphics hardware. URP rerun pending.
+
+## 2026-12-25 (round 1277): Resolve built-in Unity modules in minimal projects
+
+**Asked:** Make the Unity receiver work on a new project.
+
+**Fixed (task 1277)**
+- The package now declares its built-in audio, animation, physics and image conversion dependencies.
+
+**Checked:** Built-in and URP scratch projects reached EditMode tests on Unity 2022.3.22f1. The pending HDR and URP volume replay failures are tracked separately.
+
+## 2026-12-26 (round 1276): Preserve local Blender material slots on reopen
+
+**Asked:** Keep saved Blender material assignments when Live Link replays a mesh without sender slots.
+
+**Fixed (task 1276, ADR 0055)**
+- The bridge ignores protected LOD updates and checks face slots against the declared list before applying meshes. A replay without that list
+  can preserve a shared mesh with locally edited assignments after reopening.
+- A whole object update without materials clears the previous sender list.
+
+**Checked:** 28 Blender bridge and 4 legacy mesh-asset Python tests passed. The Hub's Blender 5.2.2 write and reopen checks passed for sparse and fully assigned slots.
+
+## 2026-12-25 (round 1275): Verify Blender material slots after reopening
+
+**Asked:** Keep mesh, UV and material assignments stable across transfers.
+
+**Changed (task 1275)**
+- Replay the declared rig and shape data. Keep the one-material local edit case and add a second run with two named face materials.
+
+**Checked:** Both write and read passed in separate Blender 5.2.2 processes with the 1276 fix, including shared mesh, local armature and shape, UV and face slot checks.
+
+## 2026-12-25 (round 1274): Resolve artist test headers in clean builds
+
+**Asked:** Fix the missing asset headers in the first Windows test build.
+
+**Fixed (task 1274)**
+- Asset, quality and transport tests now locate project headers relative to the test file. Existing compiler search paths and test behavior stay unchanged.
+
+**Checked:** Nine separate Clang C++17 compiles passed without adding src to the include path. All 194 quoted includes in artist test sources and headers resolved locally. The joined MSVC rerun is pending.
+
+## 2026-12-25 (round 1273): Guide artists through a ceiling transfer
+
+**Asked:** Make tools easier to find and transferred textures easier to check.
+
+**Changed (task 1273)**
+- Learn now walks through a patterned ceiling, transparency protection, selection tools and angled collider previews.
+
+**Checked:** All ten guide tests passed with lesson registration required. Interactive checks remain pending.
+
+## 2026-12-25 (round 1272): Count registered volume and artist tests in the coverage map
+
+**Asked:** Investigate missing coverage for Volume Groups and Apply to Compatible.
+
+**Fixed (task 1272, ADR 0166)**
+- Include the volume and artist test sources selected by the native build scripts. Keep tests with matching titles in separate files distinct.
+- Keep literal workspace buttons in the widget inventory and test Lighting's Open Render action by keyboard.
+
+**Checked:** Ten isolated CLI tests, six layout source checks and a Clang syntax check passed. The repository audit found all 401 required entries covered and exactly the existing 169 widget gaps. The native keyboard test awaits the joined build.
+
+## 2026-12-25 (round 1271): Protect triggers during batch fitting
+
+**Asked:** Make colliders optional and ask before changing incompatible selections.
+
+**Changed (task 1271)**
+- Exclude managed triggers from the preview and show why. Keep batch controls visible through cancellation.
+
+**Checked:** Reviewed with the opt-in Inspector fixtures from 1263. Live editor checks remain pending.
+
+## 2026-12-25 (round 1270): Transfer lighting probes to compatible Live Link destinations
+
+**Asked** Let artists create reflection probes in Lighting and share probe settings and compatible bakes.
+
+**Changed (task 1270, ADRs 0097, 0211 and 0214)** Live Link checks the destination offer, lighting policy and bake provenance. Unity defers provisional Light Volume data until a verified replay. Godot receives placement for groups of up to 4,096 points and keeps its previous group for larger replacements.
+
+**Checked** Windows MSVC and Clang syntax checks covered six production units. An isolated Windows harness checked volume routing, fallback policy and capability binding. Full editor and receiver runs remain with the Hub. Geometry stress does not apply to probe transfer.
+
+## 2026-12-25 (round 1269): Review branch changes before syncing Live Link
+
+**Asked:** Preserve unfinished work across branch switches and let artists choose when to update linked scenes.
+
+**Changed (task 1269)**
+- Search branches from the toolbar, preview the affected files and review history in pages. Save work with the current branch and restore it when you return.
+- Pause outgoing updates before checkout or workspace changes. Remember the pause across restarts and verify the checkout again before resuming.
+
+**Checked:** Disposable local Git checks covered a 67-commit history, stale targets, cancellation, branch isolation and exact workspace restoration. Joined editor and live receiver checks remain with Hub.
+
+## 2026-12-25 (round 1268): Transfer material assignments and unsupported effects
+
+**Asked** Keep material assignments stable and let artists choose how to transfer unsupported effects.
+
+**Changed** Live Link uses material tokens for slot replacement and holds ambiguous assignments. Save as Asset preserves an inline material’s preference. Compatible peers can receive procedural UV color bakes or the closest editable surface. Ask mode checks the material and destination before applying a bake.
+
+**Checked** Focused CPU tests and sender syntax checks used producer overlays. Joined editor, disk persistence and rendered receiver checks remain with the Hub.
+
+## 2026-12-26 (round 1267): Keep Live Link revisions ordered across reconnects
+
+**Asked:** Keep temporary edits separate from exact releases when a compatible receiver is connected.
+
+**Changed (task 1267)**
+- Reserve persistent revision ranges for saved, identified scenes. Check the active branch and destination session before delivery. Use the source object and material channel to identify texture edits. Existing bridges keep their legacy capabilities.
+
+**Checked:** Focused sender storage and routing checks. Live receiver verification remains with the integration run.
+
+## 2026-12-26 (round 1266): Choose how Live Link handles removals
+
+**Asked** Protect source objects and expose Recovery settings in Live Link.
+
+**Changed** Choose Protected Sync, Two-way sync or Automatic restore and set how long to retain unused generated assets. Recovery commands and removal prompts require a verified destination with native storage support. Deleting a clip target also retires pending animation work.
+
+**Verification** The sender and window passed syntax checks. Focused Recovery, asset, deletion and settings tests passed 1,006 checks. Live receiver transactions and interactive checks remain pending.
+
+## 2026-12-26 (round 1265): Texture copy settings
+
+**Asked:** Control transfer copies per texture and reuse compression for PNG exports.
+
+**Changed (task 1265, ADR 0226)**
+- Open Texture copy below a material map to choose a Live Link format and long edge. JPEG needs explicit selection and opaque color. Choose PNG for transparency or data and EXR for floating-point lighting on supporting receivers.
+- Set PNG effort or JPEG quality from 0 to 100. Use -1 for automatic settings. PNG effort also applies to generated maps, baked maps and packed metallic and roughness exports.
+
+**Checked:** Focused Windows CPU image, codec and settings fixtures. Joined editor and receiver checks remain with the Hub.
+
+## 2026-12-25 (round 1264): Customize Lighting and Materials by workspace
+
+**Asked:** Put everyday actions first and make keyboard navigation safe when controls move.
+
+**Changed (task 1264)**
+- Save mode, pins, visibility and order per workspace. Show recovery help for unreadable layouts.
+- Keep keyboard focus on the intended action and add help for Inspector, baking, reports, notifications and Live Link. Extend the Learn lessons for layouts and Modeling search.
+
+**Checked:** Focused Windows CPU tests passed 1,638 checks. Six source checks cover editor hookups. Joined editor stress, restart and interactive checks remain with Hub.
+
+## 2026-12-25 (round 1263): Regression coverage for explicit component actions
+
+**Asked:** Update the existing Inspector fixtures for explicit modifier confirmation and Auto Collider setup.
+
+**Changed (task 1263)**
+- The modifier fixture checks that Copy to Selected leaves both targets untouched until Apply to Compatible is clicked.
+- The physics and Auto Collider fixtures open setup explicitly and check that opening it leaves saved shapes and Undo intact. The batch fixture previews the eligible mesh, reports the locked trigger and preserves both objects on Cancel.
+
+**Checked:** Git diff whitespace check passed. Windows Clang C++17 syntax checks passed for all four test files. Joined runtime checks are pending.
+
+## 2026-12-25 (round 1262): Connect optional components to the Inspector
+
+**Asked:** Keep optional components under artist control and preserve object identity during editing.
+
+**Changed (task 1262)**
+- Review mixed selections and protect managed triggers. Keep checkpoint IDs and renew independent material copies. Expose collider timing separately from shape.
+
+**Checked:** Seven editor and scene units passed Windows Clang syntax checks with dependency overlays. Interactive selection and checkpoint recovery still need joined checks.
+
+## 2026-12-25 (round 1261): Keep Live Link geometry and lighting current
+
+**Asked** Preserve final edits, protect engine lighting and cancel obsolete transfers.
+
+**Changed** Live Link checks geometry channels on edits and sends exact geometry when an edit finishes. Removed objects lose queued mesh and clip work. Project lighting and object overrides control baked atlas transfers. The sender requires negotiated support and a revision provider before sending display previews.
+
+**Verification** The sender and Live Link window passed isolated C++17 syntax checks with the contributing modules. Runtime checks remain pending.
+
+## 2026-12-25 (round 1260): Use project settings in the editor
+
+**Asked:** Remember placement choices and simplify modeling controls.
+
+**Changed (task 1260)**
+- Read project and local settings separately. Report inaccessible preferences and reject edits when the file changed on disk. Connect the editor state needed by placement and modeling tools.
+
+**Checked:** Four editor translation units passed Clang syntax checks with candidate dependencies. The isolated settings harness passed 28 assertions covering reset, switching projects, bad storage and stale updates. Interactive verification remains open.
+
+## 2026-12-25 (round 1256): Windows installer rehearsal
+
+**Asked:** Rehearse a Windows upgrade and its recovery before the 1.2.6 release.
+
+**Added (task 1256)**
+
+- Check extracted full Windows payloads and rehearse completed and interrupted upgrades on private copies. Verify restoration of the prior tree and preservation of synthetic project files.
+- Document the disposable VM checks for fresh installs, shortcuts, full and fallback startup, bundled links, offline reopening and recovery.
+
+**Checked:** All 12 Windows rehearsal tests and seven existing payload comparison tests passed. The tests cover both rollback paths, damaged copies, missing receiver files and stale versions. Changelog validation passed. The VM checks require the frozen installer and disposable snapshot.
+
+## 2026-12-25 (round 1255): Discover artist modules in clean builds
+
+**Asked:** Build the joined editor and bridge packages from pinned sources.
+
+**Changed (task 1255)**
+- Windows batch, Bash and CMake pick up optional artist modules, tests and stress sources. Each test owner gets one runner group and one sanitizer shard assignment, including owners with several source files.
+
+**Checked:** An isolated fixture passed with MSVC and Clang on Windows, including an empty tree, removal and a missing entry point. All 141 existing groups appeared exactly once across six shards. Joined clean builds and package checks remain pending.
+
+## 2026-12-25 (round 1254): Rehearse Live Link upgrades on copies
+
+**Asked:** Verify the 1.2.6 Learn guidance, destination compatibility, migration, release notes and diagnostics against the release candidate.
+
+**Changed (task 1254, ADR 0123)**
+- Added an Office Ceiling rehearsal with per-destination native and rendered checks, a conversion cancellation case and offline rollback.
+- Drafted compact Learn guidance and candidate notes. Compatibility stays unverified pending feature-freeze evidence.
+
+**Checked:** Baseline control labels and diagnostic commands inspected in the editor source. Joined builds and receiver checks are pending feature freeze. This round changes documentation and adds no geometry or timing workload.
+
+## 2026-12-27 (round 1252): Check the same room in four editors
+
+**Asked:** Verify that one room stays consistent across Unity, Unreal, Godot and Blender.
+
+**Changed (task 1252)**
+- Recorded the concurrent room result, recovery from earlier failures and the limits of the test.
+
+**Checked:** Independent review verified 28 phase results at e9aee96ed, including selective reconnect, stair deletion, offline reopen and clean comparison. Godot shutdown diagnostics remain open.
+
+## 2026-12-25 (round 1251): Compatibility checks for older projects and mixed bridges
+
+**Added:** Tests open, save, and recover a copy of an older scene under a Unicode project path. An offline settings test checks legacy defaults, reopening, and stale writes. Live Link negotiation tests cover four app offers, legacy bridges, missing and mismatched Light Volumes support, and stale bindings after reconnect.
+
+**Checked:** Windows Clang passed 96 focused settings and negotiation checks. The scene test passed syntax checking. Scene runtime and live bridge checks await the joined build.
+
+## 2026-12-25 (round 1250): Live Link load and latency evidence
+
+**Asked:** Compare every performance profile with solo and simultaneous receivers, slow consumption, and interrupted edits during large transfers.
+
+**Added (task 1250)**
+- A read-only capture plan and analyzer for the 1.2.6 receiver matrix. It reports per-destination frame latency, final comparisons, and resource use, and lists incomplete live coverage.
+
+**Checked:** Sixteen offline Python tests exercise the trace contract, evidence failures, capture matrix, and read-only CLI. Joined runtime measurements await the Hub's capture window.
+
+## 2026-12-25 (round 1249): Check artist workflows on the patterned room
+
+**Asked:** Observe a first-time contributor and an experienced artist modeling, committing, resolving a conflict and resetting a workspace.
+
+**Changed (task 1249, ADR 0123)** A facilitator guide and worksheet record each attempt, retained failures, fixes and dependency evidence. The checker reports incomplete, stale or failed observations.
+
+**Checked:** Synthetic records exercise success, failure, stale revisions, missing evidence and retests. Participant sessions and independent evidence review are pending on the joined candidate.
+
+## 2026-12-25 (round 1248): Live physics and placement acceptance
+
+**Asked:** Repeat mixed selection, snapping and stair walks with live receivers,
+measure compound cost and verify removal of disabled collision.
+
+**Added (task 1248, ADRs 0196, 0203 and 0204)**
+- A reference fixture and capture procedure for native receiver physics and
+  Blender collider metadata across the six connection and persistence stages.
+- A validator that checks actual observations against the reference and
+  reports stair and 65-part compound CPU step costs. Placement checks
+  capture separate Room and Draw Piece observations.
+
+**Checked:** 22 isolated Python tests, including four independent CLI checks.
+The Hub owns the joined editor,
+stress and live receiver runs.
+
+## 2026-12-26 (round 1247): Check rendered lighting acceptance evidence
+
+**Asked:** Verify lighting status, applied data, rebuilds and protected bakes across the receiver matrix.
+
+**Added (task 1247)**
+- Audit 234 renderer, policy, schedule and connection combinations with matched frames, destination readbacks and retained-bake evidence.
+- Track unsupported routes with an observed fallback alongside failed, blocked and missing cases.
+
+**Checked:** The offline CLI enumerated all 234 combinations. Live receiver captures and joined acceptance remain pending.
+
+## 2026-12-25 (round 1246): Check linked asset safety across receivers
+
+**Asked:** Check asset safety across deletion modes, branch switches, disconnected clients and Recovery.
+
+**Added (task 1246):** A read-only two-scene capture checker for independent and simultaneous receiver runs. It validates inventories, shared scene bindings, staircase retirement, paused branch diffs, Recovery bytes and native metadata across retries and reopening.
+
+**Checked:** 192 synthetic checker observations. Native receiver and joined matrix verification remain pending.
+
+## 2026-12-25 (round 1245): Check final mesh and material fidelity across receivers
+
+**Asked:** Compare Live Link geometry, material slots and displayed pixels with a clean import after edits, save, reconnect and restart.
+
+**Added (task 1245):** A read-only patterned-room capture checker for independent and simultaneous renderer matrix runs. It compares final revision, oriented world triangles, corner normals and UVs, material identity, source texture hashes and displayed RGBA against a matched clean import and flat control.
+
+**Checked:** Synthetic checker observations. Hub native and joined matrix verification remains pending.
+
+## 2026-12-25 (round 1244): A repeatable reference for artist workflow checks
+
+**Added:** A CPU fixture with ordered triangles, two per-corner UV sets, face slots, same-name RGBA textures in separate folders, and reflection and light probe positions. The checker detects stale snapshots, malformed values and changed or missing fixture textures.
+
+**Checked:** Eight Python tests and the CLI corruption self-test on Windows, including Unicode paths with redirected cp1252 output. The inputs support calibration before receiver and rendered-frame checks.
+
+## 2026-12-25 (round 1243): Artist panel accessibility
+
+**Asked:** Verify keyboard and pointer access in both modes, five themes, narrow panels and high DPI.
+
+**Changed**
+- Artist panels reuse native keyboard focus, wrap explanatory text at panel width, and expose complete elided labels through help.
+- The panel palette checks text and focus contrast while retaining each theme's colors where they meet the thresholds.
+
+**Checked:** Windows CPU tests with the proposed shared focus fix passed 1638 checks including 40 UI combinations. Joined DPI, themes and downstream editor routes are pending.
+
+## 2026-12-25 (round 1242): Common editor controls
+
+**Asked:** Use consistent compact actions across materials, lighting, baking, Live Link, Git, Inspector, notifications and dialogs.
+
+**Changed**
+- Common controls dispatch stable IDs on activation. Hover and keyboard focus show help, and Show details expands it inline.
+- Critical actions and unavailable reasons are readable in the panel. Disabled actions decline mouse and keyboard activation.
+
+**Checked:** Clang C++17 on Windows, 335 checks across 1236, 1237 and 1242 with the proposed UI patch. Joined drawing and operation checks across the eight editor surfaces are pending.
+
+## 2026-12-26 (round 1241): Snap Draw Piece to architectural features
+
+**Asked:** Separate architectural targets from editor snapping.
+
+**Changed (task 1241, ADR 0123)**
+- Blockout finds wall, floor and opening boundaries within 8 cm. It uses a 25 cm grid elsewhere. Free skips snapping. Editor uses the move grid and the enabled mesh targets in Tools > Snapping. Hold V for vertices in Editor or Ctrl to suppress optional snaps. Typed heights and required opening fit checks still apply.
+
+**Checked:** Focused C++17 syntax check using the Hub declarations and 2,160 rotated and scaled opening edge and corner cases. Joined editor, Blockout and stress runs pending.
+
+## 2026-12-26 (round 1240): Choose how Draw Piece places corners
+
+**Asked:** Keep the placement mode visible and remember it per project.
+
+**Changed (task 1240, ADR 0123)**
+- Choose Free, Blockout or Editor in the Scene view with Draw Piece active. An underline marks the selected mode. New projects start in Blockout. Scripts can use `blockout roomopt placement free|blockout|editor`.
+
+**Checked:** Focused C++17 syntax check with the project settings contract. Joined project reopen and viewport checks pending. No geometry operation changed in this round.
+
+## 2026-12-26 (round 1239): Search modeling commands by name or shortcut
+
+**Added:** Command Palette finds Edit Mode tools with no shortcut, synonyms such as weld, and every current binding, including remapped and secondary shortcuts. Unavailable modeling commands stay in the results with the required mode or selection. Modeling Tools categories respond to keyboard focus. The Snapping section has separate Editor placement switches for vertices, edges and face centres.
+
+**Checked:** Covered remapping, Enter and Escape, edit-tool dispatch and Undo, keyboard disclosure, and individual placement switches with headless editor fixtures. Joined runtime and matrix checks are pending.
+
+## 2026-12-26 (round 1238): Modeling tools follow the selection
+
+**Added:** Modeling Tools shows a compact set of actions for objects, vertices, edges, faces and selected N-gons. Right-click a command to keep it in the workspace's Quick Favorites. Pinned commands stay visible with an explanation when unavailable. Search Commands opens the command palette.
+
+**Checked:** Added a pentagon fixture for triangulation and disabled activation plus stale selection checks. Joined editor and matrix checks are pending.
+
+## 2026-12-25 (round 1237): Workspace control layouts
+
+**Asked:** Let artists pin, hide, reorder and restore panel controls, and keep layouts across restarts.
+
+**Changed**
+- Local preferences use stable workspace, panel and control keys. Layout reset applies to the current panel.
+- Layout values carry a version and terminator. Missing legacy data selects defaults. Invalid payloads preserve the active layout.
+
+**Checked:** Clang C++17 on Windows, 335 checks across 1236, 1237 and 1242 with the proposed UI patch. Joined settings round trip and restart are pending.
+
+## 2026-12-25 (round 1236): Simple and Advanced controls
+
+**Asked:** Give artists compact controls with progressive disclosure and preserve warnings and recovery actions.
+
+**Changed**
+- Simple mode starts collapsed, Advanced reveals additional actions, and critical controls remain visible in either mode.
+- The shared presentation contract uses stable action IDs and skips disabled rows when locating the next enabled control.
+
+**Checked:** Clang C++17 on Windows, 335 checks across 1236, 1237 and 1242 with the proposed UI patch. Joined mode preference and editor acceptance are pending.
+
+## 2026-12-25 (round 1235): Traversal and cost
+
+**Asked:** Compare automatic and manually fitted stair collision while climbing and descending straight, L-shaped, U-shaped and spiral staircases.
+
+**Added:** Paired CPU centerline sweeps with a 0.30 m avatar radius, 1.80 m height and 0.20 m step and drop limits. The fixture derives support from fitted boxes and hulls and reports support gaps, step and drop, overhead reserve, blockers and query time.
+
+**Checked:** The fixture covers blocked clearance, snagging, missing support, an excessive rise and cancellation with prior collision. 127 CPU checks passed. Fitted queries were slower than the manual controls in this harness. Receiver movement and simulation cost require the live acceptance pass.
+
+## 2026-12-25 (round 1234): Collision timing
+
+**Asked:** Control when collision follows geometry edits, with prompt pose updates and clearance when a collider is disabled or removed.
+
+**Added (task 1234, ADR 0242)**
+
+- Adaptive updates fitted primitives during accurate edits and waits until the edit ends to propose a new compound.
+- Continuous can propose a fit during accurate edits. Manual marks out-of-date fitted shapes and provides a Regenerate action. Compound changes still go through preview and Apply.
+- A simplified display preview cannot start a collision fit. Disabled and removed collider revisions retire pending work.
+
+**Checked:** Strict C++17 syntax check for the timing state with Clang. 259 independent scheduler checks passed. Joined editor checks pending.
+
+## 2026-12-25 (round 1233): Stair collision choices
+
+**Asked:** Choose stair collision per object and keep level landings.
+
+**Added (task 1233, ADR 0242)**
+
+- Choose Automatic, Ramp, Individual Steps, Hybrid or Mesh in Auto Colliders. Automatic accepts a ramp when it passes the fitting and clearance limits, with individual treads as a fallback.
+- Hybrid reports when players and props share one collision shape. Mesh uses the explicit static collider switch.
+
+**Checked:** Focused Windows Clang fitter suite passed 366 checks. The welded staircase in the room fixture produced three parts. Joined editor validation is pending.
+
+## 2026-12-25 (round 1232): Angled Auto Collider fits
+
+**Asked:** Follow sloping solids with rotated boxes and keep openings clear.
+
+**Added (task 1232, ADR 0202)**
+
+- Fit closed rectangular shells as owner-local boxes, with one part per shell. Check the world transform and marked clearance after applying padding.
+
+**Checked:** Strict C++17 syntax check with Clang. Fixture and joined-editor checks pending.
+
+## 2026-12-25 (round 1231): Optional physics for Blockout doors
+
+**Asked:** Make collision an explicit choice and let artists inspect pending and applied shapes separately.
+
+**Changed (task 1231, ADR 0204)**
+- New Blockout door leaves start without physics. Select Physics Door to add a Box Collider and kinematic Rigidbody. Resizing an existing leaf preserves its physics settings and component removals.
+- Show Applied Colliders and Show Preview control their own Scene wires. Collision Enabled controls simulation.
+
+**Checked:** Windows Clang C++17 syntax checks passed on both product and both Blockout test files with the Hub header overlay. Joined runtime checks remain pending.
+
+## 2026-12-25 (round 1230): Review mixed component selections
+
+**Asked:** Show which selected objects support the requested component before applying changes.
+
+**Changed (task 1230)**
+- Add Component and Copy to Selected show the compatible objects and why other objects cannot take the component. Confirm to apply to compatible objects in one Undo step, or cancel.
+- Confirmation checks the current scene, selection order, lock state, source modifier and compatibility before editing.
+
+**Checked:** Windows Clang C++17 syntax checks for the review module and the three focused test fixtures. Joined Editor and Undo execution pending.
+
+## 2026-12-25 (round 1229): Optional components in Add Component
+
+**Asked:** Make optional Inspector components easy to find and offer presets tailored to the object.
+
+**Changed**
+- Added searchable Physics Door and Auto Colliders choices with selection-based suggestions.
+- Physics Door fits a Box Collider and adds a kinematic Rigidbody with gravity turned off. Auto Colliders opens the existing preview and Apply controls.
+- Preserved the legacy Retro Console Filter alias for camera filter stacks.
+
+**Checked:** Windows Clang C++17 syntax for the picker and its focused tests. Joined Inspector, Undo and runtime checks remain pending.
+
+## 2026-12-25 (round 1228): Shared Inspector component rules
+
+**Asked:** Define required dependencies for component additions and keep optional components explicit.
+
+**Changed**
+- Added registry-backed compatibility queries and application for Add Component, copying, and presets. A refusal leaves the target untouched and explains the unavailable type, lock, duplicate, missing dependency, or conflict.
+- Kept mesh rendering dependencies, supported Blockout and light modifier stacks, and explicit physics shape choices. Presets check every part before installing any.
+
+**Checked:** Windows Clang C++17 syntax for the rules and component tests. Joined editor and unit runs remain pending.
+
+## 2026-12-26 (round 1227): Exercise the connected project Git workflow
+
+**Asked:** Verify the branch, commit, push and pull request workflow, including recovery from a rejected push.
+
+**Changed** (task 1227, ADR 0169)
+- Review the repository, commit scope, preferred account and push destination. A failed push keeps local commits and offers a separate retry. Save or restore branch work after saving open documents.
+- Added a disposable local Git fixture covering branch creation, staged content, divergent push rejection, fetch, integration and a successful retry. The peer clone verifies the transferred files and commit, and the artist clone verifies preservation of local-only files.
+
+**Checked:** The disposable two-clone fixture passed with Git for Windows. Intercepted GitHub CLI responses exercised account changes, draft creation and review. Joined editor and hosted verification are tracked in task 1227.
+
+## 2026-12-26 (round 1226): GitHub activity and pull request reviews
+
+**Asked:** Show recent GitHub account activity and pull request review status in Version Control.
+
+**Changed (task 1226, ADR 0169)**
+
+- Refresh recent events for the verified GitHub account and show the repository and event time.
+- Show the review decision alongside the existing pull request files, commits and checks.
+- Keep display-only repository names in list and activity results. Verify the expected login to finish sign-in, and clear clone completion when the account or repository changes.
+- Clear obsolete results on account changes and failed refreshes. Keep local Project Git available offline and support GitHub browsing with read-only repository access.
+
+**Checked:** Focused Windows Clang C++17 syntax check. Independent fixtures and joined editor acceptance are tracked in the task spec.
+
+## 2026-12-26 (round 1225): Compare and resolve asset conflicts
+
+**Asked:** Compare local and incoming asset versions and choose how to resolve a conflict.
+
+**Changed** (task 1225, ADR 0169)
+- Version Control compares the local and incoming versions side by side and keeps the base metadata in the review. Choices require a completed comparison for the selected path and current snapshot.
+- The review names choices that delete the original path and shows the unused destination when preserving the opposite version.
+
+**Checked:** The disposable binary merge fixture passed against the Git producer core. Joined editor verification is tracked in task 1225.
+
+## 2026-12-26 (round 1224): Group project changes for commit review
+
+**Asked:** Review asset changes by category, preview them and control what goes into a commit.
+
+**Changed** (task 1224, ADR 0169)
+- The Version Control Changes panel groups files by asset type and shows thumbnails for supported assets.
+- Excluding a file updates the commit count while leaving the file visible for review. Existing staged changes take precedence, including the staged content of a partially staged file.
+
+**Checked:** Joined Windows and Linux editor verification is tracked in task 1224.
+
+## 2026-12-26 (round 1223): Visual comparisons for project changes
+
+**Asked:** Preview both sides of an asset or scene change from Version Control.
+
+**Changed** (task 1223, ADR 0169)
+- Review OBJ silhouettes, Blendity material base color, MTL diffuse colors, image thumbnails and Blendity scene object layouts side by side.
+- Show a reason when a file is missing, beyond preview limits or in an unsupported format. Previewing leaves the project and Git index as they were.
+
+**Checked:** 17 dependency-free Windows preview checks passed. Joined verification is tracked in task 1223.
+
+## 2026-12-25 (round 1222): Page the history graph
+
+**Asked:** Browse merge history across branches in Version Control.
+
+**Changed (task 1222, ADR 0169)**
+- Browse topological commit pages with merge parents, branch labels, authors and dates. Continue parent lanes across pages and detect ref changes during paging.
+
+**Checked:** A merge fixture and 1,025-commit graph passed native canvas tests. Real Git paging returned 67 commits and rejected changed refs. The existing 128-ref cap remains. Joined editor verification is pending.
+
+## 2026-12-25 (round 1221): Review branch actions
+
+**Asked:** Preview project assets before creating, switching or merging a branch.
+
+**Changed (task 1221, ADR 0169)**
+- Preview exact Git trees before confirmation and recheck the repository and target before writing.
+- Support local fast-forward merges on unprotected branches and explain how to proceed when Git review is required.
+
+**Checked:** The disposable Git room verified previews, stale state, cancellation, creation, switch, protected main, a fast-forward and refused divergence. Divergent merges require external Git. Joined editor verification is pending.
+
+## 2026-12-25 (round 1220): Search and pin branches
+
+**Asked:** Make branches easy to find from the editor toolbar.
+
+**Changed (task 1220, ADR 0169)**
+- Show the current branch and upstream counts. Search local and cached remote branches, pin favorites, and revisit recent branches with the keyboard or mouse.
+
+**Checked:** Native UI search, Tab, Enter, Escape, long names, favorites and recent branches passed. The disposable Git room verified upstream counts. Favorites and recents last for the current Version Control state. Joined editor verification is pending.
+
+## 2026-12-25 (round 1219): Review branch changes before Live Link sync
+
+**Asked:** Hold Live Link output while checking out another branch.
+
+**Changed (task 1219, ADR 0055)**
+- Gate queued sends with an editor-wide epoch, drain before checkout, and wait for explicit Sync after the project has reloaded.
+- Show added, changed and deleted assets. Keep output paused after a failed checkout until rollback is verified.
+
+**Checked:** Barrier transition, concurrent checkout, stale ticket and verified recovery tests passed. The disposable Git room exercised a real switch under the gate. Receiver delivery remains unverified. Joined editor verification is pending.
+
+## 2026-12-25 (round 1218): Save and restore a branch workspace
+
+**Asked:** Keep unfinished project work available when switching branches.
+
+**Changed (task 1218, ADR 0169)**
+- Save the active worktree and index after the editor confirms a clean save boundary. Restore a branch workspace explicitly and keep its saved version available on failure.
+
+**Checked:** Added a fixture that saves staged, unstaged and untracked changes, switches away and restores them on the original branch. Joined verification pending.
+
+## 2026-12-25 (round 1217): Separate artist commits from pushing
+
+**Asked:** Make a local commit without sending it, or publish it after confirming the branch and destination.
+
+**Changed (task 1217, ADR 0169)**
+- Lock and recheck the reviewed selection before a local commit. Stop before pushing if another client advances the branch. If pushing fails, keep the local commit and allow a retry that sends only that commit's branch.
+
+**Checked:** Added a disposable repository fixture for stale selections, excluded files, rejected pushes, push-only retry and concurrent staging and commits. Joined verification pending.
+
+## 2026-12-25 (round 1216): Preview artist commit scopes
+
+**Asked:** Offer active-project and feature previews with related metadata, dependencies and changes outside the project.
+
+**Changed (task 1216, ADR 0169)**
+- Filter automatic selections by the active directory or feature. Keep staged selections exact and show outside-project files before commit.
+
+**Checked:** Added project, feature, asset metadata and dependency preview tests. Joined verification pending.
+
+## 2026-12-25 (round 1215): Default to eligible changes for an artist commit
+
+**Asked:** Include eligible changes by default and let artists exclude files while preserving any staged selection.
+
+**Changed (task 1215, ADR 0169)**
+- Select working-tree changes only when no manual staging exists. Keep partial staged versions, ignore temporary project data and preserve explicit exclusions.
+
+**Checked:** Added selection tests for partial staging, exclusions, conflicts and ignored or temporary files. Joined verification pending.
+
+## 2026-12-26 (round 1214): GitHub repository onboarding
+
+**Asked:** Help artists find and open existing repositories or create a private one from Version Control.
+
+**Changed (task 1214, ADR 0169)**
+
+- Add an account-specific GitHub repository list with visibility and access labels.
+- Review the selected repository, account and destination folder before cloning. Review the private destination, authorization requirement and initial files before creating a repository.
+- Verify the active account around each repository page request and clear stale results. Local Project Git remains available offline.
+
+**Checked:** Focused Windows C++17 syntax. Fixture, joined editor and live endpoint evidence are tracked in the round spec.
+
+## 2026-12-26 (round 1213): GitHub browser sign-in
+
+**Asked:** Open GitHub sign-in in the browser, then verify and switch stored accounts from Version Control.
+
+**Changed (task 1213, ADR 0169)**
+
+- Open GitHub's device page from the GitHub panel. The fixed GitHub CLI login command runs in the user's terminal, where GitHub CLI shows its one-time code.
+- Verify the active account after refreshing or switching. Store the preferred login by GitHub repository in local editor preferences.
+- Provide sign-in expiry and cancellation guidance. Local Project Git stays available throughout.
+
+**Checked:** MSVC C++17 syntax check of the account module and Version Control GitHub panel. Joined editor acceptance is pending.
+
+## 2026-12-25 (round 1212): Inventory Git changes from the active project
+
+**Asked:** Show the containing repository and distinguish staged, unstaged, new, ignored and conflicted files.
+
+**Changed (task 1212, ADR 0169)**
+- Resolve the nearest worktree, identify the active project directory inside it, and inspect changes through the guarded Git worker.
+
+**Checked:** Added a disposable Git repository test covering partial staging, untracked and ignored files, and cancellation. Joined verification pending.
+
+## 2026-12-26 (round 1211): Keep Blender probe placement and texture files usable
+
+**Asked:** Explain how linked probe settings work in EEVEE and Cycles and keep materials usable when images go missing.
+
+**Changed (task 1211, ADR 0055)**
+- Record negotiated probe-group placement, enabled state and deringing settings. Preserve reflection settings and show local lighting guidance for the active renderer.
+- Pack received PNGs before linking them into materials. Keep path-only images external, isolate their color settings and retain the previous material when a replacement file is unavailable.
+- Retire unused receiver-created images after reconnect when their saved provenance still matches.
+
+**Checked:** 24 Blender bridge CPU tests and 46 existing receiver CPU tests passed. The Hub passed the initial native save and reopen fixture. Native reconnect replay and joined sender checks await Hub execution.
+
+## 2026-12-26 (round 1210): Stage Blender mesh replacements before swapping
+
+**Asked:** Keep Blender's collections and mesh data usable during exact Live Link updates and reconnects.
+
+**Changed (task 1210, ADR 0055)**
+- Validate geometry and deforms before writing them. Build replacement meshes and material slots in a temporary datablock. Stage shape keys and the armature before replacing an existing rig. Keep the receiver object's collection and existing references when publishing the complete mesh.
+- Retire only unused mesh data tied to the receiving object by bridge metadata. Preserve shared data and local assignments. Reject revision envelopes until the corresponding contract is negotiated and implemented.
+
+**Checked:** Eight NumPy wire tests and four existing mesh-asset tests passed. The Blender Undo and reopen fixture and joined sender acceptance are pending Hub execution.
+
+## 2026-12-26 (round 1209): Keep Godot probe placements and local bake guidance
+
+**Asked:** Link native reflection and light probes and keep local Godot resources safe when reopening a scene.
+
+**Changed (task 1209, ADR 0214)**
+- Place negotiated probe groups as ordered LightmapProbe nodes. Reflect source X once and preserve local probe overrides on same-scene reconnect.
+- Keep local LightmapGI data and save the local bake guidance with the linked scene. Rescue local descendants when a linked probe owner is removed.
+- Stage, check or cancel validation of a manually baked LightmapGI resource from the Godot dock while Live Link is disconnected. Reject changes to staged scene inputs before accepting a bake. Restrict legacy image fallbacks and staged bake destinations to project-local file paths.
+
+**Checked:** Static diff check. Godot runtime, save/reopen replay and joined renderer checks pending.
+
+## 2026-12-26 (round 1208): Preserve Godot surface overrides during Live Link updates
+
+**Asked:** Keep Godot scene edits when Blendity updates mesh surfaces and collision.
+
+**Changed (task 1208, ADR 0055)**
+- Keep local materials by source slot across reimport, delayed mesh delivery and save/reopen. Retain user children under generated physics bodies.
+- Validate mesh and deform payloads before retiring lighting previews or material bindings. Track deformed meshes as managed resources.
+
+**Checked:** Static diff check passed. Native replay and joined checks remain pending.
+
+## 2026-12-26 (round 1207): Unreal lighting and saved mesh references
+
+**Asked:** Use native Unreal captures and lighting and verify saved Content references after reopening.
+
+**Changed (task 1207)**
+- Queue native reflection capture after v1 box placement and expose **Recapture linked reflections** for receiver-owned previews. Preserve receiver-local overrides and report irradiance volumes as requiring native GI.
+- Bind saved LOD sections by source material slot name. Check saved material references, section assignments and the native geometry, build settings, section flags and collision fingerprint before reusing an occupied revision.
+- Check saved material references when qualifying a staging map for native Lightmass. The staged map fixture exercises conflicts and verifies saved material and lower LOD references in a separate process.
+
+**Checked:** Clang C++17 reflection placement and existing focused atlas and bake qualification checks passed. Unreal compilation, rendered reflections, Lightmass and the fresh process fixture remain pending Hub verification.
+
+## 2026-12-26 (round 1206): Unreal linked scene mesh and cleanup
+
+**Asked:** Keep linked Unreal geometry, material sections, UVs and collision in step with Blendity and preserve locally placed children.
+
+**Changed (task 1206, ADRs 0055, 0210, 0211 and 0212)**
+- Use source material slots to name native sections and import the optional second GLB UV channel.
+- Preserve the last accepted mesh for malformed replacements. Keep manually added simple collision across deformation previews and rebuilds.
+- Detach a local child in world space when its linked parent is removed. Retire stale preview geometry, volume groups and atlas associations while retaining shared bulk handles until an explicit release.
+- Keep saved volume copies under the explicit Bake Volumes operation. Require trusted scope before applying revisioned frames.
+
+**Checked:** Focused Windows MSVC C++17 protocol fixture passed. Unreal automation, joined Windows and Linux suites and the receiver matrix await Hub reservations.
+
+## 2026-12-26 (round 1205): Unity linked probe groups and baked lighting
+
+**Asked:** Bring probe groups and compatible baked lighting into Unity without overwriting local edits.
+
+**Changed (task 1205, ADR 0214)**
+- Unity creates a native Light Probe Group in authored order. Edit it locally to keep your changes. Preview imported SH only against a matching Unity bake.
+- The bridge checks the Light Volumes package and bake API before offering volume support. A missing or mismatched lightmap binding keeps the installed page.
+
+**Checked:** Added Unity replay cases for transformed points, stale and malformed groups, local overrides and SH filtering. Pipeline, package refresh, scene reload and joined engine runs are pending.
+
+## 2026-12-26 (round 1204): Unity Live Link checks ownership before reconnecting
+
+**Asked:** Preserve the Unity scene and generated mesh references across reconnects.
+
+**Changed (task 1204, ADR 0178)**
+- Unity stops reconnecting when copied links claim the same object ID or generated mesh. Resolve the duplicate link in the hierarchy and reconnect.
+- Scene updates check the linked owner before applying edits. A snapshot with fewer distinct objects than announced cannot prune missing objects or their omitted colliders.
+
+**Checked:** The production GLB reader decoded the two-submesh test mesh with and without separate lightmap UVs. Unity EditMode and joined checks are pending.
+
+## 2026-12-25 (round 1203): Protect the last valid lighting bake
+
+**Asked:** Keep a known good bake while new lighting is staged.
+
+**Changed (task 1203, ADRs 0183 and 0114)**
+- Fence lighting replacements by scope, session and attempt, with durable references for reopen and rollback and tombstones for deleted probes.
+
+**Checked:** The focused recovery cases cover rejected replacements, re-entry, reopened records, protected edits, rollback and deletion. Joined editor and receiver verification remains with the hub.
+
+## 2026-12-25 (round 1202): Queue lighting changes by bake timing
+
+**Asked:** Choose between Smart Automatic, Fully Automatic and Manual lighting updates.
+
+**Changed (task 1202, ADRs 0183 and 0114)**
+- Combine revisions per lighting target, defer heavier work during edits, and gate Smart full-scene bakes on current approval.
+
+**Checked:** The focused timing cases cover cheap work, expired approvals, stale results, cancellation and Bake Changes. Joined editor and receiver verification remains with the hub.
+
+## 2026-12-26 (round 1201): Check VRChat Light Volume bakes before transfer
+
+**Asked:** Check the Unity package and the source bake's voxel grid, placement and identity before replacing a light volume bake.
+
+**Changed (task 1201, ADR 0097)**
+
+- Capture the volume's world transform and resolved voxel grid when lighting starts, then bind its completed native SH payload to the source owner and scene lighting key.
+- Check the receiver's lighting and volume capabilities together. Surface package, placement and payload failures so the receiver can retain its last working bake.
+- Keep the existing LightVolumes.bin reader and the package's native custom bake path. A loaded bake without placement provenance remains available for preview and needs a new Blendity bake for a verified transfer.
+
+**Checked:** Focused coverage checks both capability flags, package diagnostics, nested transforms, adaptive grids, cancelled and changed data, the ADR 0097 binary order and existing BLVS v2 files. Joined transport and real Unity verification are pending.
+
+## 2026-12-26 (round 1200): Share Reflection Probe captures over Live Link
+
+**Asked:** Make Reflection Probes easier to create and transfer their influence bounds, settings and compatible captures.
+
+**Changed (task 1200, ADRs 0099 and 0214)**
+
+- Reuse the Reflection Probe creation and refresh actions.
+- Transfer the world-space influence box and capture eye separately. Include projection, blending, intensity, importance, resolution, clips, HDR and culling mask.
+- Freeze a completed native cube against the bake's original placement and lighting inputs. Send placement with a local recapture signal when the capture is missing, stale or incompatible.
+
+**Checked:** The source and focused fixture compile with Windows Clang in C++17 mode. Joined editor, transport, receiver and rendering checks are pending.
+
+## 2026-12-26 (round 1199): Send Light Probe Groups over Live Link
+
+**Asked:** Transfer probe group membership, individual positions, settings and compatible baked samples.
+
+**Changed (task 1199, ADR 0119)**
+
+- Encode the group's ordered world positions, enabled state and Remove Ringing settings for a negotiated receiver.
+- Use a complete replacement for changed membership. An empty group clears its members and a retired component has its own message.
+- Require a matching bake scene key, world positions and finite L2 coefficients before attaching samples. Missing or stale samples leave placement available for a destination bake.
+
+**Checked:** Focused checks exercise the body for a moved or deleted probe, empty membership, retirement and stale or invalid samples. Joined transport and receiver checks are pending.
+
+## 2026-12-25 (round 1198): Validate and retain HDR lightmap channels
+
+**Asked:** Keep bright lightmap pixels, directions and four shadow mask channels.
+
+**Changed (task 1198, ADRs 0183 and 0114)**
+- Validate the current renderer binding and decode the negotiated atlas into separate linear lighting planes.
+
+**Checked:** The focused atlas cases cover a bright patch round trip, unsupported channels, truncation and preserving the previous page. Joined editor and receiver verification remains with the hub.
+
+## 2026-12-25 (round 1197): Validate the current lightmap binding
+
+**Asked:** Make stale renderer lightmap bindings safe across atlas repacks.
+
+**Changed (task 1197, ADRs 0183 and 0114)**
+- Compare the persistent target, mesh revision, UV channel, atlas revision, page and scale-offset before using a binding.
+
+**Checked:** The focused binding cases cover repacks, cross-scope reuse and invalid atlas coordinates. Joined editor and receiver verification remains with the hub.
+
+## 2026-12-25 (round 1196): Resolve Live Link lighting policies
+
+**Asked:** Set a project lighting policy with per-object overrides.
+
+**Changed (task 1196, ADRs 0183 and 0114)**
+- Resolve Hybrid, Blendity and Engine against destination support, package availability and receiver-local lighting.
+
+**Checked:** The focused policy cases cover inheritance, reset, missing support and protected local lighting. Joined editor and receiver verification remains with the hub.
+
+## 2026-12-26 (round 1195): Drill deletion and recovery
+
+**Asked:** Repeat deletion, interruption, reconnect and Undo across two scenes.
+
+**Changed (task 1195, ADR 0212)**
+- Stage retirement and catalog reference changes under the same native transaction.
+- Exercise duplicate ownership, offline edits, stable identity across rename, shared references and a failed transaction.
+
+**Checked:** Focused two-scene recovery drills. Native file recovery and joined editor checks are pending.
+
+## 2026-12-26 (round 1194): Restore generated assets from Recovery
+
+**Asked:** Restore generated assets with their references and configure how long Recovery keeps them.
+
+**Changed (task 1194, ADR 0230)**
+- Restore verified assets to the original content path with their engine identity and renewed catalog references intact. A conflicting path or refused native transaction leaves the asset in Recovery.
+- Keep recovered assets for seven days by default and apply the current project setting at each expiry pass. Require a complete matching sync, an eligible UTC age and fresh proof of ownership, unchanged bytes and disuse before permanent removal.
+
+- Queue asset commands and maintenance on the same receiver worker. Reject snapshots that would overwrite a live catalog and allow unmanaged UTF-8 names in migration inventories.
+
+**Checked:** Focused cases cover restart, restored references, edited and unverified files, native decline, path conflicts, the exact expiry boundary, changed settings and backwards time. Joined builds and native-endpoint checks are pending Hub integration.
+
+## 2026-12-26 (round 1193): Safe cleanup of generated assets
+
+**Asked:** Move confirmed unused generated assets to Recovery after a complete matching sync.
+
+**Changed (task 1193, ADR 0230)**
+- Check the current project, destination, branch and sync epoch before probing assets.
+- Require fresh proof of native identity, ownership, matching bytes and complete reference coverage before a guarded move. Keep the original path, engine ID and recovery timestamp in the catalog.
+
+**Checked:** Focused cases cover incomplete and stale receipts, assets shared by two scenes, edited assets, unknown and external references, pending deletion, replay, native decline and Recovery path conflicts. Joined builds and native-endpoint checks are pending Hub integration.
+
+## 2026-12-26 (round 1192): Offer additional deletion policies
+
+**Asked:** Support confirmed reverse deletion and automatic restore.
+
+**Changed (task 1192, ADR 0212)**
+- Two-way sync asks before deleting a source object. The confirmation is bound to the recorded local removal and source revision.
+- Automatic restore requests recreation once for each proven local removal.
+
+**Checked:** Focused rejection, confirmation, offline observation and replay fixtures. Joined destination checks are pending.
+
+## 2026-12-26 (round 1191): Protect the source after a local deletion
+
+**Asked:** Distinguish a local removal from a closed scene or partial sync.
+
+**Changed (task 1191, ADR 0212)**
+- Protected Sync offers Restore or Unlink after explicit removal with complete destination evidence.
+- Persist Unlink for the affected destination and reject obsolete choices.
+
+**Checked:** Focused two-destination, checkpoint and incomplete-inventory fixtures. Joined destination checks are pending.
+
+## 2026-12-26 (round 1190): Retire linked copies on source deletion
+
+**Asked:** Remove owned staircase output and prevent late jobs from rebuilding it.
+
+**Changed (task 1190, ADR 0212)**
+- Scope retirement and queued work to persistent project, branch, scene, destination and owner IDs.
+- Commit the per-owner revision and native retirement together. Preserve unrelated children and retain deletion history until a newer explicit restore.
+
+**Checked:** Focused source retirement and replay fixtures. Joined Windows, Linux and destination checks are pending.
+
+## 2026-12-26 (round 1189): Preview linked asset folder moves
+
+**Asked:** Group linked assets by type while preserving engine IDs and references.
+
+**Changed (task 1189, ADR 0230)**
+- Previews reserve occupied names case-insensitively and choose stable suffixes. Applying checks a fresh inventory and commits each move with its catalog update through the native adapter.
+- A declined move or cancellation leaves the remaining files in their original locations. A new preview resumes the migration. Package scripts stay in place.
+
+**Checked:** Focused C++17 syntax check. The repeatable fixture covers stable IDs and references, occupied names, stale previews, cancellation and resuming an interrupted transaction. Joined builds and native receiver acceptance are pending.
+
+## 2026-12-26 (round 1188): Track generated assets across scenes
+
+**Asked:** Keep track of generated files and their users when assets are shared or renamed.
+
+**Added (task 1188, ADR 0230)**
+- The asset catalog preserves source and engine IDs, revisions, fingerprints and scene/object references when a generated file moves.
+- Catalog snapshots validate their project, destination, branch and contents before replacing loaded state.
+
+**Checked:** Focused Windows Clang C++17 syntax check for the catalog and catalog tests. Joined editor and engine verification is pending.
+
+## 2026-12-25 (round 1187): Compare rendered material assignments
+
+**Asked** Compare rendered material assignments for Live Link.
+
+**Changed (task 1187)**
+- Check triangle bindings, corner UVs, source texels and displayed pixels against matched references and flat controls across slot swaps, saves and restarts.
+
+**Checked** The focused material group passed on Windows. Joined editor and receiver checks remain pending.
+
+## 2026-12-25 (round 1186): Protect local material changes
+
+**Asked** Protect local material changes for Live Link.
+
+**Changed (task 1186)**
+- Require matching ownership, shader state and revision before replacing generated materials. Repair a verified empty legacy placeholder only with a valid textured replacement.
+
+**Checked** The focused material group passed on Windows. Joined editor and receiver checks remain pending.
+
+## 2026-12-25 (round 1185): Delayed texture replacements
+
+**Asked** Delayed texture replacements for Live Link.
+
+**Changed (task 1185)**
+- Keep the saved map while previewing a replacement. Reject late deliveries after rename, Undo or a failed attempt. Distinguish full resource paths and color space.
+
+**Checked** The focused material group passed on Windows. Joined editor and receiver checks remain pending.
+
+## 2026-12-25 (round 1184): Selective material baking
+
+**Asked** Selective material baking for Live Link.
+
+**Changed (task 1184)**
+- Refresh only the edited surface and adjoining seam charts. Keep the last complete batch on cancellation, failed rendering or a newer edit.
+
+**Checked** The focused material group passed on Windows. Joined editor and receiver checks remain pending.
+
+## 2026-12-25 (round 1183): Material fallback choices
+
+**Asked** Give each material a choice of Auto Bake, Ask or Closest Native.
+
+**Changed (task 1183, ADR 0211)**
+- Route spatial effects to UV baking and identify lighting effects that need an editable native approximation.
+- Bind bake approval to a material, source revision and receiver binding. Keep prior output on unavailable capability or missing approval.
+- Create the editable fallback from transferable factors and UV maps while preserving the source material.
+
+**Checked** The Windows focused C++17 test passed 32 checks for material preferences, stale or cancelled approvals, missing capability and limits on the editable approximation. Joined editor and receiver verification is pending.
+
+## 2026-12-25 (round 1182): Live Link shader input translation
+
+**Asked** Compare linked materials against a known sample of their shader inputs.
+
+**Changed (task 1182)**
+- Evaluate the source material's linear color, metal, roughness, emission, opacity and tangent normal alongside independent masks or packed occlusion, roughness and metallic.
+- Keep the last usable inputs when the source or sample cannot be translated.
+
+**Checked** Windows Clang C++17 passed 39 focused checks. Joined editor, native import and rendered matrix checks are pending.
+
+## 2026-12-25 (round 1181): Verify generated Blockout surfaces
+
+**Asked** Verify inherited and overridden materials, corner UV scale and offset, seams and the Bake to Mesh round trip.
+
+**Changed (task 1181, ADR 0129)**
+- Validate generated corner UVs and face material bindings while keeping the implicit default slot.
+- Exercise parent, room, piece and face material bindings and projected UVs through the native Blockout route.
+
+**Checked** The focused surface guard passed 13 checks. The editor fixture passed a Windows Clang syntax check. Joined bake and unbake, platform suites and receiver matrix remain pending.
+
+## 2026-12-25 (round 1180): Stable Live Link material keys
+
+**Asked** Keep identical-looking materials distinct when artist edits move them between slots.
+
+**Changed (task 1180, ADR 0212)**
+- Recover a source material's wire key after Undo or reload when exactly one expired record matches its persistent identity.
+- Keep live shared materials on a single key. Allocate fresh keys for unidentified or conflicting replacement materials.
+
+**Checked** Focused slot binding checks cover same-name slot swaps, shared materials, replacement after Undo, renamed display text and conflicting or absent identities. Joined editor and receiver verification is pending.
+
+## 2026-12-25 (round 1179): Progressive texture delivery
+
+**Asked:** Show a small texture preview while the selected-quality map transfers.
+
+**Changed (task 1179, ADRs 0055 and 0123)**
+
+- Encode a reduced map on the worker, then queue it ahead of its same-revision, selected-quality result when the preview is smaller. The completed asset remains the source for saves.
+
+**Checked:** The focused transport suite passed 264 checks across four rounds. Joined sender and receiver verification is pending.
+
+## 2026-12-25 (round 1178): Restore the full mesh when an edit ends
+
+**Asked:** Resend an authoritative mesh after release, cancel, Undo, Redo and reconnect.
+
+**Changed (task 1178, ADR 0055)**
+- Require a full evaluated snapshot at each final event. Provide per-object baseline invalidation after failed delivery.
+
+**Checked:** The isolated Windows mesh suite passed 297 checks, including GLB decoding and a clean snapshot comparison. Joined bridge checks are tracked by the hub.
+
+## 2026-12-25 (round 1177): Per-object geometry previews
+
+**Asked:** Let artists see a simplified mesh, keep the last accurate mesh visible, or see full geometry during the edit.
+
+**Changed (task 1177, ADRs 0055 and 0123)**
+
+- Added a per-object delivery policy and a worker-side mesh proxy that clusters vertices and retains UVs and material indices on surviving faces. The release uses the exact evaluated mesh for every mode.
+
+**Checked:** The focused transport suite passed 264 checks across four rounds. Joined sender and receiver verification is pending.
+
+## 2026-12-25 (round 1176): Adaptive Live Link profiles
+
+**Asked:** Keep Live Link responsive on slower hardware and give artists a choice of performance profiles.
+
+**Changed (task 1176, ADRs 0055 and 0123)**
+
+- Set preview intervals, queue memory, proxy complexity and texture size for Balanced, Maximum, Efficient and Custom. Adjust preview pacing using sampled frame time, receiver backlog and available memory, with a reason for each budget adjustment.
+
+**Checked:** The focused transport suite passed 264 checks across four rounds. Joined sender and receiver verification is pending.
+
+## 2026-12-25 (round 1175): Active mesh transfer priority
+
+**Asked:** Give the active mesh priority over background texture transfers and isolate each receiver.
+
+**Changed (task 1175, ADRs 0055 and 0123)**
+
+- Added per-session queue state with byte, entry and revision-key limits. Revisions supersede older queued data for the same stream. Each receiver advances its own bounded chunks.
+- Track transient display data separately from completed assets when applying decoded transfers.
+
+**Checked:** The focused transport suite passed 292 checks across four rounds, including cancellation during an interrupted accurate transfer. Joined sender and receiver verification is pending.
+
+## 2026-12-25 (round 1174): Keep Live Link UV channels and tangent splits
+
+**Asked:** Preserve corner UVs, seam splits, normals, tangents and independent lightmap coordinates.
+
+**Changed (task 1174, ADR 0055)**
+- Validate baked lightmap coordinates in source triangle order. Compute MikkTSpace tangents with split handedness for the triangles written to GLB.
+
+**Checked:** The isolated Windows mesh suite passed 297 checks, including GLB decoding and a clean snapshot comparison. Joined bridge checks are tracked by the hub.
+
+## 2026-12-25 (round 1173): Choose a mesh replacement when layout changes
+
+**Asked:** Stream position-only edits and replace geometry after edits to indices, seams or material slots.
+
+**Changed (task 1173, ADR 0055)**
+- Compare the actual evaluated mesh layout before reusing a deform stream. Reject malformed face ranges, vertex indices and nonfinite geometry.
+
+**Checked:** The isolated Windows mesh suite passed 297 checks, including GLB decoding and a clean snapshot comparison. Joined bridge checks are tracked by the hub.
+
+## 2026-12-25 (round 1172): Track evaluated mesh instances
+
+**Asked:** Track shared meshes, unique copies, modifier results and mirrored objects in Live Link.
+
+**Changed (task 1172, ADR 0055)**
+- Track an evaluated mesh's instance and revision per object. Record world transform parity independently of the GLB coordinate conversion.
+
+**Checked:** The isolated Windows mesh suite passed 297 checks, including GLB decoding and a clean snapshot comparison. Joined bridge checks are tracked by the hub.
+
+## 2026-12-25 (round 1171): Reuse identical texture copies
+
+**Asked:** Share conversion settings across render output, export, baking and Live Link.
+
+**Changed (task 1171, ADR 0226)**
+- Reuse successful copies when every pixel, dimension and setting matches. Keep up to eight copies within a 32 MiB input and output budget. Larger conversions bypass the cache. Keep source data intact.
+
+**Checked:** Content, dimensions, settings, unchanged source hashes, concurrent reuse and packed canvas conversion in a126_codec_tests.cpp. Joined editor and receiver checks remain with the Hub.
+
+## 2026-12-26 (round 1170): Calculate texture costs for each destination
+
+**Asked** Show file size, transfer bytes and an estimated GPU footprint separately.
+
+**Changed**
+- GPU estimates account for whole compression blocks and each mip level. File and transfer byte counts come from the caller.
+
+**Checked** The five image rounds passed 159 focused checks in 14 tests on Windows with Clang. Joined editor verification remains open. A measured import per destination belongs to joined acceptance.
+
+## 2026-12-26 (round 1169): Choose transfer formats from image data and destination support
+
+**Asked** Select safe defaults for each texture role and explain incompatible choices.
+
+**Changed**
+- Automatic selection uses lossless PNG for byte textures, JPEG for opaque sRGB color when compact transfer is requested, and EXR for floating-point textures where supported.
+- An incompatible explicit request returns a reason and offers a compatible format when one is available.
+
+**Checked** The five image rounds passed 159 focused checks in 14 tests on Windows with Clang. Joined editor verification remains open.
+
+## 2026-12-26 (round 1168): Filter transfer copies by texture role
+
+**Asked** Keep transparent edges, material channels, normals and HDR data through resizing.
+
+**Changed**
+- Downsampling weighs source pixels by area. It filters sRGB color in linear light, applies alpha coverage to visible color, averages data channels independently and renormalizes resized normals.
+
+**Checked** The five image rounds passed 159 focused checks in 14 tests on Windows with Clang. Joined editor verification remains open.
+
+## 2026-12-25 (round 1167): Preserve linear lighting and alpha
+
+**Asked:** Keep the full range of lighting bakes on compatible copies.
+
+**Added (task 1167, ADR 0226)**
+- Write linear RGBA32F directly to a ZIP-compressed OpenEXR stream when both ends support it. Explain unavailable formats without converting highlights to display colors.
+
+**Checked:** Direct EXR channel and compression checks, negative values, highlights beyond half precision, fractional alpha and unavailable destinations in a126_codec_exr_tests.cpp.
+
+## 2026-12-25 (round 1166): Texture copy compression
+
+**Asked:** Keep color copies lossless or trade detail for smaller JPEGs.
+
+**Added (task 1166, ADR 0226)**
+- PNG compression levels 0 to 9 and JPEG quality 1 to 100 for opaque color. Data maps omit the display profile. JPEG refuses alpha and data maps.
+
+**Checked:** Gradient with a sharp edge, decoded pixels, byte counts and edge error in a126_codec_color_tests.cpp.
+
+## 2026-12-26 (round 1165): Resolve texture transfer sizes
+
+**Asked** Offer Original, 256, 512, 1K, 2K, 4K, 8K and Custom subject to destination limits.
+
+**Changed**
+- Resolution presets limit the long edge, preserve aspect ratio to the nearest pixel, and retain the original size for smaller textures. Auto fits the destination limit.
+
+**Checked** The five image rounds passed 159 focused checks in 14 tests on Windows with Clang. Joined editor verification remains open.
+
+## 2026-12-26 (round 1164): Inspect texture data before transfer
+
+**Asked** Detect color space, precision, transparency, packed channels and HDR.
+
+**Changed**
+- The transfer inspector checks decoded RGBA storage and reports how the material uses the alpha channel.
+
+**Checked** The five image rounds passed 159 focused checks in 14 tests on Windows with Clang. Joined editor verification remains open.
+
+## 2026-12-25 (round 1163): Check a room transfer in an isolated Unity project
+
+**Asked:** Check whether the ceiling recovers after a missing texture and the editable room survives stair deletion.
+
+**Added (task 1163)**
+- A disposable room transfer runner and verifier compare Unity mesh ownership, submesh assignments, texture pixels, staircase cleanup and rendered frames against a flat control.
+
+**Checked:** Fourteen Windows verifier tests passed with generated source data and synthetic receiver records. The probe compiled against Unity 2022.3 and prior bridge assemblies. Live editor and joined checks remain pending. This tooling change adds no product stress workload.
+
+## 2026-12-26 (round 1162): Link Live Link edit observations across processes
+
+**Asked:** Measure when a destination first shows the correct preview and when it shows the exact edit.
+
+**Added (task 1162, ADR 0219)**
+- Collect same-host input, transfer, revision apply and verified-frame observations under opaque trial and edit identities.
+- Merge local JSONL into per-edit byte counts and latency rows. Reject incomplete edits, stale epochs and frames from a superseded preview or exact revision.
+- Record the producer observations and same-host clock requirement in stress/artist126/baseline/README.md.
+
+**Checked:** All 24 baseline tests passed, including 17 trace tests for reconnects, overlapping edits and an actual Python subprocess transfer with scripted observations. Native callbacks, rendered frames and receiver timing remain with the Hub.
+
+## 2026-12-26 (round 1161): Scoped artist settings
+
+**Asked:** Keep explicit settings for each project, repository, workspace, material, object and texture. Let artists reset one choice independently.
+
+**Added (task 1161, ADR 0223)**
+- A scoped settings store with project defaults, per-object lighting inheritance and individual resets.
+- Separate project and local payloads with deterministic ordering and atomic rejection of damaged data.
+- Project file helpers check the last loaded bytes under a writer lock before replacing Blendity.settings or Blendity.local.settings.
+
+**Checked:** Focused Windows Clang run passed 331 checks. Joined editor checks are pending.
+
+## 2026-12-25 (round 1160): Live Link rejects late revisions after deletion
+
+**Asked:** Keep previews, final results and deletion ordered through reconnects.
+
+**Added:** Negotiate the scoped revision envelope, retain the last complete result, and persist native transaction receipts through an append-only journal. Object-wide delete and restore fence all component updates. Reconnection discards preview overlays and retains their ordering fences.
+
+**Checked:** Focused wire, cancellation, stale replay, transaction failure, journal truncation and reconnect fixtures. Joined sender and receiver checks are tracked by the hub.
+
+## 2026-12-25 (round 1159): Live Link capability exchange
+
+**Asked:** Show which additional Live Link operations each connected bridge supports before sending changes.
+
+**Changed (task 1159, ADR 0211)**
+- Added per-receiver support decisions for geometry, textures, lighting, collision, recovery, materials, HDR, alpha and VRChat Light Volumes.
+- Require every feature in an extended request at the exact supported version and verify the active peer, scene and session.
+
+**Checked:** Windows MSVC and Clang each passed 377 focused checks across four synthetic receiver offers, legacy behavior and rejected requests. Joined editor and native receiver verification await the Hub.
+
+## 2026-12-25 (round 1158): Stable Live Link placement and asset identities
+
+**Asked:** Preserve Live Link placement identity through rename, duplication and asset relinking.
+
+**Added:** Scope each persistent placement and component by project, branch and scene. Reserve duplicate IDs durably, and reuse existing producer identity tokens through a negotiated adapter. Persist removed object allocation floors and native material identities in Blendity files.
+
+**Checked:** Focused token, scope, duplication, reopening and legacy compatibility fixtures. Joined sender and receiver checks are tracked by the hub.
+
+## 2026-12-26 (round 1157): A public room for material and geometry checks
+
+**Asked**
+A repeatable room with a patterned ceiling, shared wall maps, editable and baked copies, handmade geometry and a stale blank material slot.
+
+**Changed (task 1157)**
+A standard-library generator and verifier for a native room scene, public material assets and source texels. The room includes a deletable staircase, a handmade ramp and paired camera views.
+
+**Checked**
+Focused Python checks cover deterministic generation, serialized geometry and material records, orientation markers and nonmutating failure cases. Joined editor, rendering and transfer checks are pending.
+
+## 2026-12-25 (round 1156): Pin the 1.2.5 Live Link baseline
+
+**Asked:** Retain the last verified 1.2.5 source and bridge identities and a repeatable Live Link comparison.
+
+**Added (task 1156, ADR 0056)**
+- Verify the pinned Git revision, VERSION and all four bridge trees. Inventory the scratch executable and packages by SHA-256 and check their recorded digests before reuse.
+- Record the room edit, reconnect, saved-state and timing procedure in stress/artist126/baseline/README.md.
+
+**Checked:** Source and all four bridge pins passed. Seven focused unit tests passed, including digest drift, incomplete inputs and repository selection with inherited Git context. The Hub holds the real package inventory and four-receiver timing runs.
+
+## 2026-12-23 (round 1155): Restore missing maps on older Unity scenes
+
+**Asked** Investigate blank surfaces in an existing linked room.
+
+**Changed (task 1155)**
+- Recognize empty scene-local Standard placeholders left by older links. Replace them only when a textured material arrives. Keep project assets, populated slots, custom shaders, tint edits, instancing and render queue overrides.
+
+**Checked** 27 Unity tests passed. Reproduced two blank surfaces on a disposable saved scene. Both recovered their exact source color pixels, changed rendered output and left the textured wall assigned.
+
+## 2026-12-23 (round 1154): Keep source material names in Unity
+
+**Asked** Check editable Blockout assignments in Unity and fix transfer issues.
+
+**Changed (task 1154)**
+- Preserve the original material name when Live Link translates a surface, including when the detailed update omits it. Keep differently named materials separate in the shader cache.
+
+**Checked** All 24 selected Unity tests passed. Live Preview transfers of an editable room, its baked counterpart and reassigned surfaces preserved the source color pixels and face assignments in a disposable Unity project.
+
+## 2026-12-22 (round 1153): Blockout texture sections and invisible Unity trigger helpers
+
+**Asked** Remove leftover trigger cubes, preserve texture assignments and organize Blockout baking by section.
+
+**Changed (task 1153)**
+- Group sibling Blockouts for sequential texture baking and set independent material scales on a Blockout parent.
+- Send mesh visibility and texture transforms to Unity. Keep helper meshes invisible after collision removal and preserve local material replacements when reconnecting.
+
+**Checked** All 23 Unity replay tests passed, including trigger removal, late textures, UV transforms and reconnects.
+
+## 2026-12-22 (round 1152): Refresh Unity lightmap UVs on live mesh changes
+
+**Asked** Resolve misplaced lighting after an ordinary mesh renders before the baked update.
+
+**Changed (task 1152)**
+- Explicitly write or clear the lightmap channel after replacing a linked mesh in place, preserving its asset ID. This refreshes the GPU data Unity can keep from the earlier draw.
+- Added a graphics test that draws the base mesh first, changes the bake twice, and checks the rendered colors and channel removal.
+
+**Checked** The graphics test failed on the previous receiver and passed with the fix. All 21 selected Unity 2022.3 EditMode tests passed on Direct3D 11. The delayed update and reconnect matched a fresh mesh pixel for pixel in an isolated replay.
+
+## 2026-12-22 (round 1151): Automatic Unity lightmap override
+
+**Asked** Allow incoming Blendity bakes to replace Unity lighting automatically with a toggle.
+
+**Changed (task 1151)**
+- Added Override Unity Lightmaps to the Unity Live Link window. The setting defaults to off per saved scene and applies to validated incoming meshes and atlas updates.
+- Warn before enabling scene-wide lighting changes. Preserve native files and block automatic replacement during Unity bakes, Play mode and multi-scene editing.
+
+**Checked** All 20 selected Unity EditMode tests passed, including invalid charts, changed atlas pixels and disabled overrides. An isolated project replay with a controlled directional conflict verified both settings, repeated imports and persistence after restarting Unity.
+
+## 2026-12-22 (round 1150): Blendity lighting in a Unity scene copy
+
+**Asked** Resolve conflicts with existing Unity bakes while preserving the original scene.
+
+**Changed (task 1150)**
+- Added an explicit scene copy command for Built-in and URP. The copy detaches native lighting and allocates separate linked mesh assets on sync.
+- Track unchanged linked lights in the copy across bake changes and editor restarts. Keep local edits protected.
+
+**Checked** Unity 2022.3.22f1 replay reproduced a protected assignment. The copy accepted a 1024 by 1024 page, restored UV2 and Mixed Subtractive direct lighting, and accepted an intensity edit after a fresh editor launch. This checks assignment, not rendered output.
+
+## 2026-12-22 (round 1149): Unity lightmap assignment diagnostics
+
+**Asked** Confirm whether received lightmaps actually bind to a Unity renderer.
+
+**Changed (task 1149)**
+- The Unity receiver reports applied pages and the renderer slot. When guarding an existing assignment, it identifies the object, slot, color page and texture scale and offset.
+
+**Checked** The guard still leaves the current lighting assignment intact.
+
+## 2026-12-22 (round 1148): One Unity object for aligned box compounds
+
+**Asked** Reduce hierarchy overhead for large static compounds where Unity can represent the same contacts on one object.
+
+**Changed (task 1148)**
+- Unity groups aligned solid boxes on the same layer as individual BoxCollider components on one Colliders object. Rotated boxes, triggers and mixed-layer sets retain their own transforms.
+- Each box keeps its own identifier, center, size, material and collision exclusions.
+
+**Checked** Unity 2022.3.22f1 replayed a 113-box room, a 156-box compound, manual components, reconnects, mixed sets and trigger groups. A separate Play Mode comparison matched all 2,048 query results across both layouts.
+
+## 2026-12-22 (round 1147): Group Live Link colliders in Unity
+
+**Asked** Keep individual primitive shapes inside one Colliders child on each source object.
+
+**Changed (task 1147)**
+- Unity organizes linked collision under each object's Colliders transform, preserving per-shape rotations, trigger behavior and manual children.
+
+**Checked** Unity 2022.3.22f1 replay coverage and a live 113-box Blockout transfer with a bound lightmap.
+
+## 2026-12-22 (round 1146): Unity colliders respect project layer defaults
+
+**Asked** Fix missing box colliders when Unity projects disable collision between some layers.
+
+**Changed (task 1146)**
+- The default Auto Collider mask follows the Unity project collision matrix. Conflicting custom masks still reject the set.
+- Live Link reports the receiving scene, object and counts of active solid and trigger boxes.
+
+**Checked** Five Unity 2022.3.22f1 EditMode tests passed with restricted layer settings, including trigger changes, a box raycast and a 156-part compound.
+
+## 2026-12-22 (round 1145): Consistent Live Link button labels
+
+**Asked** Fix the Linux UI consistency check for the Live Link window.
+
+**Changed (task 1145)**
+- Live Link actions use title case in the window, narrow layout and keyboard navigation checks.
+
+**Checked** Label and consistency audits, command coverage and probe references.
+
+## 2026-12-22 (round 1144): Volume Groups command coverage
+
+**Asked** Fix the command inventory check on the Volume Groups and Live Link branches.
+
+**Changed (task 1144)**
+- The operations sweep now opens the Volume Groups browser with the registered console command.
+
+**Checked** The generated table covers all 236 commands on the Volume Groups branch.
+
+## 2026-12-22 (round 1143): Explain the Volume Groups Inspector button
+
+**Asked:** Repair the missing hover help found by the Linux HCI sweep.
+
+**Changed (task 1143)**
+- The Inspector now explains where the Volume Groups button opens and what you can edit there.
+
+**Checked:** Source comparison and fragment validation. Runtime HCI checks remain with the hub.
+
+## 2026-12-22 (round 1142): Windows upgrade and rollback checks
+
+**Asked:** Verify both Windows installation choices and preserve the previous setup.
+
+**Changed (task 1142, ADR 0033)**
+- Set the candidate version to 1.2.5. Compare full and lightweight payloads, bridge identities and versions, the Start Menu target and restored files.
+
+**Checked:** Six synthetic delivery tests passed. Joined builds, installation and live rehearsal remain pending.
+
+## 2026-12-22 (round 1141): Joined Live Link qualification
+
+**Added (task 1141)**
+- Index reviewed editor, package and target evidence with explicit blockers and renderer exceptions.
+
+**Checked:** Synthetic Python bundles only. Joined editor, engine and CI results pending.
+
+## 2026-12-22 (round 1140): First sync and bake across four Live Link bridges
+
+**Asked:** Show how to choose lighting, retry an update and return to an older bridge.
+
+**Added (task 1140)**
+- Linked a ten-minute exercise from the protocol and all four bridge guides. Eleven manual renderer presets include fallbacks and the guide explains how to compare captures and check saved results offline.
+- Extended the Live Link section of Assets, Scenes and Files with application selection, source baking and comparison reports. Explained how to proceed without a destination worker or matching images.
+
+**Checked:** Local guide links and preset validation including invalid copies and recovery. Joined editor and renderer checks remain with the Hub. Documentation only, no geometry stress changes.
+
+## 2026-12-23 (round 1139): Live Link package validation
+
+**Asked:** Build both Unity formats and the Blender, Godot and Unreal packages for 1.2.5.
+
+**Changed (task 1139)**
+- Check receiver manifests, Unity metadata, Godot preloads, Blender entry points and Unreal modules before writing packages. Stage all five archives before replacing individual files.
+- Check clean Git archives on Windows, Linux and macOS in release CI. Keep one set of downloadable workflow artifacts.
+
+**Checked:** Local archive, metadata and rejection tests on Windows. Joined client reports, Godot IDs and editor installation checks pending.
+
+## 2026-12-22 (round 1138): Live Link material and geometry checks
+
+**Added (task 1138)**
+
+- Compare normalized receiver object measurements across an interrupted edit, successful retry and offline reload. Include mirrored UVs, packed channels, instance overrides, evaluated geometry and skinning.
+
+**Checked:** Python CPU controls and independent mutation checks. Editor measurements and joined stress runs pending Hub scheduling.
+
+## 2026-12-22 (round 1137): Audit Live Link editor journeys
+
+**Asked** Check keyboard and pointer workflows across narrow docks, themes and scaling settings.
+
+**Changed** A guided audit records connection recovery, comparison, rebake cancellation and conflict resolution through offline reopen. Its checker flags incomplete observations and inconsistent state transitions.
+
+**Verification** Synthetic records exercise the checker. Joined editor recordings require independent inspection.
+
+## 2026-12-22 (round 1136): Check offline receiver observations twice
+
+**Asked:** Verify packaged games and saved Blender scenes with Blendity closed.
+
+**Added:** A scratch runner records build and isolation logs, hashes package contents and compares both fresh launches with pinned receiver state and local callback expectations.
+
+**Checked:** Synthetic Python subprocess controls only. Native package, reopen and joined regression checks remain with the Hub.
+
+## 2026-12-23 (round 1135): World scale and stress acceptance
+
+**Asked:** Compare full and scoped Live Link updates and check cleanup over 100 cycles.
+
+**Changed (task 1135, ADR 0056)**
+- Added a standalone spatial scheduler probe and per-peer checks for paired world measurements.
+
+**Checked:** Seven synthetic tests and a synthetic four-peer metrics run passed. Joined scheduler and live runs remain pending.
+
+## 2026-12-22 (round 1134): Live Link return edit acceptance
+
+**Asked:** Check competing edits, recovery and protected authoring data.
+
+**Changed (task 1134, ADR 0055)**
+- Added logical proposal fixtures and an offline checker for recorded observations across four destinations.
+
+**Checked:** Python fixture and rejection tests. Joined editor captures remain pending.
+
+## 2026-12-23 (round 1133): Volume and traversal acceptance
+
+**Added:** A four-receiver check for baked selections, manual edits, disabled collision after reconnect, local effects and shared sensors. Controller walks have separate evidence from stair support probes.
+
+**Checked:** Synthetic capture validation against pinned scene inputs. Joined editor and physics runs remain pending.
+
+## 2026-12-22 (round 1132): Cross-renderer capture diagnostics
+
+**Asked:** Identify visual regressions independently across eleven renderer profiles.
+
+**Added (task 1132)** Offline paired image probes and explicit missing evidence for ten scenes, including separate VR eyes.
+
+**Checked:** Synthetic CPU controls only. Engine captures, calibration repeatability, human review and joined stress remain pending.
+
+## 2026-12-22 (round 1131): Check Live Link bake and probe evidence
+
+**Asked:** Compare bake routes and protect existing lighting on cancellation and reopen.
+
+**Changed (task 1131, ADR 0183)**
+- Added a Python checker for linear patches, offline assets, optional channels, probes, partial updates and tested refusals across eleven renderer profiles.
+
+**Checked:** Nine Python tests and a synthetic matrix. Joined editor and GPU verification remains pending.
+
+## 2026-12-22 (round 1130): Check four simultaneous Live Link receivers
+
+**Asked:** Verify applied changes and disconnect recovery across ten scenes.
+
+**Changed (task 1130, ADR 0055)**
+- Check receiver observations against source edits and gallery hashes, including local overrides, session continuity and deletion.
+
+**Checked:** Synthetic Python cases only. Joined editor evidence remains pending.
+
+## 2026-12-23 (round 1129): Preview Live Link bridge changes
+
+**Asked:** Show the installed bridge version and protect existing projects during updates.
+
+**Changed (task 1129, ADR 0086)**
+- Preview Bridge Changes compares the selected destination with the bundle. The Console keeps the target, engine and bridge versions and file counts. Unknown engine versions are labeled. Declared incompatible versions and downgrades are refused.
+- Use `livelink install preview unity <project folder>` with unity, godot or unreal. For the detected Blender user extension use `livelink install preview blender`. Omit preview to install. Use replace in its place only after reviewing local edits.
+- Changed files are backed up under .blendity-bridge-backup-* in the project or Blender extensions directory. If interrupted, close the engine, follow rollback.txt, copy the listed .bak files back without the suffix and remove files listed as additions after checking for subsequent edits. Separate Blender preferences are outside file rollback.
+
+**Checked:** CPU inventory of four baseline manifests and entry files. Native ll125_1129, Live Link, editor and responsiveness checks await joined verification.
+
+## 2026-12-22 (round 1128): Paired Live Link performance captures
+
+**Asked:** Identify slow receivers and the resources affected by each edit.
+
+**Added:** A Python driver protocol and exclusive paired runner retain per-application samples, compare median and p95 measurements and flag proposed budgets.
+
+**Checked:** Synthetic CPU fixtures only. Joined timing, engine counters and responsiveness stress remain with the Hub.
+
+## 2026-12-23 (round 1127): Replay mixed Live Link versions offline
+
+**Asked:** Exercise legacy compatibility, chunking, interrupted transfers and late pages.
+
+**Changed (task 1127, ADR 0055)**
+- Export reference peer pairs and damaged captures and compare recordings through the Blender stream reader.
+
+**Checked:** CPU fixtures only. Joined engine verification remains with Hub.
+
+## 2026-12-22 (round 1126): Ten Live Link travel paths
+
+**Asked:** Freeze five previous scenes and add five reproducible travel and capture cases.
+
+**Changed (task 1126)**
+- Added isolated scene preparation and verification with timed edits, probes and expected transitions. See examples/ll125/README.md.
+
+**Checked:** CPU generation and byte verification. Joined native reopen and receiver checks remain pending.
+
+## 2026-12-23 (round 1125): Calibration scenes and reference data
+
+**Asked** Detect lighting, UV2, color and camera errors independently of captured output.
+
+**Added (task 1125)** Analytic probes cover direct lighting, secondary UVs, material ramps, projected landmarks, mirror direction and transparency. Four reversible defects exercise the comparisons.
+
+**Checked** The clean controls agree with fixed references. Each defect fails its own probe and reloading restores agreement. Receiver captures remain pending.
+
+## 2026-12-22 (round 1124): Recheck retained Live Link observations
+
+**Asked:** Identify which 1.2.4 evidence can support regression checks.
+
+**Added:** An offline verifier pins five cases and their receiver exports, separates historical failures from abandoned jobs and summarizes isolated host samples.
+
+**Checked:** Twenty archived observations verified, including five Blender metadata checks. Python tests covered missing files, drift, replay, recovery and synthetic timings. Fresh live sessions and comparable host timings remain outstanding.
+
+## 2026-12-22 (round 1123): Live Link native discovery
+
+**Asked:** Register independently delivered Live Link modules and unit groups across build configurations.
+
+**Changed (task 1123, ADR 0133)**
+- Discover scene and editor sources and select numbered suites with --group ll125_NNNN on Windows, Bash and CMake builds.
+- Include each suite in the sanitizer shards and check the joined file inventory against the assigned sources.
+
+**Checked:** Isolated Windows, Bash and CMake discovery with 29 modules and 29 suites and after suite removal. Baseline shard validation passed. Native, sanitizer and stress results await Hub qualification.
+
+## 2026-12-22 (round 1122): Inspect Blender Volume Groups offline
+
+**Asked:** Preview a group without creating physics or firing gameplay actions.
+
+**Changed (task 1122, ADRs 0203, 0208 and 0209)**
+- Blender stores a completeness fingerprint beside each owner's VG1 metadata. Resync older files once to enable verified preview. Removed owners and changed trigger sources make the group unavailable.
+- Inspect oriented bounds and try a locally approved exposure for a selected group. Other effects stay metadata only.
+
+**Checked:** Eleven CPU preview cases and both VG1 and AC2 Python replays passed. Joined Blender, viewport and performance checks remain with the Hub.
+
+## 2026-12-22 (round 1121): Blender return proposals
+
+**Asked:** Prepare scoped edits from Blender while protecting unrelated objects and local data.
+
+**Changed (task 1121)**
+- Capture a single managed transform, small static mesh, light, camera or simple material after leaving Edit Mode. Stop on ambiguous identity, changed topology or source conflict. Live delivery requires a return transport and source validation.
+
+**Checked:** CPU adapter fixtures with Blender API doubles. Joined editor and transport checks remain pending.
+
+## 2026-12-22 (round 1120): Blender comparison captures
+
+**Asked:** Compare EEVEE and Cycles through a shared camera while preserving local work.
+
+**Added (task 1120, ADR 0216)**
+- Explicit background capture on a temporary scene with horizontal camera fit, locked view, optional constant world and mist composite. Store hashed linear HDR and display RGB crops separately.
+
+**Checked:** Python profile and buffer checks. Blender engine and joined visual checks pending.
+
+## 2026-12-22 (round 1119): Blender lighting previews and scratch bakes
+
+**Asked:** Inspect transferred lighting and bake diffuse images without replacing authored materials.
+
+**Changed (task 1119, ADR 0183)**
+- Added Blender helpers for checked color pages, packed linear images and a UV2 emission graph. Directional and shadow-mask pages report a fallback reason.
+- Added explicit Cycles baking on a scratch target with copied materials. The caller controls attachment and checks whether the result is still current.
+
+**Checked:** Eight CPU tests passed, including simulated cancellation. Blender bake, cancellation and reopen checks await the joined run.
+
+## 2026-12-23 (round 1118): Blender light units and probe metadata
+
+**Asked:** Map light power, shape, shadows, world orientation and probe intent to EEVEE and Cycles.
+
+**Changed (task 1118, ADR 0055)**
+- Convert negotiated lights on the existing managed object. Report assumed units, approximate range and shadow differences. Retain the legacy world when an HDRI asset is unresolved.
+- Keep probe descriptions as metadata and recommend local EEVEE recapture or Cycles path tracing. Preserve local light edits on replay.
+
+**Checked:** Isolated Python conversion and receiver tests. Joined Blender checks remain with the Hub. No geometry changes.
+
+## 2026-12-22 (round 1117): Blender surface previews
+
+**Asked:** Translate packed and stylized materials while preserving local node edits.
+
+**Changed (task 1117, ADR 0215)**
+- Added a Blender preview API for staged materials, object-level restoration, tangent and packed maps, masked detail and baked procedural color. Toon bands and bump relief are approximations. Bake contact blends into base color.
+
+**Checked:** CPU descriptor, staging and restoration tests. Blender tile comparison and joined Live Link remain pending.
+
+## 2026-12-23 (round 1116): Blender Live Link lightmap UVs
+
+**Asked:** Keep lightmap seams and linked mesh data when receiving meshes in Blender.
+
+**Changed (task 1116, ADR 0055)**
+- Decode a second glTF UV channel per triangle corner into Blendity UV2. Preserve linked meshes and recognize unchanged mesh replays after reopening.
+
+**Checked:** CPU fixtures cover mirrored corners, collapsed triangles, split normals, slots, skin and shape data, replay and invalid input. Blender offline reopen requires the joined receiver.
+
+<!-- ARCHITECTURE -->
+| `bridges/blender/blendity_livelink/mesh_assets.py` | Blender Live Link stages bottom-left UV2 and tracks mesh replays (task 1116) |
+
+## 2026-12-22 (round 1115): Blender Live Link resumes after Edit Mode
+
+**Changed (task 1115)**
+- Blender pauses incoming updates during editing and resumes in Object Mode. Reopening a file reconnects to its own mirror, keeping unrelated collections separate.
+- The receiver advertises installed handlers, validates sessions and reassembles bounded transfers. Older senders keep their existing message format.
+
+**Checked** 13 Python CPU tests, including legacy replay and simulated scene changes. Blender runtime checks remain with the Hub.
+
+## 2026-12-23 (round 1114): Godot Volume Group bindings
+
+**Asked** Connect Area3D groups to project-owned gameplay and environment resources in offline games.
+
+**Added (task 1114)** Godot scripts can bind an approved profile to a camera environment, underwater or weather preset, audio bus, hazard signal, navigation region or local scene. The runtime checks typed fields and releases managed overrides on unload.
+
+**Checked** The game fixture covers adjacent volumes, untagged architecture, rejected bindings, local edits and unload. Godot export and restart require joined verification.
+
+## 2026-12-22 (round 1113): Godot return edit staging
+
+**Asked:** Protect local Godot work while proposing edits to Blendity.
+
+**Changed (task 1113, ADR 0217)**
+- Added opt-in single-field staging with editor Undo and live identity checks. A changed material revision, rebuilt instance or disconnected scene invalidates its pending proposal. Transform proposals require a confirmed parent.
+
+**Checked:** Static contract checks only. Engine, editor history, session integration and joined acceptance pending.
+
+## 2026-12-22 (round 1112): Godot render profiles and camera evidence
+
+**Asked:** Compare two views without replacing a local WorldEnvironment.
+
+**Added (task 1112)**
+
+- The Godot add-on exposes read-only Forward+, Mobile and Compatibility profiles. A local script can await Capture.export_frame(camera, context, directory) for an active, fixed-exposure mono camera in a clean viewport. A fresh directory receives image.png and manifest.json with pose, lens, native effects, quality and image digest.
+- This is display evidence only. The caller freezes the scene and supplies identity and timing. Unverified effects and missing linear or depth data require separate checks.
+
+**Checked:** Standalone grammar check and source inspection. Godot display, joined peer tests and stress measurements await the Hub.
+
+## 2026-12-23 (round 1111): Godot lightmap inspection
+
+**Asked:** Check static GI eligibility and inspect source lighting without extra direct light.
+
+**Added (task 1111)**
+- Validate UV2 and coordinate a confirmed Bake Lightmaps operation in a saved staging scene.
+- Inspect a verified color page with an unshaded material. Keep direction and shadow masks on live lighting.
+
+**Checked:** CPU fixture checks are separate from the pending Godot bake, reopen and export checks.
+
+## 2026-12-22 (round 1110): Godot light and reflection previews
+
+**Asked:** Convert Live Link lighting while preserving local worlds.
+
+**Changed (task 1110)**
+- Map tagged sun, point and spot intensities, ranges and shadows. Report assumed units, wide-spot area previews and local reflection recapture in Godot Output. HDR requires a resolved panorama and a managed world.
+
+**Checked:** Seven CPU arithmetic cases passed. Godot rendering, save and reload and joined Live Link remain pending.
+
+## 2026-12-22 (round 1109): Godot surface translation
+
+**Asked:** Preserve packed material channels, cutouts and seam masks on Godot instances.
+
+**Changed (task 1109, ADR 0215)**
+- Build a StandardMaterial3D or spatial shader per received surface. Keep previous resources on invalid maps or stale revisions. The wire adapter awaits the joined sender contract.
+
+**Checked:** CPU reference and source checks. Godot rendering, reload and sender integration remain pending.
+
+## 2026-12-22 (round 1108): Godot keeps lightmap UVs on linked meshes
+
+**Changed (task 1108)**
+- Godot reads the second UV channel and supplied tangent signs per corner. Tangent directions follow deformed surfaces. Invalid channels and incomplete or nonfinite deformations leave the displayed mesh in place.
+- A receiver can reuse static ArrayMesh resources for identical GLBs while each instance keeps its own material overrides and children.
+
+**Checked** — Sender layout and receiver interface inspected. Joined Godot scene reload and export checks pending.
+
+## 2026-12-22 (round 1107): Godot Live Link snapshot recovery
+
+**Asked:** Keep a complete scene across interruptions and reconnects.
+
+**Changed (task 1107)**
+- Stage incoming snapshots outside the edited scene until the object count matches. Limit incoming frames and negotiate renderer modules for each connection.
+
+- Enable material, light and reflection probe updates in the editor. Select a changed linked object and choose Stage selected transform, then Send staged transform for review. Undo cancels a staged transform before sending.
+
+- Share static mesh and material resources across linked objects. Preview transferred color atlases on verified UV2 geometry, with Undo and protection for existing LightmapGI data.
+
+- Apply linked gradient skies with neutral reflection intensity and zero rotation while keeping fog and exposure settings.
+
+- Derive tangent directions and signs on split mirrored UV islands when a mesh supplies normals and UVs without tangents.
+
+**Checked:** Godot 4.7.2 headless loopback, interrupted save and offline reopen. Live sender and GPU checks remain pending.
+
+## 2026-12-22 (round 1106): Local Unreal volume handlers
+
+**Asked:** Extend explicitly baked volumes while keeping previews inert.
+
+**Changed (task 1106, ADR 0209)**
+- After inspecting a baked effect, call Pin Effect from a local editor utility and save the level. The first pin switches that group to exact approvals. Pin each wanted profile. Changed fields require unpinning and approving again.
+- Bind On Audio to a listener, On Post Process, On Weather (environment) and On Water to a camera, and On Streaming and On Navigation to actors. The local Blueprint chooses assets, mixes priorities and releases its contribution at zero weight. Call Set Cell Loaded with false before unloading the last reference and true when dependencies are ready.
+
+**Checked:** Four source contract checks. Unreal automation, cook, restart and stress await joined verification.
+
+## 2026-12-22 (round 1105): Propose generated Unreal actor changes
+
+**Asked:** Return supported changes to Blendity for review while protecting local work.
+
+**Changed (task 1105, ADR 0055)**
+- Added an explicit selected-actor proposal for peers that supply edit bindings. It compares local transforms, parent, attached light or camera settings and dynamic material colour against field revisions. Changed meshes and unmanaged actors require a refresh. Existing snapshot export stays separate.
+
+**Checked:** Python axis round trips and source inspection. Joined Unreal build, host transport and live review remain pending.
+
+## 2026-12-22 (round 1104): Unreal camera capture previews
+
+**Asked:** Capture native lighting profiles with physical camera framing and report unsupported hardware.
+
+**Changed (task 1104)**
+- Select one CameraActor outside Play and run `Blendity.Capture UnrealLumen 1920 1080 0 120 1920 840 50 36 0 1 0.2 0.4` for a cinematic crop. Use UnrealStatic or UnrealPath for other profiles. The command takes full dimensions, crop origin and size, focal length and sensor width in mm, manual exposure bias, native fog switch, bloom and vignette. With zero sensor width the lens argument is orthographic width in metres.
+- Look under Saved/BlendityCaptures for the preview PNG and settings report. Use `Blendity.CancelCapture` to discard pending output. Path tracing requests a single sample and keeps native bloom and vignette settings. Lighting, filters and output transforms need independent verification before comparison.
+
+**Checked:** CPU fixtures and source guards. Unreal build, framing automation, real images and cancellation remain Hub checks.
+
+## 2026-12-22 (round 1103): Unreal staged lighting and atlas inspection
+
+**Asked** Qualify staged static rooms and inspect imported lighting separately.
+
+**Added** Check a saved room and request a native preview build or cancellation. Inspect a revision-matched RGB atlas as a tone-mapped BMP under Saved. No imported GI assignment or project settings change.
+
+**Checked** CPU eligibility, 1065 sample, orientation, stale and invalid data, cancellation and reopen. Independent float tests repeated under fast math. Unreal build, native bake, cancel, cook and platform stress remain Hub checks.
+
+## 2026-12-22 (round 1102): Calibrated Unreal lighting previews
+
+**Asked:** Carry light units, shadows, sky orientation and reflection volumes into Unreal.
+
+**Changed (task 1102, ADR 0086)**
+- Negotiated previews use world-space frames, physical light units, mobility and box reflection placement. The receiver reports assumed units, unsupported discs, missing cubemaps and native recapture needs.
+
+**Checked:** CPU replay fixture and analytical reference only. Unreal compilation, measured falloff, visual comparison and reopen require the joined editor run.
+
+## 2026-12-22 (round 1101): Unreal Live Link material previews
+
+**Asked:** Show linked surface properties while preserving local material work.
+
+**Changed (task 1101)**
+- Generate transient Unreal material instances for compatible glTF factors and linked maps. Read linear occlusion, roughness, metallic and opacity channels, convert tangent normal Y and apply emissive strength, mask or blend alpha and shared UV tiling.
+- Keep a locally edited instance on resend. Bake unsupported detail and seam inputs before transfer. Use same-size linear masks up to 16,777,216 texels.
+
+**Checked:** Four CPU reference and graph checks. Unreal automation, reimport and rendered comparison await joined verification.
+
+## 2026-12-22 (round 1100): Keep Unreal mesh copies for static lighting
+
+**Asked:** Save linked meshes for use after disconnecting.
+
+**Changed (task 1100, ADR 0055)**
+- Stage a Content folder, stable key, revision and saved material paths with Blendity.Mesh.Copy. Use Copy selected mesh in Live Link to create a static actor. Save the level to retain the placement. Matching copies reuse the saved revision.
+- Preserve supplied lightmap coordinates or request native generation for previews missing UV2. Keep LODs, collision shapes and per-actor responses. Request Nanite with compatible materials and simple collision.
+
+**Checked:** Nine CPU source checks passed. Joined Unreal editor, offline reopen, cook and packaged collision checks remain pending.
+
+## 2026-12-23 (round 1099): Unreal Live Link follows the active editor level
+
+**Asked:** Keep preview actors separate from saved work and negotiate receiver features.
+
+**Changed (task 1099)**
+- Reconnect after Play or a level change. Reuse transient previews by receiver ownership so copied tags on native actors do not transfer control.
+- Check the active level, lock, sync and unsaved changes before running explicit editor actions. Advertise registered preview handlers and check their connection, scene and session.
+
+**Checked:** Portable session fixtures and isolated editor procedures under tools/ll125/tests/1099. Joined compilation, replay and editor checks pending.
+
+## 2026-12-23 (round 1098): Local Unity room adapters
+
+**Asked** Let designers choose what overlapping rooms control in a saved Unity scene.
+
+**Added** After Persist Volume Groups, open the group component menu and choose Prepare Local Volume Adapters. Assign the group listener or camera, choose local AudioSource levels or rendering Volume weights, then enable the matching entries. Each entry pins the received profile including its serialized fields. Delete a stale entry and prepare again to review changed settings. Avoid binding a target twice. Project code can poll water, weather, damage, navigation and streaming winners and request a dedicated local additive scene.
+
+**Checked** Unity metadata checked. Standalone reopen, contact, rendering and stress runs remain with Hub integration.
+
+## 2026-12-22 (round 1097): Return selected Unity edits for review
+
+**Asked:** Capture scoped Unity edits and preserve local overrides.
+
+**Changed (task 1097, ADR 0178 and 0183)**
+- Added opt-in selected transforms and explicit batches for managed parent, light, perspective camera, temporary material color, small compatible mesh and box collider changes. The adapter needs a sender that supplies field revisions and supports those proposals.
+- Stage selected offline edits from Tools/Blendity before reconnecting. Retry in the connected window within the same editor session. Already transmitted batches require the original peer identity.
+
+**Checked:** PowerShell CPU fixture with Unity doubles. Joined sender, Unity prefab, Undo and full suites remain with Hub.
+
+## 2026-12-22 (round 1096): Unity look previews and camera export
+
+**Asked** Translate linked looks across Unity render pipelines and capture a frame for comparison.
+
+**Changed (task 1096)**
+- Preview supported URP and HDRP volume settings independently of native profiles. Restore Scene Lighting pauses look updates and restores reflection intensity. Built-in retains post settings as metadata.
+- Export a fixed-resolution display PNG and camera observations from the Camera context menu.
+
+**Checked** Isolated C# checks with Unity 2022.3 and Unity 6 references, paired file recovery and package metadata. Unity runtime, calibration and joined checks pending.
+
+## 2026-12-23 (round 1095): Unity lighting in a scene copy
+
+**Asked** Retain compatible HDR pages and UV2, protect native lighting and offer a local bake for unsupported combinations.
+
+**Changed (task 1095, ADR 0183)** Unity rejects unresolved direct lights and unsupported pipelines before installing a linked page. Tools/Blendity/Bake Lighting in Scene Copy pauses auto-connect and starts a cancellable Unity bake after confirmation. Review the copy before saving. Linked static meshes are cloned and unwrapped if needed. Materials remain shared. Directional and shadow mask imports remain unavailable.
+
+**Checked** Offline pipeline and channel decisions. Engine, player and rendered results await the joined matrix.
+
+## 2026-12-22 (round 1094): Unity lighting and probe preview
+
+**Asked:** Import light units, area shapes and shadow settings and preview irradiance without replacing the project's bake.
+
+**Changed (task 1094, ADR 0116, 0183 and 0197)**
+- Unity Live Link converts negotiated lights, warns about approximate intensity and area bakes, and offers a separate realtime reflection capture action.
+- Matching Unity probe layouts can preview imported SH on a temporary copy. Restore previous probes ends the preview.
+
+**Checked:** CPU photometry and Unity API diagnostics. Joined editor and renderer checks remain with the Hub.
+
+## 2026-12-23 (round 1093): Unity Live Link material profiles
+
+**Asked:** Translate material channels and retain local shader choices.
+
+**Changed (task 1093)**
+- Standard, URP Lit and HDRP Lit share compatible materials and pack metallic, occlusion and inverse roughness. Height is a parallax preview. Bake unsupported UV layouts or assign a local shader for toon shading.
+
+**Checked:** CPU material fixtures passed. Joined Unity rendering, offline persistence, frame timings and stress runs await Hub verification.
+
+## 2026-12-22 (round 1092): Preserve Unity lightmap corners on mesh updates
+
+**Asked:** Keep Unity native mesh assets, UV2 seams and skinned material slots intact across updates.
+
+**Changed:** Read strided vertex channels and normalized data. Reject partial lightmap charts, invalid triangle references, mismatched skin and morph channels and invalid deformation data before replacing mesh contents. Keep the existing per-renderer and LOD asset ownership rules.
+
+**Checked:** Standalone C# two-material mesh, mirrored winding, UV2 seam, skin, morph, deformation, malformed input, legacy and replay. Unity persistence, player, platform suites and stress pending Hub slots.
+
+## 2026-12-22 (round 1091): Unity Live Link refreshes its connection after Play
+
+**Asked:** Keep Unity imports isolated when reconnecting or changing render pipelines.
+
+**Changed (task 1091, ADR 0055, 0086, 0178, 0183)**
+- Unity reports the active pipeline and supported extensions, checks each session and discards incomplete transfers on disconnect. Existing senders can continue using the original stream.
+- The receiver looks for its root in the active scene, pauses during Play and requests a fresh sync on return.
+
+**Checked:** Standalone C# framing and recovery checks and isolated compilation against Unity 2022.3.22f1 assemblies. Joined editor checks pending.
+
+## 2026-12-22 (round 1090): Compare five Live Link captures
+
+**Asked:** Inspect differences across a Blendity reference and four receivers.
+
+**Changed (task 1090, ADR 0055)**
+- Added shared zoom and pan, reference wipe, masked heat, source and receiver diagnostics and JSON export for completed capture sets. Missing, stale or incompatible pairs have no measurements. RGB-only captures omit geometry metrics.
+
+**Checked:** CPU contract checks and independent fixture review. Joined native tests, host capture delivery and visual checks pending.
+
+## 2026-12-22 (round 1089): Fixed camera comparisons
+
+**Asked:** Locate rendering differences across matched Live Link camera views.
+
+**Added (task 1089, ADR 0216)**
+- Capture a completed Blendity raster crop and compare matching receiver pixels on a worker. Masks isolate silhouette, depth, linear luminance or display color errors. RGB-only comparisons leave geometry unavailable.
+
+**Checked:** Synthetic fixtures cover matching images, camera movement, missing light, normal reversal and material changes. Native and joined receiver runs await Hub verification.
+
+## 2026-12-23 (round 1088): Review incoming Live Link edits
+
+**Asked:** Keep local properties while accepting other changes from the same peer.
+
+**Changed (task 1088)**
+- Added a Live Link panel for bound editing sessions. Choose properties, reject a batch, inspect recent decisions, undo the last batch or stop reverse sync. Automatic approval is limited to explicitly trusted transforms.
+
+**Checked:** Joined native and editor verification pending with Hub.
+
+## 2026-12-22 (round 1087): Live Link transfer monitor and cleanup preview
+
+**Asked:** Inspect one transfer and identify unused generated storage without harming offline scenes.
+
+**Added (task 1087, ADR 0055)**
+- A monitor panel for session duration, queue depth, average throughput, dropped changes and verified generated bytes. Pause gates the selected queue. Retry requires a failed transfer and sender acceptance.
+- A read-only preview that excludes edited assets and requires verified ownership and complete live and offline reference checks.
+
+**Fixed (joined navigation, ADR 0145)**
+- Live Link explains scene identity and the steps to confirm or cancel a lighting bake. When Shift+Tab scrolls one row, the intended button keeps keyboard focus even if its neighbor lands in the old position.
+
+**Checked:** CPU fixture review and a keyboard regression for the narrow 200% layout. Joined results are recorded in the task handoff.
+
+## 2026-12-22 (round 1086): Live Link compatibility and repair report
+
+**Asked:** Explain differences for each requested feature and renderer profile.
+
+**Added (task 1086)**
+- The workspace report model keeps object links local and suggests separate repairs for missing maps and unavailable renderers. Only verified exact outcomes qualify for green. Exported text uses fixed labels and omits private identifiers.
+
+**Checked:** Six CPU fixtures cover status, recovery, capability checks, lighting, materials, profile routes and export privacy. Joined execution pending.
+
+## 2026-12-22 (round 1085): Inspect bake eligibility in Live Link
+
+**Asked** Explain mixed room eligibility and protect authored lighting.
+
+**Changed** The inspector shows UV2 readiness, route, resolution, direct lighting policy, conflicts, stale reasons and estimates. Reveal identifies a skipped object. Start and Cancel target a specific room. Replacing authored lighting requires a separate confirmation.
+
+**Verification** The ll125_1085 group covers mixed rooms, confirmation and cancellation. Joined editor checks remain with the Hub.
+
+## 2026-12-22 (round 1084): Per-project Live Link transfer presets
+
+**Asked:** Keep transfer preferences separate for each destination project.
+
+**Changed (task 1084, ADR 0055)**
+- Added a project-local preset store for category filters, scene or scoped transfers, renderer, quality and CPU, memory and bandwidth limits. A missing preset leaves the existing sync policy in place. The store does not change receiver settings.
+
+- Window > Live Link lets you load a draft, save it to the project or apply it to a ready peer. Choose a hierarchy root, grid cell, current selection or visible renderers for supplemental assets. Legacy sync retains full-scene coverage. Comparison duty, queue and cache memory, and chunk pacing have separate limits.
+
+**Checked:** Isolated test group ll125_1084 prepared for Hub execution. Joined editor and receiver checks pending.
+
+## 2026-12-23 (round 1083): Inspect Live Link bridges
+
+**Asked:** Switch between four destinations during a transfer and reconnect from the keyboard.
+
+**Changed (task 1083, ADRs 0055 and 0086)**
+- Window > Live Link groups connected clients by application. Select a destination from the command palette or use `livelink peer godot`. Reconnect All interrupts every bridge. The sender reports a combined queue and cannot confirm destination completion.
+
+**Checked:** Native group ll125_1083 and joined editor checks pending Hub verification.
+
+## 2026-12-22 (round 1082): Review incoming Live Link changes
+
+**Asked:** Keep local changes safe when a peer proposes edits.
+
+**Added (task 1082, ADR 0217)**
+- Stage one proposal per peer, recheck selected fields and record an accepted transform batch as one editor Undo step. Require a live owned binding and a successful journal callback before scene changes.
+
+**Checked:** Partial source inventory and independent source review. Native tests, stress and connected editor checks await Hub integration.
+
+## 2026-12-22 (round 1081): Spatial scheduling for large scenes
+
+**Asked:** Keep shared resources available when a Live Link peer moves between cells.
+
+**Added (task 1081, ADR 0218)**
+- The sender planner selects objects, visible sets, rooms, collections or cells. It prefetches neighbors and retains resident cells one ring farther out.
+- Each peer stages one dependency-ordered update. A canceled transfer leaves the last acknowledged view intact.
+
+**Checked:** CPU model of cell transitions and shared references. Native group ll125_1081, editor stress and live transfers await joined verification.
+
+## 2026-12-22 (round 1080): Live Link material extraction and texture baking
+
+**Asked:** Preserve material mapping and adjoining Blockout seams when preparing receiver assets.
+
+**Changed (task 1080, ADRs 0207 and 0215)**
+- Added sender-side material snapshots, named image fallbacks and cancellable CPU texture baking with per-channel reuse. Separate contact masks preserve each side’s width.
+
+**Checked:** Clang syntax and CPU fixture arithmetic. Joined native tests and receiver captures await Hub verification.
+
+## 2026-12-23 (round 1079): Export evaluated lighting for Live Link
+
+**Asked:** Follow moving light arrays, rotated skies and indoor probes.
+
+**Changed (task 1079, ADRs 0116, 0205, 0214)**
+- Added optional lighting records for evaluated copies, shadow settings, sky direction and probe influence. Legacy light units carry an explicit assumption.
+- Detached native captures fall back to placement alone after movement or revision changes.
+
+**Checked:** Native and receiver checks await coordinated integration.
+
+## 2026-12-22 (round 1078): Automatic lighting updates after edits
+
+**Asked:** Keep indirect lighting current across rooms and avoid repeated bakes while editing.
+
+**Changed (task 1078, ADR 0010)**
+- Auto Generate waits for a quiet second and respects cancellation until lighting inputs change. Imported Unity lighting stays protected.
+- A changed sky direction or Gaussian splat can invalidate lighting throughout the scene. A superseded bake leaves the prior result in place.
+
+**Checked:** CPU timer simulation and source review. Joined editor and GPU checks pending.
+
+## 2026-12-22 (round 1077): Live Link bake routing and job control
+
+**Asked:** Recommend compatible lighting without starting expensive work on connection or losing a usable bake.
+
+**Added (task 1077, ADRs 0106 and 0183)**
+- The sender can preflight automatic, source, destination and lights-only requests per target. It reports a reason and passes through worker estimates.
+- The job controller tracks progress, rejects obsolete callbacks and keeps the previous asset until a staged replacement succeeds.
+
+**Checked:** Native group ll125_1077, editor integration and responsiveness measurements await Hub slots.
+
+## 2026-12-22 (round 1076): Incremental bake transfer
+
+**Asked:** Reuse completed colour pages and transfer only changed assignments.
+
+**Added (task 1076, ADR 0183)**
+- Compute separate RGB and baked UV keys on completion. Prepare negotiated atlas deltas per peer and keep unconfirmed owners eligible for repair. Preserve directional divisors for fresh bakes.
+
+**Checked:** CPU reference fixture and fragment audit. Joined native and receiver checks pending.
+
+## 2026-12-22 (round 1075): Live Link lightmap chart preparation
+
+**Asked:** Preserve custom secondary UVs and source mapping on evaluated geometry.
+
+**Changed (task 1075, ADRs 0010 and 0183)**
+- The sender can inspect triangle UV2 for overlap and texel padding or generate separate triangle charts on a detached copy before baking. Invalid data or insufficient resolution returns a reason with no partial mesh.
+
+**Checked:** CPU packing arithmetic. Native group ll125_1075 and receiver checks await joined verification.
+
+## 2026-12-22 (round 1074): Bounded Live Link transfers
+
+**Asked:** Keep interactive changes moving during large transfers and resume matching staged data.
+
+**Changed (task 1074, ADR 0055)**
+- Added per-peer staging, optional run-length compression, resumable chunks and complete-payload checks for negotiated transfers.
+- Enforced the server queue limit when replacing a pending message and retired drained coalescing keys.
+
+**Checked:** CPU reference vectors for interruptions at 10%, 50% and 99%. Native group ll125_1074, editor stress and joined receiver checks pending Hub slots.
+
+## 2026-12-22 (round 1073): Reuse static assets within a Live Link session
+
+**Asked:** Share repeated props while keeping their placement, material assignments and triggers independent.
+
+**Added (task 1073, ADRs 0178 and 0183)**
+- Added a sender cache for geometry, textures, lighting pages and materials. It stages changes per peer, emits only new payloads and retires generated session handles after the final reference.
+- Placement changes can reuse the existing assignments. Cancelling a staged transfer preserves the previous binding.
+
+**Checked:** CPU fixtures added for sharing, edits and recovery. Joined native and receiver checks remain with the Hub.
+
+## 2026-12-22 (round 1072): Live Link scene deltas
+
+**Asked:** Separate movement from changes to evaluated resources.
+
+**Changed (task 1072, ADRs 0178 and 0183)**
+- Added a sender helper that compares each binding by field, identifies stale lighting and collision work and remembers deleted identities across subsequent updates in the session.
+
+**Checked:** Native group ll125_1072 and joined delivery checks await the Hub build.
+
+## 2026-12-22 (round 1071): Mixed Live Link sessions
+
+**Asked:** Keep mixed bridge versions connected independently when one reconnects.
+
+**Changed (task 1071, ADR 0211)**
+- Added per-connection capability checks, bounded transfer queues and targeted light updates. Existing clients keep the scene stream. A late lightmap subscriber receives pages without refreshing other clients.
+- Added material updates and per-receiver application receipts. With saved scene identity enabled, users can review incoming transform proposals, apply selected rows and undo the batch.
+- Send the extra sky preview only to receivers that advertise environment support. Other clients continue to receive the existing world settings.
+
+**Checked:** Added mixed socket and reconnect cases. Joined runtime, sustained slow-reader and editor timing checks await Hub slots.
+
+## 2026-12-23 (round 1070): Shared world cells and local volume bindings
+
+**Asked:** Keep shared sensors across streamed rooms and require local effect approval.
+
+**Added (task 1070, ADR 0218)**
+- Stage scope changes with cancellation and retain dependencies until their last committed reference leaves.
+- Match effective VG1 profiles against explicit local approvals before adapter selection.
+
+**Checked:** CPU fixture and documentation checks. Native and receiver verification belongs to the joined run.
+
+## 2026-12-22 (round 1069): Review Live Link return edits by field
+
+**Asked:** Keep local work safe while accepting compatible changes from connected projects.
+
+**Changed (task 1069, ADR 0217)**
+- Added the opt-in decision contract for one reversible batch. A competing edit to the same field blocks the batch, while unrelated fields can still merge. Receipts carry no scene changes.
+
+**Checked:** Added CPU cases in ll125_1069. Joined editor, receiver and platform checks remain with Hub.
+
+## 2026-12-22 (round 1068): Check capture settings before comparing renders
+
+**Asked:** Prevent mismatched Live Link captures from entering image comparisons.
+
+**Added (task 1068, ADR 0216)**
+- Check applied settings including per-eye pose, crop, timing, colour conversion and ordered filters. Record candidate feature routes and fallback guidance for eleven destination profiles.
+
+**Checked:** Source inspection of the profile matrix. Native group ll125_1068 and joined editor stress await Hub slots. Hardware support requires separate receiver checks.
+
+## 2026-12-23 (round 1067): Live Link material channel specification
+
+**Asked** Define how receivers interpret material colours, packed maps, normal direction, cutouts and Blockout contacts.
+
+**Added (task 1067, ADR 0215)** A CPU reference validates each texture binding and decodes sampled channels with independent detail, height and seam masks.
+
+**Checked** CPU fixture arithmetic and fragment validation. Native group ll125_1067 and receiver comparisons await joined verification.
+
+## 2026-12-22 (round 1066): Light and probe conventions
+
+**Asked:** Make orientation, physical intensity and captured probe status reproducible across Live Link receivers.
+
+**Added (task 1066, ADR 0214)**
+- Validate light and probe descriptors and calculate ideal on-axis lux with explicit unit assumptions.
+
+**Checked:** CPU fixture arithmetic. Native tests and receiver checks await Hub integration.
+
+## 2026-12-22 (round 1065): Live Link bake payload contract
+
+**Asked:** Keep HDR lighting, direct inclusion and exact surface placement verifiable across receivers.
+
+**Added (task 1065, ADR 0213)**
+- A C++17 page and binding codec validates optional direction and shadowmask planes, dimensions and placement before replacing decoded data. Existing peers are unchanged.
+
+**Checked:** Python reference bytes, mirrored UVs, direct and indirect keys and truncated records. Native ll125_1065, joined integration and stress await Hub slots.
+
+## 2026-12-22 (round 1064): Keep Live Link identity separate from names
+
+**Asked:** Preserve independent native overrides when identically named rooms share a mesh or change hierarchy.
+
+**Added (task 1064, ADR 0212)**
+- Defined versioned binding and asset keys, owner and revision checks, receiver-local override references and persistent deletion records.
+
+**Checked:** CPU fixture covers duplicate rooms, relinking, replay, deletion and recovery. Joined native runs pending. No geometry stress applies.
+
+## 2026-12-22 (round 1063): Live Link session and capability contract
+
+**Asked:** Keep existing clients working when a newer peer offers extra features.
+
+**Changed (task 1063, ADR 0211)**
+- Added a bounded hello reader, readiness and exact feature checks with fallback reasons, and per-peer scene and session matching for Live Link adapters.
+
+**Checked:** CPU fixtures cover legacy and extended offers, rejected input and reconnect. Joined native tests and responsiveness measurements await Hub verification.
+
+## 2026-12-22 (round 1059): Check the Windows installation and rollback
+
+**Asked** Prepare Blendity 1.2.4 and verify the installed editor and four Live Link bridges.
+
+**Changed** Set the candidate version to 1.2.4. A read-only Python tool compares full and lite Windows installations with the files selected by the installer and checks the bridge versions. The rehearsal guide covers shortcut targets, preferences, reconnects and restoring 1.2.3.
+
+**Verification** Synthetic payload tests cover mismatches and rollback. The joined build, installation and live receiver checks require separate Hub evidence.
+
+## 2026-12-23 (round 1058): Baked Blockout acceptance
+
+**Asked** Verify room grouping and recovery on intact, edited, combined and source-free Blockout meshes.
+
+**Added (task 1058)** A fixture oracle checks enclosed room geometry, window and doorway connectivity, leak review, stacked floors, and group Enter, Exit and fade traces. Native tests cover baked room labels, the B-only alarm, geometry and collider preservation, Undo, duplication, scene reload, manual fallback and sensor transfer.
+
+**Checked** All five mansion variants and both stacked floors against the round 1009 fixtures. The combined input leaves A in review even with a temporary A/B portal. Joined native editor and Live Link verification is pending.
+
+## 2026-12-22 (round 1057): Check Volume Groups with the keyboard
+
+**Asked** Audit grouping and repair without color cues, including narrow panels and failed rows.
+
+**Changed (task 1057)**
+- Generate intact and leaking mansion shells and a 1,024-member scene for keyboard checks.
+- Check recorded membership, focus observations, failed rooms and text contrast against the candidate and reference inputs.
+
+**Checks** Python harness tests cover synthetic reports and scene generation. Live editor checks require a joined build.
+
+## 2026-12-22 (round 1056): Compare Volume Group costs
+
+**Asked** Separate old-scene overhead from group processing and receiver costs.
+
+**Changed (task 1056, ADR 0203)**
+- Add native workloads and a comparison tool for paired timings, memory, event batches and transfer sizes.
+
+**Checks** Exercise malformed samples, outliers and correctness gates. Joined measurements require an exclusive run.
+
+## 2026-12-22 (round 1055): Offline lobby verification
+
+**Asked:** Check saved volume groups in three packaged games and a reopened Blender scene.
+
+**Changed (task 1055, ADR 0203)**
+- Added isolated sample probes and a runner that checks updated profiles, local callbacks, unbound actions, seam weights and unchanged packaged data across launches.
+
+**Checked:** Python harness tests, Blender 5.2.2 save and reopen, and Godot 4.7.2 headless scene playback. Joined native tests, standalone Unity, packaged Unreal and exported Godot remain pending.
+
+## 2026-12-22 (round 1054): Check live receiver evidence across four editors
+
+**Asked** Verify existing collision assignments and new volume groups in joined sessions.
+
+**Changed (task 1054, ADR 0203)**
+- Compare receiver exports with original scene identities and baked mansion traces.
+- Track simultaneous peer changes, Blender metadata, captured replay and missing evidence separately.
+
+**Checks** Check stair support, group membership, fixed-tick events and influence samples against independent inputs. Live acceptance requires joined editor observations.
+
+## 2026-12-22 (round 1053): Volume Group Play and reload checks
+
+**Asked:** Check lobby transitions and shared triggers in both native builds.
+
+**Changed (task 1053, ADRs 0196, 0202–0204)**
+- Added Play, Stop, Undo and scene reload tests with a live exposure change and a compound visitor crossing a shared trigger.
+- Added a runner for the reference data, native integrations and Auto Collider regressions.
+
+**Checked:** Reference fixture hashes and lobby trace, C++17 syntax against producer headers. Joined native runs pending Hub verification.
+
+## 2026-12-22 (round 1052): Volume Groups walkthrough and scenes
+
+**Asked:** Show how to group baked rooms, preview overlapping regions and bind separate checkpoints.
+
+**Changed (task 1052)**
+- Added three [example scenes](examples/vg124/) and a [walkthrough](docs/guides/volume-groups.md) covering seam weights, a local Godot checkpoint, bridge refresh and safe removal.
+
+**Checked:** Compared the three scenes and sample crossings with the fixture-driven generator. Native loading, editor and receiver checks await joined verification.
+
+## 2026-12-22 (round 1051): Stress Volume Groups and interrupted updates
+
+**Asked:** Exercise overlapping regions, unloads, actor destruction, rebakes and disconnects.
+
+**Changed (task 1051)**
+- Add a 10,000-region overlap workload and focused regressions for interrupted saves, incomplete snapshots, shared streaming requests and cancellation.
+- Check reference traces and report elapsed seconds and peak resident memory when running the native stress executable.
+
+**Checked:** The reference lobby and 1,024-box stress paths each produced one entry and one exit. Native and sanitizer results await joined verification.
+
+## 2026-12-22 (round 1050): Replay Volume Groups in isolated engine projects
+
+**Asked:** Check receiver behavior against shared scenes and invalid updates.
+
+**Changed (task 1050, ADRs 0196, 0202–0204)**
+- Added source packaging and loopback replay for four bridges, independent event and fade calculations and ordered trace comparison.
+
+**Checked:** Seven reference scenes and eight negative cases passed Python metadata replay. Native lobby decoding passed a focused check. Joined editors and offline builds remain pending.
+
+## 2026-12-22 (round 1049): Offline volume transfer manifests
+
+**Asked:** Keep volume definitions and profile requests identifiable when sending files between tools.
+
+**Added (task 1049)**
+- An explicit `.vgmanifest` companion and a read-only binding preview. Stable node tokens survive object renames. The preview flags missing or changed content, ambiguous targets, trigger checks and unresolved profiles.
+
+**Checked:** Focused verification and joined-suite status are recorded in the task spec.
+
+## 2026-12-22 (round 1048): Inspect volume groups on linked Blender objects
+
+**Asked:** Preserve readable volume group metadata when saving and reopening Blender scenes.
+
+**Changed (task 1048)**
+- Object Properties shows group names and IDs, profile purposes and keys, and the selected object's members. The bridge stores metadata only and retires stale references during sync.
+
+**Checked:** Python replay and Blender 5.2.2 factory background checks passed, including save and reopen, duplicate labels, owner subsets, stale cleanup and the AC2 regression suite.
+
+## 2026-12-22 (round 1047): Use saved volume groups in Godot games
+
+**Added (task 1047)**
+- Godot games can receive volume group signals from saved Area3D shapes. Bind a camera to local fog or a named audio bus to gain by profile key. Leaving the group restores the original settings.
+
+## 2026-12-22 (round 1046): Save Live Link groups in Godot
+
+**Added (task 1046)**
+- Godot Live Link saves volume groups with selected trigger shapes and analytic sensors. Overlapping groups keep their identities through scene reloads and owner renames.
+
+## 2026-12-23 (round 1045): Baked Unreal volume groups
+
+**Asked:** Keep selected trigger regions and gameplay hooks available in a cooked map after disconnecting Live Link.
+
+**Added (task 1045, ADR 0204)**
+- The BlendityVolumes runtime module builds query-only boxes, spheres, capsules and convex proxies from saved members. It combines overlaps per actor after physics and exposes Blueprint visits, camera post-process weights and local audio listener weights. A matching local purpose, version and key enables delivery.
+
+**Checked:** 62 focused portable visit, trigger and weight checks passed. Unreal build, PIE, packaging and stress checks await coordinated verification.
+
+## 2026-12-22 (round 1044): Preview and bake Unreal volume groups
+
+**Asked:** Preview Live Link volumes in Unreal and update persistent level actors without disturbing Blueprint references.
+
+**Added (task 1044, ADR 0203)**
+- Editor-only previews resolve analytic shapes and AC2 trigger references. The explicit bake updates level actors by group ID and keeps local bindings.
+- A retirement clears the preview. The bake action can also clear generated geometry on the persistent actor while keeping its references.
+
+**Checked:** Added editor automation for stable identity, rename, retirement and disconnect. Unreal execution and save/reopen verification require the hub's joined engine run.
+
+## 2026-12-22 (round 1043): Unity Volume Group runtime
+
+**Asked:** Keep a visit active while an actor crosses adjoining triggers and let a project choose its responses.
+
+**Added:** Unity players aggregate contacts per Rigidbody. Local bindings connect gameplay events, listener audio and optional camera-driven rendering Volume weights. Removing an override restores the other groups and the original level.
+
+**Checked:** Added Play Mode tests for lobby crossings, compound actors, refresh, cancellation, shared audio and optional rendering weights. Engine execution awaits coordinated verification.
+
+## 2026-12-22 (round 1042): Persist Unity Live Link Volume Groups
+
+**Asked** Link generated trigger parts to persistent Unity groups without losing local callbacks.
+
+**Changed** The Unity editor negotiates vg1, resolves complete updates against current Auto Colliders, creates local analytic triggers and keeps local bindings on stable group components. Persist Volume Groups activates completed definitions for scene save and offline play.
+
+**Verification** Added native wire compatibility and Unity EditMode replay checks for chunk rejection, replacement, saved callbacks, missing components and stale sources. Joined engine verification belongs to the integration pass.
+
+## 2026-12-22 (round 1041): Live Link volume groups
+
+**Asked:** Send group membership once a bridge has the matching collider snapshots.
+
+**Added (task 1041, ADR 0203)**
+- Bridges that offer vg1 receive owner-local boxes and convex regions, trigger references and effective profile requests. Unavailable groups retire independently and return when their references resolve.
+- Live Link shows participating peers, pending groups and queued sets. Receiver application remains unverified.
+
+**Checked:** The sender tests cover mixed capabilities, replacement, retirement, reconnect and chunked groups. Joined editor and bridge runs are tracked by the Hub.
+
+## 2026-12-22 (round 1040): Shared chunk and world requests
+
+**Added** local, opt-in volume hooks for streaming, navigation area, cost and exclusion, and visibility. Groups can preload the same chunk by distance. Each keeps its release delay, and returning before expiry cancels that release. The host receives one unload after the last request expires. Local handlers must provide loading, baking or culling.
+
+**Checked** 43 focused Windows Clang checks with fast math and the live profile resolver. Joined application checks remain with the Hub.
+
+## 2026-12-22 (round 1039): Gameplay triggers
+
+**Added** opt-in Play samples for Volume Groups. A player crossing overlapping shapes can keep one interaction prompt, activate a checkpoint and accumulate damage or healing by elapsed time. Local bindings also count collision and custom events.
+
+## 2026-12-22 (round 1038): Environment and water in volume groups
+
+**Asked:** Let local interiors change fog and lighting and let the camera cross a waterline independently of the player.
+
+**Added (task 1038)**
+- Mix authored fog density, colour and world strength over the current camera baseline. Leaving the volume restores the underlying layers.
+- Report eye and body immersion separately. Local projects can bind weather, water surfaces, underwater effects, buoyancy and swimming by key. Missing handlers stay inactive.
+
+**Checked:** Focused native checks are recorded in the task handoff. Joined Play verification belongs to the integration pass.
+
+## 2026-12-23 (round 1037): Mix ambience by listener zone
+
+**Asked:** Bind ambience, buses, reverb and transitions to a listener and audition a local mix.
+
+**Added (task 1037)**
+- Audio zones blend project-local stereo loops around the active listener, using group priority and fades to cross boundaries. Shared clips use one loop cursor. Local bus levels and optional reverb shape the zone mix.
+- Missing and unsupported audio bindings report their status. The scene mixer and audition adapter use isolated output.
+
+**Checked:** Nine focused mixer cases passed 238 checks on Windows with extracted listener filtering. Joined Play and device checks remain pending.
+
+## 2026-12-23 (round 1036): Temporary camera profiles
+
+**Asked:** Preview room lighting effects without changing saved cameras.
+
+**Added (task 1036)**
+- Blend exposure, RGB tint, contrast, saturation, bloom and vignette independently for each camera. Report unsupported bindings and native range limits.
+
+**Checked:** Focused coverage in vg124_1036. Joined editor and graphics verification pending.
+
+## 2026-12-22 (round 1035): Generate Volumes From Rooms
+
+**Asked:** Preview live and baked rooms together and apply selected sensor regions in one Undo step.
+
+**Added (task 1035)**
+- Generate Volumes From Rooms fits authored air on a cancellable worker, recovers supported baked rooms and accepts an explicit interior seed for a selected mesh.
+- Choose a purpose, preset and grouping. Review the predicted member count, unchecked rows, locked groups and sources that need another preview.
+- Apply checked rows together. The analytic members keep their room provenance and existing scene owners. Each source remains available for editing.
+
+**Checked:** Eight acceptance cases cover mixed rooms, stale previews, generation conflicts, cancellation and one editor Undo. Independent source review passed. Joined runtime checks remain pending.
+
+## 2026-12-22 (round 1034): Regenerate affected room volumes
+
+**Asked:** Keep edited labels, hand shapes and exclusions when room geometry changes.
+
+**Changed (task 1034)**
+- Match owner-local boxes by region and piece key. Preview additions, moves, resizes and removals while retaining member IDs on matches.
+- Coalesce pending region requests and reject superseded jobs, stale previews and ambiguous edits to shared shapes.
+
+**Checked:** Focused native coverage for room edits, retirement, cancellation and conflicts. Joined editor and platform checks remain with Hub.
+
+## 2026-12-22 (round 1033): Keep Volume Groups through Bake and Join
+
+**Asked:** Keep selected regions together when baking, restoring or joining objects.
+
+**Changed**
+- Bake moves analytic boxes and hulls from active piece branches onto the baked object. Unbake uses retained piece IDs to return them. Mesh and live Blockout joins preserve their world placement and group membership.
+- Trigger references keep their original collider identity. Check the Console for members needing repair when an owner disappears or a transform cannot be recovered.
+
+**Checked:** Added focused remapping tests for transformed owners and missing sources. Joined editor execution is tracked by the Hub.
+
+## 2026-12-23 (round 1032): Pick and combine room volumes
+
+**Asked:** Select separate rooms on baked meshes and organize them into labeled volume groups.
+
+**Added**
+- The Pick page previews baked rooms and shows room box footprints. Click a room, drag a selection box, or use the list. Add or subtract rooms, scroll through stacked rooms, and isolate a floor by height.
+- Combine selected rooms across owners, split a subset of the active group, or reassign rooms to another group. Each edit creates one Undo step and preserves the scene geometry and hierarchy.
+
+**Checked:** Six focused model and footprint tests passed 45 checks on Windows. Joined editor event and Undo checks are pending integration.
+
+## 2026-12-22 (round 1031): Mesh-only region detection
+
+**Asked:** Recover enclosed regions from edited bakes, joined meshes and imports.
+
+**Added (task 1031)**
+- Find the cells reachable from an owner-local seed using exact rectangular walls and optional temporary portal cuts. Return the disjoint cell boxes for a bounded region.
+- Show manual draw or fit guidance when the seed leaks, the shell is ambiguous, or the geometry or search budget prevents a result.
+
+**Checked:** Nine focused Windows tests passed with 263 checks. Joined checks remain with the Hub.
+
+## 2026-12-22 (round 1030): Recover rooms from a baked Blockout
+
+**Asked** Identify separate interiors inside one baked mesh while keeping construction pieces disabled.
+
+**Added (task 1030, ADR 0204)**
+- Recover retained box rooms by object ID even after renaming their holder. Check the original and evaluated mesh against the bake before offering rooms. Leave geometry, UVs, materials and collision unchanged.
+
+**Checks** Cover multiple rooms, mirrored parents, stale meshes, changed modifiers and missing sources.
+
+## 2026-12-22 (round 1029): Group rooms through clear openings
+
+**Asked** Propose volumes by room, connected suite, floor or building.
+
+**Changed (task 1029)**
+- Derive links from clear door and hallway cuts in box rooms. Accept measured openings and explicit vertical links for other sources. Keep manual joins, splits and exclusions separate from physical adjacency.
+
+**Checks** Exercise partitions, windows, blocked doors, stacked rooms, courtyard exclusions and deterministic proposals.
+
+## 2026-12-22 (round 1028): Fit room volumes around solid obstructions
+
+**Added (task 1028)**
+- Fit nonblocking Volume Group boxes to Blockout room air, excluding solid obstructions and flagging approximate boundaries for review.
+
+## 2026-12-22 (round 1027): Volume source snapshots
+
+**Asked:** Capture selected live rooms and mesh sources for volume generation.
+
+**Added (task 1027)**
+- Resolve overlapping selections once. Keep the building as the sensor owner, with the source piece ID and its hierarchy path for tracking edits. Discard stale previews after geometry, placement or door changes.
+
+**Checked:** Four focused cases in vg124_1027 cover nested selection, disabled construction, evaluated geometry, stale previews and invalid inputs. Runtime checks await joined verification.
+
+## 2026-12-22 (round 1026): Open Volume Groups in the Inspector
+
+**Asked** Connect volume authoring and Play diagnostics to the editor.
+
+**Changed (task 1026, ADRs 0202 and 0204)**
+- Open Volume Groups from Window, the command palette or the Inspector. Browse and manage groups, edit profiles, pick or generate regions, inspect Play events and toggle a separate viewport overlay.
+- Export or preview a native mesh companion with volume_groups manifest_export or manifest_preview and a quoted .vgmanifest path.
+
+**Checks** Added five editor cases covering navigation, selection, Play restrictions, Undo, independent overlays, editor isolation and manifest commands. Joined execution remains pending.
+
+## 2026-12-23 (round 1025): Inspect volume occupancy and dispatch in Play
+
+**Asked** to explain current volume occupancy, priority, stale members and ignored events.
+
+**Added** a Trace page with current spatial weights and bounded Play history, including profile dispatch outcomes. The analytic path probe samples world points as an actor, camera or listener with private occupancy state.
+
+**Checked** focused fixtures cover overlap priority, forward and reverse scrub, callback isolation, missing references and bounded event capture. Joined execution is pending Hub verification.
+
+## 2026-12-22 (round 1024): Inspect volume groups through walls
+
+**Asked:** Distinguish volume groups, their members and falloff while inspecting crowded floors.
+
+**Changed (task 1024, ADRs 0202, 0204)**
+- Turn on the volume overlay for named, hatched silhouettes. Thin edges show individual members and a stronger outline follows their combined footprint on screen. The inner band estimates falloff. Floor Y (m) isolates members crossing a chosen world height.
+- Clipped or unresolved volumes show warnings. Visibility controls leave collision settings and the red solid and green trigger preview unchanged.
+
+**Checked:** CPU canvas fixtures cover overlaps, separate islands, floor filtering, invalid values and clipping. Joined editor and GPU checks pending.
+
+## 2026-12-22 (round 1023): Edit volume groups and shared presets
+
+**Asked:** Let level designers tune several groups together, preview overrides and see which target needs a local mapping.
+
+**Changed (task 1023, ADR 0204)**
+- Open the Volume Groups Inspector and use Edit together to adjust one setting across a selection. Add members by ID or remove them from the group.
+- Create a preset by purpose or attach an existing one from Profile library. Preview the active group's effective fields and target eligibility without firing actions. Edit local parameters, reset overrides, or explicitly enter shared editing to change the preset and mapping key for all users.
+
+**Checked:** Focused tests cover mixed values, locked and missing groups, membership, missing presets, target eligibility, shared confirmation, cooldown and reset. Joined editor interaction and Undo verification belong to the Hub.
+
+## 2026-12-22 (round 1022): Browse and filter Volume Groups
+
+**Added (task 1022)**
+- Search Volume Groups by group, member, owner or purpose. Filter by floor height, solo or hide overlays, spot missing members and toggle unlocked groups.
+
+## 2026-12-22 (round 1021): Volume group editing
+
+**Asked** Edit volume groups across unrelated owners with one Undo per operation.
+
+**Changed (task 1021)**
+- Create, rename, assign, select, split, merge, duplicate, lock and delete Volume Groups. Resolve label collisions and require confirmation before merging different settings.
+- Preserve source shapes and other memberships when removing links or deleting a group.
+
+**Checks** Cover multi-owner assignment, shared memberships, missing members, lock behavior, split and duplicate, and merge conflict resolution.
+
+## 2026-12-22 (round 1020): Scene and Play volume groups
+
+**Asked** Keep volume definitions across scene edits and run grouped contacts in Play.
+
+**Changed (task 1020, ADRs 0196 and 0204)**
+- Clone authored groups and profiles, remap duplicated owners and keep Play effects out of scene snapshots.
+- Combine analytic actor origins, camera and listener points with available Jolt trigger pairs. Expose transient weights, events, camera frames and local action bindings.
+
+**Checks** Cover a two-box crossing, owner removal, restart and preview isolation. Joined Play verification belongs to the integration pass.
+
+## 2026-12-22 (round 1019): Local Volume Group actions
+
+**Asked:** Connect filtered Volume Group events to typed, project-local gameplay handlers.
+
+**Added (task 1019)**
+- Resolve effective profile fields before calling a registered purpose, key and version.
+- Track cadence, cooldown, once per visit and once per session by group, actor, target and profile.
+- Suppress reward replay during restore and reconnect, and clear occupancy on cancellation without running exit actions.
+
+**Checked:** Focused C++17 tests and joined runtime checks are tracked in task 1019.
+
+## 2026-12-22 (round 1018): Blend effects across shared doorways
+
+**Asked:** Keep a group effect steady across a shared doorway and restore the underlying setting on exit.
+
+**Added (task 1018)**
+- The blend calculation finds exposed walls across grouped boxes and convex regions. Partially covered walls retain their exposed edges.
+- Each channel layers higher priorities over lower ones. Smaller group IDs win ties. Effects can ease in and out or cut immediately.
+
+**Checked:** Focused coverage includes the lobby path, rotated doorways, convex joins, partial openings, overlapping floors and transitions at 30, 60 and 120 Hz.
+
+## 2026-12-22 (round 1017): Spatial lookup for Volume Groups
+
+**Asked:** Sample independent cameras and listeners without adding physics components and test actor shapes in changed regions.
+
+**Added (task 1017)**
+- Index analytic boxes and convex members in world space, retire unloaded or invalid replacements, and filter targets by kind and layer. Actors support point or sphere queries. Native trigger contacts remain separate.
+
+**Checked:** Focused scenarios cover transforms, lobby boundaries, target filters and invalid inputs. Joined platform and stress results belong to the pass verification.
+
+## 2026-12-22 (round 1016): Read Auto Collider trigger contacts after simulation
+
+**Asked:** Keep trigger occupancy stable across sleeping bodies and collider replacement.
+
+**Changed (task 1016, ADRs 0202 and 0204)**
+- Read overlapping Rigidbody objects and individual trigger parts after the final Jolt substep. Keep existing layer masks, solid response and cumulative sensor counts.
+- Refresh installed shapes when compound data, source geometry or primitive dimensions change.
+
+**Checked:** Focused Clang syntax checks with and without Jolt. Joined runtime checks remain with the Hub.
+
+## 2026-12-22 (round 1015): Group occupancy events
+
+**Asked:** Emit one group visit across overlapping members and multiple colliders on the same actor.
+
+**Added (task 1015)**
+
+- Reduce each fixed-step contact snapshot into ordered Enter, Stay and Exit records per group, logical actor and target.
+- Emit cancellation records on removal and unload, and emit Stay for occupied groups during restoration so Enter actions are reserved for new visits.
+
+**Checked:** Focused Windows tests passed all 376 checks and all seven reference event traces. Joined runtime verification remains pending.
+
+## 2026-12-22 (round 1014): Save and copy Volume Groups
+
+**Asked:** Keep authored volume memberships and behavior settings through scene reloads and copies.
+
+**Changed (task 1014)**
+- Scenes retain stable group and member IDs, owner and part references, analytic shapes, profile fields, overrides and edit provenance. An empty legacy scene needs no new record.
+- Copies use the selected owners and fresh member and group IDs. A conflicting destination profile keeps its settings. Malformed records fail before replacing the open scene.
+
+**Checked:** Added focused native coverage for legacy scenes, round trips, malformed records, history and copy remapping. Joined runtime verification belongs to the integration pass.
+
+## 2026-12-22 (round 1013): Volume Group build and test registration
+
+**Asked:** Support separate delivery of Volume Group modules, tests, stress and bridge checks.
+
+**Changed (task 1013, ADR 0133)**
+- Discover optional scene, render and editor sources and numbered test groups on Windows, POSIX and CMake builds. Use directory-specific Windows object names.
+- Select individual tests with --group vg124_NNNN and stress with --only vg124. Stage the four bridge packages in CI when the receiver harness is present.
+
+**Checked:** Windows and POSIX registration fixtures with absent, present and removed providers. Dependency-free CMake configuration. Joined binary, sanitizer and package checks remain with the hub.
+
+## 2026-12-22 (round 1012): Shared volume profiles
+
+**Asked:** Define reusable effects with group-specific settings and local project bindings.
+
+**Added (task 1012, ADR 0210)**
+- Defined 13 versioned purposes, parameter units and limits, typed custom fields and per-group overrides. Missing assets and unknown actions remain inactive.
+
+**Checked:** The isolated Windows catalog runner passed 358 checks. Joined persistence, bridge and platform checks remain with the Hub.
+
+## 2026-12-22 (round 1011): Transfer Volume Groups over Live Link
+
+**Asked** Share groups across owners without changing older clients or collision.
+
+**Changed (task 1011, ADR 0209)**
+- Add optional vg1 snapshots for trigger subsets, local regions and typed profile requests. Stage large groups until complete and retire each group independently.
+
+**Checks** Exercise negotiation, typed round trips, repeated and interrupted updates, stale sequences and byte limits.
+
+## 2026-12-23 (round 1010): Compare Play costs on matched scenes
+
+**Asked** Establish the baseline for Volume Groups on existing scenes.
+
+**Changed (task 1010, ADRs 0196 and 0204)**
+- Pair empty, static and moving scenes across builds. Report loading, Play startup, fixed updates, CPU drawing, initial Live Link traffic and working set separately.
+
+**Checks** Validate the original Auto fixtures and contact endpoints. Check pairing, sample rejection and percentile calculations independently of the scheduled measurements.
+
+## 2026-12-23 (round 1009): Add Volume Group reference scenes
+
+**Asked** Provide repeatable geometry and expected traces for group and bake checks.
+
+**Changed (task 1009, ADR 0196 and 0204)**
+- Pin three original scene hashes and add seven synthetic layouts with point paths, events and weights.
+
+**Checks** Compare regenerated data and source hashes. Check a continuous lobby crossing at the shared seam.
+
+## 2026-12-23 (round 1008): Shared Volume Group records
+
+**Asked:** Let separately named groups use the same room or trigger without copying collision geometry.
+
+**Added (task 1008, ADR 0208)**
+- Scene-local member and group IDs survive label and list changes. Missing links remain available for repair.
+- Explicit trigger references, owner-local boxes and convex points share one membership model. Groups reference profiles by key and filter cameras, listeners and actors independently.
+
+**Checked:** All 87 checks in eight focused Windows model tests passed. Joined persistence and editor checks belong to the integration pass.
+
+## 2026-12-22 (round 1007): Transfer large compounds in Live Link
+
+**Asked** Remove the 64-part cutoff and verify three complex scenes across all bridges.
+
+**Changed (task 1007, ADR 0203)**
+- Allow large compound snapshots in Blendity, Unity, Godot, Unreal and Blender. Honor older receivers' advertised limits and keep byte and hull validation.
+
+**Checks** Verify whole-owner replacement, retirement and large-set decoding past 64 and 128 parts.
+- Correct Unreal mesh front faces so downward collision queries hit imported stairs.
+
+## 2026-12-22 (round 1006): Tune compound selection for connected geometry
+
+**Asked** Improve Auto Fit and compare with hand tuning in complex scenes.
+
+**Changed (task 1006, ADR 0196 and 0204)**
+- Prefer exact compounds from eight triangles per child. Keep sampled fits on static meshes.
+- Scan physics bindings once per object and run single-body worlds without worker dispatch.
+
+**Checks** Exercise exact L stairs, switching to Mesh and restoring the original treads. Compare simulation and ray queries separately in Unity.
+
+## 2026-12-22 (round 1005): Estimate collider cost for each static object
+
+**Asked:** Choose simple or mesh collision automatically, preserve overrides and clear disabled colliders on Live Link.
+
+**Changed (task 1005, ADR 0196 and 0204)**
+- Added per-object Auto Fit and a selection action for unassigned meshes.
+- Retire inactive and disabled collision on link updates and reconnects.
+
+**Checked:** Added editor and native Live Link regressions for automatic selection, manual overrides, disabled parts and reconnects.
+
+## 2026-12-22 (round 1004): Choose collision per object
+
+**Asked:** Control the cost of trigger boxes, simple shapes and mesh fallback.
+
+**Changed (task 1004, ADR 0196 and 0204)**
+- Added per-object Auto Colliders controls for overlap volumes, simple solids and static mesh fallback. Switching back restores the authored fit.
+- Exclude disabled advanced categories from Play, saved preview and Live Link.
+
+**Checked:** Added regression tests for switching, Undo, reload, solid contacts and trigger overlaps.
+
+## 2026-12-22 (round 1003): Walk complex Blockout stairs in Play
+
+**Asked:** Fit stairs with simple colliders and walk both ways through all four staircases in a complex room.
+
+**Changed (task 1003, ADR 0196 and 0204)**
+- Basic Auto Colliders can fit isolated filled L stairs with boxes and spiral stairs with approximate rotated boxes.
+- A PlayerController with a centered upright kinematic capsule now uses Jolt contacts, steps and floor following during Play.
+
+**Checked:** Added fit, reload, budget, movement and wall tests. Walked straight, L, U and spiral stairs in both directions at 30, 60 and 120 Hz in a 216-piece prototype.
+
+## 2026-12-22 (round 1002): Explain automatic collider counts
+
+**Asked:** Make large room groups easier to fit and check.
+
+**Changed (task 1002, ADR 0196 and 0203)**
+- Updated the Auto Colliders guide with automatic budgets, room checks and current Live Link limits.
+
+**Checked:** Compared the controls with Basic, Advanced and batch Inspector labels. The full editor gallery probe retained all 76 boxes after a rebuild.
+
+## 2026-12-22 (round 1001): Exercise a larger collider record
+
+**Asked:** Verify large compounds beyond the old part limit.
+
+**Changed (task 1001, ADR 0196)**
+- Use 1,024 columns to exercise the former 32 KiB record boundary.
+
+**Checked:** The original test fit and restored all 640 columns but their compact serialization did not cross the intended boundary.
+
+## 2026-12-22 (round 1000): Preserve a fit across equivalent Blockout rebuilds
+
+**Asked:** Verify the generated gallery collider.
+
+**Changed (task 1000, ADR 0196)**
+- Bind new Basic Blockout fits to their oriented polygons when the vertex positions are unique. Keep legacy records readable. Rebuilding the same polygons in a different order preserves collision.
+
+**Checked:** Compared the geometry before and after a full-editor rebuild. Added tests for reindexing, winding, moving a vertex, Bake and Unbake.
+
+## 2026-12-22 (round 0999): Reduce Blockout collider counts
+
+**Asked:** Check whether a complex layout gets efficient colliders and preserves room volume.
+
+**Changed (task 0999, ADR 0196)**
+- Compare six ways of partitioning manageable solid grids. Keep the fewest valid boxes and retry the original ordering for existing manual edits if necessary.
+
+**Checked:** The 20-room gallery went from 157 boxes to 76 with 421.5 cubic metres of solid material and 1,374 cubic metres of air. The geometry probe passed 162 route checks after reopening. Added a Play regression for doorway, wall and lintel contact.
+
+## 2026-12-22 (round 0998): Fit larger Blockout compounds
+
+**Asked:** Let complex layouts use enough collider parts to preserve usable space.
+
+**Changed (task 0998, ADR 0196 and 0202)**
+- Basic and Architecture use automatic part counts. Set Parts to zero for automatic or enter a positive budget. Scene count is automatic by default. Simulation, work and file safeguards remain active.
+- Larger compounds stay local when a Live Link bridge only supports 64 parts. Older editors can reject the new counts.
+
+**Checked:** Added regression cases for 640 columns, a continuous beam with 65 openings, scene persistence and bridge refusal.
+
+## 2026-12-22 (round 0997): Check colliders on duplicated groups
+
+**Asked:** Verify copied collider ownership across history and scene loading.
+
+**Changed (task 0997, ADR 0202)**
+- Added a regression for advanced colliders on nested objects after Duplicate, Undo, Redo and reopening a scene. The original and duplicate keep separate ownership.
+
+**Checked:** Confirmed the decoder derives ownership from the containing object. Joined runtime test pending.
+
+## 2026-12-22 (round 996): Recover material files without losing edits
+
+**Asked** Check missing, moved and replaced assets during editing and reloads.
+
+**Changed (task 0996)**
+- Assets > Refresh and the Project window Refresh action update clean native materials shared by scenes and imported prefabs. Use Materials > Duplicate as Asset if your edits conflict with a file changed outside Blendity.
+- Refresh keeps the current material if a native replacement contains invalid numbers.
+- A scene can reconstruct a missing material without replacing a file that returned. Project moves update axis material and toon texture paths across Undo.
+
+**Checks** Added temporary-project regressions for recovery, prefab instances, folder moves and Undo after refreshing a renamed material. The Windows follow-up exercises FBX reimport with a matching source, persisted lilToon paths and Undo of a newly created cone.
+
+## 2026-12-22 (round 995): Keep custom normals aligned through Reset XForm
+
+**Fixed** Applying rotation and scale to a duplicated mesh now turns its custom normals and shape offsets with it, including mirrored and uneven scales. Reset XForm leaves the mesh intact if an axis has zero or invalid scale.
+
+**Verification** The modeling regressions cover a shared mesh and material, modifier edits, undo and redo, and saving and reloading the scene.
+
+## 2026-12-22 (round 993): Fit simple boxes to adjoining Blockout rooms
+
+**Asked** Generate simple colliders on a set of Blockout rooms without filling their interiors.
+
+**Changed** Basic preview resolves nested orthogonal room boundaries on current live results and unchanged bakes. Stale results cannot be applied. Apply appears above the part editor, with batch guidance for checked rows.
+
+**Verification** Preview two rooms, check their walls, floor, lintel and shared opening, then Apply, reload and Undo on live and baked geometry. Verify stale edits and a low part budget leave the object unchanged.
+
+## 2026-12-22 (round 0992): Keep Blockout edits inside selected groups
+
+**Asked:** Check other operations for grouped selection mistakes.
+
+**Changed (task 0992, ADR 0129)**
+- Blockout material, tiling and build settings now respect selected hierarchy folders. Selecting an unrelated object no longer changes every Blockout. Apply Scale and Bake recognize grouped Blockouts, and selecting a parent with its children reaches each root once.
+
+**Checked:** Added grouped command, Undo, scale, Bake, duplicate and OBJ export regressions. Joined runtime checks pending.
+
+## 2026-12-22 (round 991): Select completed Blockouts for collider previews
+
+**Asked** Prepare several selected Blockout pieces or groups for simple collider generation.
+
+**Changed (task 0991)**
+- Open Auto Colliders and choose **Select Blockout Result** or **Select Blockout Results**. Each completed mesh includes all its pieces and cuts. Check the doorway clearance in the preview.
+- The action follows active empty folders, keeps explicitly selected ordinary meshes and selects each result once. It leaves the pieces and existing colliders alone.
+
+**Checks** Added Inspector click tests for grouped selections, pinned Inspectors, excluded children and the single and batch controls.
+
+## 2026-12-22 (round 990): Keep the shared doorway open in adjoining Blockout rooms
+
+**Fixed** The Architecture preset could ask you to split a two-room Blockout into individual walls because it treated tiny rounding differences as extra openings. The guide regression checks the doorway and surrounding collision before and after Apply.
+
+## 2026-12-22 (round 989): Edit a Blockout wall or face in the Inspector
+
+**Asked** Assign different materials and texture scales to room faces and choose whether touching surfaces blend.
+
+**Changed** Click a face or choose a side under Face Material. Override its material, tile scale or seam independently. Generated frames, leaves and glass use the opening's class and piece scale.
+
+**Verification** Check a cylinder cut and separate interior and exterior overrides, invalid input, reset and Undo.
+
+## 2026-12-22 (round 988): Blend materials where Blockout pieces touch
+
+**Asked** Keep a crisp edge or soften a material change without rounding a wall.
+
+**Added** A positive material blend distance fades between adjacent opaque standard materials on a shared edge. Width is measured on each side in Blockout metres. The wider setting wins. An explicit zero on a face keeps that edge sharp.
+
+**Limits** Active transitions use CPU material views and native CPU path tracing and can slow navigation. Solid mode and exported or saved baked meshes use discrete materials. Lit and Unlit materials must match. Transparent, Toon and hand-painted surfaces keep sharp edges.
+
+**Architecture** The Blockout worker stores derived contact segments and UV projections on the live mesh. Shading uses this immutable table before lighting. See ADR 0207.
+
+## 2026-12-22 (round 0987): Assign Blockout surfaces independently
+
+**Asked:** Assign materials and texture scale to specific walls, faces and room components.
+
+**Changed (task 0987, ADR 0206)**
+- A piece can override texture size by component or source face. Interior walls and the outside of the shell keep separate assignments. Coplanar surfaces can retain material boundaries.
+
+**Checked:** Added core regression checks. Joined editor and native runs pending.
+
+## 2026-12-22 (round 986): Arrange lights in rows, rings and along curves
+
+**Asked** Use Array and path modifiers directly on lights.
+
+**Changed (task 0986, ADR 0205)**
+- Light objects support Array, Curve and Mirror. Combine Fit Curve with a Curve modifier for a path that fills as it grows.
+- Scene and Game reuse a single lighting walk when the light modifiers have matching visibility.
+- Separate Scene and render visibility controls apply to emitter placement. Native lighting bakes track each placement. Live Link and exported objects retain the authored light.
+
+**Checks** Offline regressions cover Inspector actions, Undo, placement, cache dependencies, mixed bake channels, persistence and growth limits.
+
+## 2026-12-22 (round 985): Preview Wikimedia images from Openverse
+
+**Asked** Show thumbnails when browsing Openverse images.
+
+**Changed** Load a bounded Commons preview for eligible PNG files. Recognize the English CC0 deed with or without a trailing slash. Keep the source page available when a thumbnail is missing.
+
+**Verification** Check non-square images, failed preview requests, malformed results and independent license verification before saving.
+
+## 2026-12-22 (round 0984): Show Poly Haven material previews
+
+**Asked:** Fix missing or distorted previews when browsing online materials.
+
+**Changed (task 0984, ADR 0195)**
+- Poly Haven search shows named textures, includes categories and loads previews from the provider's image CDN. Preview tiles preserve image proportions and transparency against a neutral background. Repeat visits can reuse decoded previews in memory. A missing preview leaves the source available.
+
+**Checked:** Compared the official texture catalog and a 255 by 256 PNG thumbnail with provider metadata. Added offline regressions. Joined native runs pending.
+
+## 2026-12-22 (round 983): Preview online materials and images before inspection
+
+**Asked** Make Poly Haven and Openverse previews work in the online catalog.
+
+**Changed (task 0983)**
+- Show available thumbnails above the title and Source Page. A missing preview still leaves the source and eligible file checks accessible.
+- A failed or canceled search keeps the previous results and scroll position. New pages open at the top.
+
+**Checked** Offline grid and page-state regressions cover result identity, clipping and refresh behavior.
+
+## 2026-12-22 (round 982): Check two rooms and the way outside
+
+**Asked** Verify that explicit wall collision leaves doorways open after a scene reload.
+
+**Added** The physics regression crosses the shared opening and exterior exit, returns to the back wall, and checks both jambs. A separate floor still supports a falling object when the wall compound is disabled.
+
+**Verification** Run the physics group with Jolt and with the dependency-free solver. Only Jolt checks the full capsule.
+
+## 2026-12-22 (round 981): Inspect collider edges through walls
+
+**Asked** See collider geometry behind walls without losing the surrounding scene.
+
+**Changed** The active object's collider shows dim edges through surfaces and bright exposed edges. Other rooms keep ordinary depth testing. Applied advanced shapes and explicit Mesh colliders have inspection outlines.
+
+**Verification** The editor checks active and background objects, applied shapes, disabled collision and Undo depth.
+
+## 2026-12-22 (round 0980): Inspect collider previews through walls
+
+**Asked:** Show the shape of collision inside a mesh without hiding the scene.
+
+**Changed (task 0980, ADR 0202)**
+- Advanced preview starts in X-ray. Exposed edges appear brighter than hidden edges. Red indicates solid shapes and green indicates trigger volumes. Choose Collision only for an isolated view or hide the preview to inspect the scene.
+
+**Checked:** Added depth, clipping, visibility and selected saved wire checks. Integrated tests pending.
+
+## 2026-12-22 (round 979): Specify the shapes used by Play tests
+
+**Asked** Require collider components for contact, including on existing meshes.
+
+**Changed** Declared contact geometry on test floors, posed characters, moving boxes and stress scenes. Older projects that relied on automatic mesh contacts need explicit colliders.
+
+**Verification** The existing landing, stacking and opening checks retain their original tolerances.
+
+## 2026-12-22 (round 978): Transfer only explicit collision to linked meshes
+
+**Asked** Keep visual meshes free of implicit collision and simplify shape transfer between engines.
+
+**Changed** Unreal Live Link enables collision for authored shapes and explicit triangle collision. Removing the last generated shape keeps unrelated manual primitives. The sender and named export omit unknown single shapes.
+
+**Verification** Exercise shape changes, removal, reconnect and trigger support on the receiving engine.
+
+## 2026-12-22 (round 0977): Require collision components in Play
+
+**Asked:** Let a Rigidbody move without giving every visible mesh a collision shape.
+
+**Changed (task 0977, ADR 0204)**
+- Only enabled collision components participate in Play. Disabling or removing a collider releases the body. Invalid or stale generated parts no longer turn into triangle collision.
+- The dependency-free simulator approximates explicit primitives and valid legacy static parts. Advanced compounds, including sensors, still require Jolt.
+
+**Checked:** Added motion, contact, removal and stale geometry tests for both physics paths. Integrated runs pending.
+
+## 2026-12-22 (round 0976): Show collider previews and switch saved collision independently
+
+**Asked:** Distinguish solids and trigger volumes while previewing, and switch visibility and collision independently.
+
+**Changed (task 0976)**
+- Basic preview outlines are red. The advanced Collision preview shows red solids and green trigger volumes with counts. Ordinary Scene wires keep their existing colors.
+- Show Preview hides pending shapes without discarding edits. Collision Enabled uses the saved component flag and supports Undo. Add Box Collider creates a single shape on a mesh.
+
+**Checked:** The isolated raster suite passed 650 checks. Added editor coverage for pending data, Undo, Redo, persistence and single Collider precedence. Joined suites are tracked by the Hub.
+
+## 2026-12-22 (round 975): Filter project changes and review GitHub destinations
+
+**Asked** Improve the Version Control panel and connect repository setup, branches and GitHub.
+
+**Changed** Filter changed files by staged, unstaged and conflicted state. Open the branch picker directly, inspect the linked origin, and choose the current branch for a draft pull request.
+
+**Verification** Offline panel tests cover mixed file states, review of the full index, an existing unsupported origin and a confirmed draft using a simulated GitHub client.
+
+## 2026-12-22 (round 0974): Find a project branch from the status bar
+
+**Asked:** Search project branches and review switching or creating one.
+
+**Changed (task 0974, ADR 0169)**
+- Open Project Git from the status bar, search local branches and cached origin branches, then review a switch or create a local branch at the current commit. The picker shows the current branch and keeps the existing checkout safeguards.
+
+**Checked:** Added editor tests for branch filtering, unavailable rows, review, cancellation, dirty state and creation. Joined verification pending.
+
+## 2026-12-22 (round 973): Distinguish local and cached origin branches
+
+**Asked** Give the branch picker the current branch, tracking target and available cached branches.
+
+**Changed** Project Git now reports local and cached origin tips from the same reviewed snapshot. An explicit switch to an available origin branch creates a local tracking branch. Existing local names stay protected. The editor can tell a missing origin from one with an unsupported URL.
+
+**Verification** Isolated project repositories exercise tracking, unsupported origins, ambiguous names and stale and dirty checkout requests without a network connection.
+
 ## Blendity 1.2.3
 
 Changes since the public 1.2.0 release include the 1.2.1 and 1.2.2 candidates.
@@ -1664,7 +7464,7 @@ Combined Windows Release passed 55,095 dependency-free and 55,118 optional-libra
 
 - Reuse the sorted material list between changes to its keys or shared bindings. Run the existing material-name synchronization on every frame.
 
-**Checked:** On two cores with an 8 GiB ceiling and no swap, the median steady frame for 10,000 loaded materials fell from 0.82–0.88 ms to 0.44 ms. The ordered catalog and saved scene matched. See [task 0681](../docs/tasks/0681-material-catalog-frame-hashing.md) for changed-frame and platform verification.
+**Checked:** On two cores with an 8 GiB ceiling and no swap, the median steady frame for 10,000 loaded materials fell from 0.82–0.88 ms to 0.44 ms. The ordered catalog and saved scene matched. See [task 0681](docs/tasks/0681-material-catalog-frame-hashing.md) for changed-frame and platform verification.
 
 ## 2026-12-04 (round 677): Reuse Scene overlap markers on a stable view
 

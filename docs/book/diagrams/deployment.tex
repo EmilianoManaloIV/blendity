@@ -5,8 +5,8 @@
   \node[box, right=of meta, yshift=18mm] (win) {windows\\ \footnotesize Blendity-full + Blendity (no libs),\\ \footnotesize Inno Setup, install / start / uninstall checked};
   \node[box, right=of meta] (lin) {linux (Ubuntu 22.04)\\ \footnotesize AppImage + .tar.gz,\\ \footnotesize GCC 14's runtime shipped};
   \node[box, right=of meta, yshift=-18mm] (mac) {macos (arm64)\\ \footnotesize a .dmg, started headless};
-  \node[box, right=of lin, yshift=-30mm] (books) {books\\ \footnotesize \code{make\_books.py --check --pdf}};
-  \node[box, right=of lin, yshift=30mm] (bridges) {bridges\\ \footnotesize the five Live Link packages\\ \footnotesize (artifacts; attached by hand)};
+  \node[box, right=of lin, yshift=-30mm] (books) {books\\ \footnotesize \code{make\_books.py --pdf}};
+  \node[box, right=of lin, yshift=30mm] (bridges) {bridges\\ \footnotesize Live Link packages\\ \footnotesize verified build artifacts};
   \node[box, right=22mm of lin, fill=blAmber!15, draw=blAmber] (rel) {\code{publish\_release.sh}\\ \footnotesize the GitHub Release: 3 installers under fixed\\ \footnotesize names, \code{SHA256SUMS.txt}, the two PDFs;\\ \footnotesize the libraries archives into the\\ \footnotesize ``libraries'' release};
   \node[box, right=of rel] (user) {The user's machine\\ \footnotesize \code{releases/latest/download/<name>};\\ \footnotesize Blendity hands over to Blendity-full\\ \footnotesize when the libraries load};
   \node[box, below=of user] (upd) {The updater (\code{src/core/releases.cpp})\\ \footnotesize once a day: a newer release? Install\\ \footnotesize checks the SHA-256; Version History\\ \footnotesize installs any build, older ones too};

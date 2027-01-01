@@ -1,4 +1,4 @@
-% The Live Link sequence: discovery, connection, the sync, then changes as they happen.
+% The Live Link sequence: discovery, connection, the saved scene, then later saves.
 \begin{tikzpicture}[node distance=4mm]
   \node[box, fill=blAmber!15, draw=blAmber, minimum width=34mm] (b) {Blendity\\ \footnotesize \code{src/editor/livelink.*}};
   \node[box, right=100mm of b, minimum width=34mm] (c) {A bridge\\ \footnotesize Blender / Unity / Godot / Unreal};
@@ -7,14 +7,14 @@
   \draw[blGrey, line width=0.5pt] (b.south) -- (bb);
   \draw[blGrey, line width=0.5pt] (c.south) -- (cb);
   \foreach \y/\dir/\txt in {
-    8/r/{writes \code{\textasciitilde/.blendity/livelink.json}: the port, pid, scene and inbox},
-    19/l/{reads the file every 2 s while not connected; connects to the port (TCP, 127.0.0.1 only)},
-    30/l/{\code{hello}: the app, the bridge's version, its caps (\code{skins})},
-    41/r/{\code{sync} \ldots\ \code{sync\_end}: every object, mesh (a glTF binary), material, light, camera, the world},
-    54/r/{each frame, at most 60 a second: the difference since the last comparison - \code{transform}, \code{pose}, \code{deform}, \code{mesh}, \code{material}, \code{texture}, \code{clip}, \code{delete}, \code{play} \ldots},
-    68/r/{a slow client's queue is coalesced by key (a newer \code{transform} replaces the queued one), never past a \code{mesh} or a \code{delete}},
-    80/l/{Send to Blendity (Blender, Unreal): a snapshot folder into the inbox, imported within a second},
-    91/r/{\code{livelink stop} or exit: the discovery file is removed}}{
+    8/r/{writes \code{\textasciitilde/.blendity/livelink.json} with the connection details},
+    19/l/{connects to the local TCP port and identifies the bridge},
+    30/l/{advertises capabilities and, for a paired session, the project scope},
+    41/r/{initial sync from the last eligible save, including objects, meshes, materials and lights},
+    54/r/{a new save stages changed geometry, textures and lighting for transfer},
+    68/l/{a paired bridge can acknowledge a managed update or report a conflict},
+    80/l/{saved engine references return through the paired session when enabled},
+    91/r/{\code{livelink stop} or exit ends the connection}}{
     \ifx\dir r
       \draw[flow] ($(b.south)+(0,-\y mm)$) -- node[lbl, above, text width=92mm, align=center] {\txt} ($(c.south)+(0,-\y mm)$);
     \else
