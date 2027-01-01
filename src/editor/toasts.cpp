@@ -233,6 +233,9 @@ bool Editor::toasts_update(const Recti &view) {
   bool over = false;
   for (const ToastRects &tr : toast_rects_) {
     if (!u.hovered(tr.frame.intersect(view))) continue;
+    // A plain warning can sit over the next corner or remain after restarting
+    // the Room tool. Keep it visible without taking the click or pausing expiry.
+    if (room_.active && !toasts_on_dock_ && !tr.notice) continue;
     over = true;
     const auto it = std::find_if(toasts_.begin(), toasts_.end(), [&](const Toast &t) { return t.text == tr.key; });
     if (it != toasts_.end()) it->born = clock_now() - 0.5;  // (the timer waits while the pointer is on it: 2.5 s left once it leaves)

@@ -2880,6 +2880,7 @@ void Editor::blockout_command(const std::vector<std::string> &t) {
               "add door|window [width head [sill]] | add door [opening|single|double|sliding|arched|revolving] [width head] | add window [opening|single|double|arched|fixed|grid|round] [width head [sill]] | outline <x z> <x z> <x z> ... | set cell|method|detail|blend|wall|floor|ceiling|walls|opentop <value> | handle <side> <metres> [both] | "
               "room <x0 z0 x1 z1 height> | room circle <x z radius height> | roomopt circle|solid|subtract on|off, piece <word>, operation <word>, wall <metres> | "
               "draw room|box|cylinder|wedge|stairs|arch add|subtract|intersect|auto at <x y z> normal <x y z> size <du dz height> | "
+              "draw room new at <x y z> normal <x y z> size <du dz height> (start a new Blockout) | "
               "join --compound|--union|--smart [apply|cancel|<wall> keep|consolidate|remove|doorway|arch] | "
               "applyscale [size] (the Blockouts' scale into their pieces; size: the selected pieces' own) | "
               "turn [quarters] (the selected wedges, stairs and arches a quarter turn round the surface's normal) | "

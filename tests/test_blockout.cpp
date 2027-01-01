@@ -28145,6 +28145,55 @@ static void tests_round1687() {
   });
 }
 
+static void tests_round1705() {
+  test("1705 a warning over the next Room corner leaves the click available", [] {
+    Editor ed;
+    te_view(ed, "camera 10 70 14 0 0 0");
+    ed.command("tool room");
+    ed.command("blockout roomopt polyline on");
+    r477_settle(ed, 2);
+    ed.clear_toasts_for_test();
+    ed.command("toast Choose the next corner");
+    r477_settle(ed, 2);
+    const auto frames = ed.toast_frames_for_test();
+    CHECK(frames.size() == 1);
+    if (frames.size() != 1) return;
+    const auto &warning = frames.front();
+    const size_t depth = ed.undo_depth_for_test();
+    r477_click(ed, warning.x + warning.w / 2, warning.y + warning.h / 2);
+    CHECK(ed.room_tool_active_for_test() && ed.room_tool_stage_for_test() == 3);
+    CHECK(ed.room_tool_points_for_test() == 1 && ed.undo_depth_for_test() == depth);
+    CHECK(!ed.toasts_for_test().empty());
+  });
+
+  test("1705 an explicit new room stays separate and a rejected footprint leaves no empty Blockout", [] {
+    Editor ed;
+    te_view(ed, "camera 10 70 14 0 0 0");
+    ed.command("blockout draw room auto at 0 0 0 normal 0 1 0 size 4 4 2.6");
+    r495_built(ed);
+    auto *first = ed.active_object_for_test();
+    CHECK(first && first->parent && first->get<BlockoutPiece>());
+    if (!first || !first->parent || !first->get<BlockoutPiece>()) return;
+    const auto first_id = first->id, owner = first->parent->id;
+    const size_t depth = ed.undo_depth_for_test();
+    ed.command("blockout draw room new at 0 0 0 normal 0 1 0 size 4 0 2.6");
+    r495_built(ed);
+    CHECK(r477_count(ed, false) == 1 && r477_count(ed, true) == 1);
+    CHECK(ed.undo_depth_for_test() == depth && ed.active_object_for_test() == first);
+    ed.command("blockout draw room new at 0 0 0 normal 0 1 0 size 4 4 2.6");
+    r495_built(ed);
+    auto *second = ed.active_object_for_test();
+    CHECK(second && second->parent && second->parent->id != owner);
+    CHECK(r477_count(ed, false) == 2 && r477_count(ed, true) == 2);
+    CHECK(ed.undo_depth_for_test() == depth + 1);
+    ed.command("undo");
+    r495_built(ed);
+    CHECK(r477_count(ed, false) == 1 && r477_count(ed, true) == 1);
+    CHECK(ed.scene().find(first_id) && ed.scene().find(owner));
+    CHECK(ed.undo_depth_for_test() == depth);
+  });
+}
+
 }  // namespace
 
 void run_blockout_tests() {
@@ -28209,4 +28258,5 @@ void run_blockout_tests() {
   tests_round1654();
   tests_round1678();
   tests_round1687();
+  tests_round1705();
 }

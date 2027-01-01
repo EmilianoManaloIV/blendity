@@ -2627,7 +2627,7 @@ A window in a Blockout does not have to be a bare hole. Give it a Style and the 
 - A click on the frame or the glass in the Scene view selects the window - the thing you edit most (Width, Style); click the same spot again to select the frame or the glass itself. The Inspector of a part says "Made by Window ... - its shape follows the window's numbers; its modifiers are yours".
 - The shape follows the window: change the Width, the Frame Width or the Style and the editor makes the frame and the glass again, and the object and the modifiers on it stay. Bake to Mesh leaves them as separate objects; Unbake puts them back under the window.
 # Try it
-! cmd:blockout draw room auto at 0 0 0 normal 0 1 0 size 4 4 2.6 | 1. A room 4 m by 4 m and 2.6 m high, in a new Blockout
+! cmd:blockout draw room new at 0 0 0 normal 0 1 0 size 4 4 2.6 | 1. A room 4 m by 4 m and 2.6 m high, in a new Blockout. Each run starts its own Blockout. Move the previous example aside before repeating the lesson.
 ! cmd:blockout add window grid 1.6 2 0.9 | 2. A Grid window in the selected room's first wall: 1.6 m wide, from a sill at 0.9 m up to 2 m - three lights across and three up
 ! cmd:blockout set panes 4 2 | 3. Four panes across and two up, on the selected window
 ! cmd:blockout set frame 0.08 0.12 | 4. A frame 8 cm wide and 12 cm deep
@@ -2671,7 +2671,7 @@ A door in a Blockout does not have to be a bare hole either. Give it a Style and
 - The Blockout's mesh has only the clear hole through the wall, whatever Open Amount, Hinge Side, Leaf and the frame say, so it does not change when you swing a door. The frame (the two jambs and the head) and the leaf are made by the editor from the door's numbers: the frame with its pivot at the middle of the hole's bottom line, the leaf on the hinge. Change the Width, Leaf Thickness, Hinge Side or a material and the editor makes them again; the object and the modifiers on it stay, and a second leaf made by Single -> Double starts with a copy of the first leaf's modifiers. A click on the frame in the Scene view selects the door; click the same spot again to select the frame itself. Bake to Mesh leaves the parts as they are (separate objects), and Unbake puts them back under their door.
 - Only a revolving door's ring is still built in the wall, so on the field path a ring thinner than a cell and a half is held at one cell and the status says "Door ...: its frame or ring is finer than Field Cell ..."; every other style is a plain hole there.
 # Try it
-! cmd:blockout draw room auto at 0 0 0 normal 0 1 0 size 4 4 2.6 | 1. A room 4 m by 4 m and 2.6 m high, in a new Blockout
+! cmd:blockout draw room new at 0 0 0 normal 0 1 0 size 4 4 2.6 | 1. A room 4 m by 4 m and 2.6 m high, in a new Blockout. Each run starts its own Blockout. Move the previous example aside before repeating the lesson.
 ! cmd:blockout add door single 1 2.1 | 2. A Single door in the selected room's first wall: a frame and one closed leaf
 ! cmd:blockout set open 0.5 | 3. The leaf object swung half way - 45 degrees - into the room the door faces: the wall is not built again
 ! cmd:blockout leaf select | 4. The door's leaf object is selected - an object of its own with a pivot at the hinge; its Inspector has the door's Open Amount

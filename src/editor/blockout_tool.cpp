@@ -937,6 +937,7 @@ void Editor::room_command(const std::vector<std::string> &t) {
      * point, whatever the tool's own options are (they are put back). A cylinder: du its radius. */
     const char *usage = "blockout draw room|box|cylinder|wedge|stairs|arch add|subtract|intersect|auto at <x y z> normal <x y z> size <du dz height> "
                         "(metres; a cylinder: du its radius; on a face of a Blockout the piece is that Blockout's) | "
+                        "blockout draw room new at <x y z> normal <x y z> size <du dz height> (start a new Blockout) | "
                         "blockout draw door|window auto at <x y z> normal <x y z> size <width height 0> (a rectangle on a wall of a Blockout: from the point, width to the right "
                         "of a viewer facing the wall, height up; the wall's normal is the face's)";
     if (t.size() != 16 || to_lower(t[4]) != "at" || to_lower(t[8]) != "normal" || to_lower(t[12]) != "size") return Log::warn("%s", usage);
@@ -992,12 +993,17 @@ void Editor::room_command(const std::vector<std::string> &t) {
     const RoomTool tool = room_;
     room_.circle = piece == "cylinder", room_.polyline = false;
     /* (A box and a cylinder are the tool's Solid by the footprint; "solid" itself is not a word here - it would not say which.) */
-    const bool known = set_draw_piece(piece == "box" || piece == "cylinder" ? "solid" : piece == "solid" ? "" : piece, room_) && set_draw_operation(op, room_);
-    if (known && !room_.solid && op != "auto") Log::warn("blockout draw: a room has no operation - '%s' is not used", op.c_str());
+    const bool fresh = piece == "room" && op == "new";
+    const bool known = set_draw_piece(piece == "box" || piece == "cylinder" ? "solid" : piece == "solid" ? "" : piece, room_) &&
+                       (fresh || set_draw_operation(op, room_));
+    if (known && !room_.solid && op != "auto" && !fresh) Log::warn("blockout draw: a room has no operation - '%s' is not used", op.c_str());
     if (known) {
       const Vec3 unit = normalize(n);
-      room_.surface = blockout_at_surface(*scene_, p, unit);
-      room_make(p, surface_axis(unit), unit, v[6], v[7], v[8], room_.circle);
+      // An explicit new room must not attach to an earlier lesson's wall.
+      auto *owner = fresh ? create_empty_blockout() : nullptr;
+      room_.surface = owner ? owner->id : blockout_at_surface(*scene_, p, unit);
+      if (!room_make(p, surface_axis(unit), unit, v[6], v[7], v[8], room_.circle) && owner)
+        scene_->destroy(std::vector<GameObject *>{owner});
     }
     else Log::warn("%s", usage);
     room_ = tool;
