@@ -4,6 +4,7 @@
 #include "../scene/decal_attachment.h"
 #include "../scene/decal_projection.h"
 #include "../scene/raycast.h"
+#include "../../extern/fast_float/fast_float.h"
 
 #include <algorithm>
 #include <charconv>
@@ -40,10 +41,40 @@ int mode_of(const std::string &s) {
   return -1;
 }
 
-bool number(const std::string &s, float &value, float low, float high) {
+// The bundled parser supports floating-point numbers on older libc++ and
+// follows the same locale-independent syntax as std::from_chars.
+template <class T>
+bool number(const std::string &s, T &value, double low, double high) {
   const auto end = s.data() + s.size();
-  const auto parsed = std::from_chars(s.data(), end, value);
+  const auto parsed = fast_float::from_chars(s.data(), end, value);
   return parsed.ec == std::errc{} && parsed.ptr == end && finite_bits(value) && value >= low && value <= high;
+}
+
+// The token has already passed the decimal grammar and range checks. A
+// nonzero digit must land on or to the left of the shifted decimal point.
+bool whole_decimal(const std::string &s) {
+  const size_t exponent_at = s.find_first_of("eE");
+  const size_t end = exponent_at == std::string::npos ? s.size() : exponent_at;
+  const size_t last = s.find_last_of("123456789", end - 1);
+  if (last == std::string::npos) return true;  // Zero with any exponent.
+  const size_t dot = s.find('.');
+  const size_t point = dot == std::string::npos ? end : dot;
+  const int64_t places = last < point ? -int64_t(point - last - 1) : int64_t(last - point);
+  int64_t exponent = 0;
+  if (exponent_at != std::string::npos) {
+    const char *first = s.data() + exponent_at + 1;
+    if (*first == '+') ++first;
+    const auto result = std::from_chars(first, s.data() + s.size(), exponent);
+    if (result.ec != std::errc{}) return false;
+  }
+  return exponent >= places;
+}
+
+bool integer_setting(const std::string &s, int &value, int low, int high) {
+  double parsed = 0;
+  if (!number(s, parsed, low, high) || !whole_decimal(s)) return false;
+  value = int(parsed);
+  return true;
 }
 
 bool setting(const std::string &s, bool &value) {
@@ -399,8 +430,8 @@ bool change_settings(SurfaceDecal &d, const std::vector<std::string> &args) {
   if (op == "opacity" && number(args[2], value, 0, 1)) d.opacity = value;
   else if (op == "depth" && number(args[2], value, 0.001f, 100000.0f)) d.depth = value;
   else if (op == "angle" && number(args[2], value, 0, 180)) d.angle = value;
-  else if (op == "layer" && number(args[2], value, -10000, 10000) && value == std::floor(value)) d.layer = int(value);
-  else if (op == "resolution" && number(args[2], value, 16, 4096) && value == std::floor(value)) d.resolution = int(value);
+  else if (op == "layer") return integer_setting(args[2], d.layer, -10000, 10000);
+  else if (op == "resolution") return integer_setting(args[2], d.resolution, 16, 4096);
   else return false;
   return true;
 }

@@ -1172,4 +1172,50 @@ void run_decal_editor_tests() {
     CHECK(restored.base_map.empty() && !restored.textures().base);
     CHECK_NEAR(restored.roughness, 0.27f, 0.0001f);
   });
+
+  test("1704: decal commands accept decimal exponents and reject invalid settings without an edit", [] {
+    Editor ed;
+    decal_start(ed);
+    decal_image();
+    auto *decal = decal_add(ed, *decal_wall(ed, "Wall", 0));
+    if (!decal) return;
+    const auto id = decal->id;
+    ed.command("decal opacity .25");
+    ed.command("decal depth 5e-1");
+    ed.command("decal angle 1.2E+2");
+    ed.command("decal size 2. 75e-2");
+    ed.command("decal layer -1200e-2");
+    ed.command("decal resolution .6400e+2");
+    const auto check = [&]() {
+      auto *object = ed.scene().find(id);
+      auto *d = object ? object->get<SurfaceDecal>() : nullptr;
+      CHECK(d);
+      if (!d) return;
+      CHECK(d->opacity == 0.25f && d->depth == 0.5f && d->angle == 120.0f);
+      CHECK(d->width == 2.0f && d->height == 0.75f);
+      CHECK(d->layer == -12 && d->resolution == 64);
+    };
+    check();
+    ed.command("decal layer 0.000e-1000");
+    CHECK(ed.scene().find(id)->get<SurfaceDecal>()->layer == 0);
+    ed.command("decal layer -1.2e1");
+    ed.command("decal resolution 6.4e1");
+    check();
+    const auto undo = ed.undo_steps_for_test();
+    for (const char *token : {"", " 0.5", "0.5 ", "+0.5", "0x1p-1", "inf", "-Infinity", "NaN",
+                              "1e39", "1e-60", "0.5junk", "1e", "0,5", "-0.1", "1.1"}) {
+      ed.command(std::string("decal opacity \"") + token + "\"");
+      CHECK(ed.undo_steps_for_test() == undo);
+      check();
+    }
+    for (const char *cmd : {"decal size 3 -1", "decal size 3 0.5x", "decal depth 0", "decal angle 181",
+                            "decal layer -10001", "decal layer 1.25", "decal layer 1.00000001",
+                            "decal layer 1.00000000000000001", "decal layer 100000000000000001e-17",
+                            "decal layer -12001e-3", "decal resolution 64.00000000000000001",
+                            "decal resolution 15", "decal resolution 4097", "decal resolution 64.5"}) {
+      ed.command(cmd);
+      CHECK(ed.undo_steps_for_test() == undo);
+      check();
+    }
+  });
 }
