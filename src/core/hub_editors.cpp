@@ -162,7 +162,9 @@ std::vector<Editor> discover_running(const std::string &preferences, const std::
 
 std::vector<Editor> discover() {
   const auto *override_dir = std::getenv("BLENDITY_PREFS_DIR");
-  const auto prefs = override_dir ? std::string(override_dir) : fs::join(fs::home_dir(), ".blendity");
+  std::string prefs = override_dir ? std::string(override_dir) : fs::join(fs::home_dir(), ".blendity");
+  // Match hub_projects::preferences() when the Hub checks the exact library path.
+  if (override_dir && absolute(prefs)) prefs = fs::normalize(prefs);
   const auto &status = launch::status();
   auto out = running_editor(fs::executable_dir(), status.full, status.launcher_dir, launch::user_libs_dir());
 #ifdef _WIN32

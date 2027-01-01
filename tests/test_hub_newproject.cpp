@@ -7,6 +7,7 @@
 #include "../src/editor/hub_open.h"
 #include "../src/editor/hub_newproject.h"
 
+#include <algorithm>
 #include <chrono>
 #include <filesystem>
 #include <string_view>
@@ -391,6 +392,18 @@ void test_hub_newproject() {
     CHECK(fs::write_file(fs::join(cache, launch::full_program_name()), "full"));
     std::string error;
     CHECK(hub_editors::register_editor(f.prefs, "7.5.2", editor, error));
+    // macOS temporary directories can reach the same folder through /var or /private/var.
+    std::string alias = fs::join(f.root, "./preferences");
+#ifndef _WIN32
+    alias = fs::join(f.root, "prefs-alias");
+    std::filesystem::create_directory_symlink(std::filesystem::u8path(f.prefs), std::filesystem::u8path(alias));
+#endif
+    set_env("BLENDITY_PREFS_DIR", alias);
+    const auto editors = hub_editors::discover();
+    const auto expected = fs::join(fs::normalize(cache), launch::full_program_name());
+    CHECK(std::any_of(editors.begin(), editors.end(), [&](const hub_editors::Editor &item) {
+      return item.version == "7.5.2" && item.downloaded_full == expected;
+    }));
     f.installations();
     f.click("Disable downloaded libraries for 7.5.2");
     f.click("Cancel");
