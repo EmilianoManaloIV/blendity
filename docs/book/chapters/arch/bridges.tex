@@ -5,30 +5,54 @@
 \begin{figure}[H]
   \centering
   \resizebox{0.95\textwidth}{!}{\input{diagrams/livelink}}
-  \caption{The Live Link sequence (\code{docs/LIVELINK.md}, \adr{0055}, \adr{0086}). One way out: nothing a client sends is read but its hello.}
+  \caption{Live Link on a local connection. The first scene and subsequent edits come from eligible saves.
+    Paired bridges can return saved engine references.}
   \label{fig:livelink}
 \end{figure}
 
-Live Link sends the scene open in Blendity to other programs on the same computer as it changes. The transport is a
-TCP server on 127.0.0.1 (\code{src/core/net\_server.*}, no library); the framing is one JSON object a line with a
-binary attachment of N bytes when the line ends with \code{"bin":N}; meshes go as glTF 2.0 binaries
-\cite{Khronos2021Gltf} from Blendity's own exporter in glTF's axes (right-handed, Y up, metres: X mirrored), materials as
-glTF material objects with the toon fields as an extension, textures by their pixels, skins once at rest and then
-poses and weights, clips baked as the engines' own, colliders and LOD levels, the world and the camera's look, VRChat's
-components where the SDK is there. What changed is found by comparing the scene with what was last sent, once a frame
-while a client is connected, so a drag streams while it happens and undo, Stop and a reload need no code of their
-own; each client has its own queue and sender thread, coalesced by key so a slow client skips to the present. With four
-engines connected, a 100,000-vertex mesh changing and a 50-bone rig posing every frame, it takes a millisecond or two
-of a frame (\rnd{382}).
+The transport is a TCP server on 127.0.0.1 (\code{src/core/net\_server.*}). Each JSON line may
+announce a binary attachment of N bytes with \code{"bin":N}. Meshes travel as glTF 2.0 binaries
+\cite{Khronos2021Gltf} in metres, with Y up. Mirroring X and reversing winding converts the
+editor's left-handed coordinates. Mesh primitives identify material slots. Material records and texture data travel
+separately.
+
+\paragraph{The save boundary.}
+In \code{src/editor/livelink.cpp}, \code{Link::use\_saved\_scene} selects the last eligible scene
+for the first connection. A clean editor can clone that scene in memory. Otherwise it loads the
+saved file. The project can include autosaves. With manual saves selected, \code{saved\_link.h}
+retains the previous eligible revision when an automatic exit write replaces the scene file.
+
+\code{Link::saved\_revision} stages the scene and its images. \code{Link::tick} works on that
+snapshot, including the captured lighting. It can still service queues and acknowledgements while
+the artist edits. To trace a missing wall, save the scene, check the selected destination and compare
+the evaluated surface with the received mesh. A reconnect starts from the eligible revision.
+
+\paragraph{Engine references.}
+A paired bridge must advertise the relevant capabilities. The sender supplies a save policy and an
+epoch through \code{save1549}. The reference session checks the peer and project scope before
+requesting the saved geometry. Imported references are excluded from the outbound object routes,
+so a reference that shares a mesh with an authored object cannot become its export owner.
+The bridge can also report whether a managed update succeeded. A drained queue alone cannot establish
+that the destination applied the update.
 
 \section{The bridges}
 \code{bridges/} holds one package per engine, Blendity's own code under the same GPL: a Blender add-on (Python), a
 Unity package (\code{com.blendity.livelink}, C\#, with VRChat stand-ins and SDK checks), a Godot add-on (GDScript) and
 an Unreal plugin (C++), each with a smoke test, an auto-connect test and a live session test, packaged by
-\code{tools/package\_bridges.py} and installed from Window $>$ Live Link $>$ Install a Bridge. The Blender and Unreal
-bridges also send to Blendity: a snapshot folder into the inbox the discovery file names, imported within a second.
+\code{tools/package\_bridges.py} and installed from Window $>$ Live Link $>$ Install a Bridge.
+Blender and Unreal also support explicit snapshots through the inbox named in the discovery file.
 \code{tools/livelink\_fake\_server.py} serves a recorded session for a bridge's tests, and \code{livelink\_dump.py} is
 the reading loop in fifty lines of Python.
+
+\subsection*{Lighting and animation}
+Unity can use the transferred lightmap charts in UV2. Check the renderer's page, scale and
+offset after the save. An existing Unity bake needs an explicit override before replacement.
+Godot uses its own LightmapGI bake. For VRChat, the Unity bridge looks up the optional Light Volumes
+package by reflection. Check the receiving shader and the dynamic object's response in the client.
+For package version 3.0.1 the bridge checks for a newly saved atlas after packing. An assigned
+atlas may still refer to an earlier bake.
+A clip transfer carries transform tracks. To animate volume intensity in a world, arrange the
+runtime control in the destination.
 
 \subsection*{Compound snapshots}
 A doorway needs empty space between its collision shapes. The fitter in \code{colliders.cpp}
