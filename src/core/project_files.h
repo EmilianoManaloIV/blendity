@@ -11,6 +11,13 @@ constexpr int retained = 24;
 bool read_artist_settings(const std::string &dir, std::string &bytes, bool local = false);
 bool save_artist_settings(const std::string &dir, const std::string &expected, const std::string &bytes, bool local = false);
 
+// Normalize only complete Windows line endings in a bounded project marker.
+// Keep lone CRs for the signature and scene path checks to reject.
+inline void normalize_manifest_lines(std::string &bytes) {
+  for (auto pos = bytes.find("\r\n"); pos != bytes.npos; pos = bytes.find("\r\n", pos))
+    bytes.erase(pos, 1);
+}
+
 // A project is a folder. The relative entry scene is the only thing the manifest needs to locate.
 bool create(const std::string &folder, std::string &error);
 bool remember(const std::string &folder, const std::string &scene, std::string &error);

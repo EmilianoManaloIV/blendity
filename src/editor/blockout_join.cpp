@@ -2,14 +2,24 @@
 // Blockouts beside each other (round 501, task 0485, ADR 0129's amendment): a moved Blockout, a moved piece and a dragged face handle
 // snap to the face planes and corners of the OTHER Blockouts in the scene; a Blockout whose result touches another's shows "touches
 // 'Name'" and a Join Blockouts button; `blockout join` moves the other Blockouts' pieces under one Blockout, each keeping its place
-// in the world, and removes the emptied objects. Nothing here builds a mesh: the join asks for the one build every Blockout command asks for.
+// in the world, and removes the emptied objects. Explicit combine modes below use selected owners only (round 1510).
+#include "../core/diagnostic_events.h"
 #include "editor.h"
+#include "../scene/blockout_sections.h"
+#include "blockout_snap.h"
 #include "vg124/remap.h"
 
 #include "../core/core.h"
+#include "../core/jobs.h"
+#include "../scene/blockout_compound.h"
+#include "../scene/blockout_intersections.h"
+#include "../scene/blockout_union.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
+#include <cstdlib>
+#include <exception>
 
 namespace bl {
 
@@ -55,7 +65,7 @@ void world_boxes(const GameObject &bo, bool solid_only, std::vector<WBox> &out) 
     const Vec3 h = (hi - lo) * 0.5f, centre = (hi + lo) * 0.5f;
     RoomGrowth g;
     const GameObject *owner = bp->is_room() ? blockout_of_piece(*p) : nullptr;
-    const bool shell = owner && blockout_room_growth(bp->to_piece(p->id, blockout_piece_matrix(*p, *owner)), g);
+    const bool shell = owner && blockout_room_growth(bp->to_piece(p->id, blockout_section_matrix(*p, *owner)), g);
     auto add = [&](Vec3 a, Vec3 b) {
       const WBox x = make_box(frame, a, b);
       if (x.ok) out.push_back(x);
@@ -249,6 +259,7 @@ void Editor::blockout_cross_candidates(const GameObject &own_blockout, Vec3 orig
  * `marker` (when given) gets the world place of the corner that landed, for the gizmo's snap mark. True when it snapped. */
 bool Editor::blockout_whole_snap(const GameObject &lead, Vec3 start_pos, Vec3 axis, const std::vector<uint64_t> &roots, float &d, Vec3 *marker) {
   if (!scene_ || !finite_bits(d) || !(length(axis) > 0.5f)) return false;
+  if (blockout_snap::mode(artist_project_) != blockout_snap::Mode::Blockout) return false;
   std::vector<const GameObject *> moving;
   for (uint64_t id : roots)
     if (const GameObject *g = scene_->find(id)) collect_blockouts(*g, moving);
@@ -397,8 +408,8 @@ void Editor::draw_blockout_join_row(GameObject &g, Blockout &, ui::Layout &lay) 
   u.tooltip(text);
   if (u.record_buttons) u.button_rects["shown:" + text] = note;
   const Recti row = lay.row(u.row_h() + u.px(2));
-  if (u.button({row.x + u.px(4), row.y, row.w - u.px(8), row.h}, "Join Blockouts"))
-    defer([this] { run_console_command("blockout join"); });  // (after the panel's loop: it removes the objects being drawn)
+  if (u.button({row.x + u.px(4), row.y, row.w - u.px(8), row.h}, "Merge Touching"))
+    defer([this] { run_console_command("blockout join --merge"); });  // (after the panel's loop: it removes the objects being drawn)
   u.tooltip("Moves the pieces of the Blockouts that touch this one under it, each keeping its place in the world, and removes the emptied objects: one mesh, the shared\n"
             "walls merged. The settings that differ (Field Cell, Texture Scale, class materials...) take this Blockout's. One Undo step.");  // (round 513: no "Console:" tail - the button is the control)
 }
@@ -409,8 +420,15 @@ void Editor::draw_blockout_join_row(GameObject &g, Blockout &, ui::Layout &lay) 
 
 /* `blockout join [name, name ...]`: with names, those Blockouts into the active one; without, the other selected Blockouts (and those of the selected
  * pieces) into the active one; with one selected, every Blockout that touches it, and those that touch those. */
-void Editor::blockout_join_command(const std::vector<std::string> &t) {
+void Editor::blockout_join_command(const std::vector<std::string> &args) {
   if (!scene_) return;
+  auto t = args;
+  const bool merge = t.size() > 2 && t[2] == "--merge";
+  if (merge) t.erase(t.begin()+2);
+  else if (t.size() == 2) return open_blockout_review(false);
+  if (t.size() == 3 && (t[2] == "--editable" || t[2] == "--sections")) return open_blockout_review(false);
+  if (t.size() >= 3 && (t[2] == "--compound" || t[2] == "--union" || t[2] == "--smart"))
+    return blockout_combine_command(t);
   auto owner_of = [](GameObject *g) -> GameObject * {
     if (!g) return nullptr;
     if (g->get<Blockout>() || g->get<BlockoutBaked>()) return g;
@@ -429,9 +447,28 @@ void Editor::blockout_join_command(const std::vector<std::string> &t) {
     std::vector<std::string> names = split_list(rest, ',');
     if (names.size() == 1 && !scene_->find_by_name(names[0]) && split_ws(names[0]).size() > 1) names = split_ws(names[0]);
     for (const std::string &n : names) {
-      GameObject *g = owner_of(scene_->find_by_name(n));
+      GameObject *g = scene_->find_by_name(n);
+      if (merge) g = owner_of(g);
       if (!g) return Log::warn("blockout join: there is no Blockout named '%s' (names are separated by commas)", n.c_str());
       add(chosen, g);
+    }
+    if (!merge) {
+      // Name-based scripts select exactly the requested objects, including
+      // individual pieces. A single name keeps the active selection as a peer.
+      if (chosen.size() == 1 && active) add(chosen, active);
+      if (chosen.size() < 2) return Log::warn("Name at least two Blockouts to join.");
+      const auto before = selection_;
+      select_object(chosen.front()->id);
+      for (size_t i = 1; i < chosen.size(); ++i) select_object_add(chosen[i]->id);
+      open_blockout_review(false);
+      apply_blockout_review();
+      if (blockout_review_) {
+        selection_ = before;
+        blockout_review_.reset();
+        dialog_ = Dialog::None;
+        Log::warn("Join Blockouts: review the selection with Ctrl+J to resolve the conflict.");
+      }
+      return;
     }
   }
   else
@@ -643,6 +680,178 @@ bool Editor::blockout_join(GameObject &active, std::vector<GameObject *> others)
   if (any_turned && !uneven.empty())
     Log::warn("Join Blockouts: '%s' is scaled unevenly: turned pieces are sheared - the moved pieces that are turned share that (Apply Scale to Pieces, blockout applyscale, takes the scale into the pieces)", active.name.c_str());
   return true;
+}
+
+}  // namespace bl
+
+namespace bl {
+namespace {
+
+using WallChoice = BlockoutJoinChoice;
+
+bool combine_number(const std::string &word, float &value) {
+  char *end = nullptr;
+  value = std::strtof(word.c_str(), &end);
+  return end != word.c_str() && !*end && finite_bits(value);
+}
+
+// Parse into a copy so even a bad last parameter leaves the preview intact.
+bool edit_contact(BlockoutJoinPreview &plan, const std::vector<std::string> &t) {
+  if (t.size() < 5) return false;
+  char *end = nullptr;
+  const auto row = std::strtoul(t[3].c_str(), &end, 10);
+  if (*end || !row || row > plan.walls.size()) return false;
+  auto w = plan.walls[row - 1];
+  if (!w.warning.empty() && t[4] != "keep") return false;
+  if (t[4] == "keep" && t.size() == 5) w.choice = WallChoice::Keep;
+  else if (t[4] == "remove" && t.size() == 5) w.choice = WallChoice::Remove;
+  else if (t[4] == "consolidate" && (t.size() == 5 || t.size() == 7)) {
+    w.choice = WallChoice::Consolidate;
+    if (t.size() == 7) {
+      w.first_material = t[5];
+      w.second_material = t[6];
+    }
+  }
+  else if (t[4] == "doorway" || t[4] == "arch") {
+    const bool arch = t[4] == "arch";
+    w.choice = arch ? WallChoice::Arch : WallChoice::Doorway;
+    if (t.size() != 5 && t.size() != (arch ? 9u : 8u)) return false;
+    if (t.size() > 5 && (!combine_number(t[5], w.width) || !combine_number(t[6], w.head) ||
+                         !combine_number(t[7], w.offset) || (arch && !combine_number(t[8], w.rise)))) return false;
+  }
+  else return false;
+  plan.walls[row - 1] = std::move(w);
+  return true;
+}
+
+}  // namespace
+
+void Editor::blockout_combined(GameObject *result, const char *label, const std::string &error) {
+  if (!result) return Log::warn("%s: %s", label, error.c_str());
+  combine_preview_.reset();
+  update_blockouts(true);
+  finish_object_change(label, {result->id});
+}
+
+void Editor::blockout_union_poll(bool wait) {
+  if (!combine_worker_.valid()) return;
+  if (!wait && combine_worker_.wait_for(std::chrono::seconds(0)) != std::future_status::ready) {
+    ui_.redraw = true;
+    return;
+  }
+  if (!combine_union_) {
+    auto plan = std::move(combine_preview_);
+    std::string failure;
+    try {
+      failure = combine_worker_.get();
+    }
+    catch (const std::exception &e) {
+      failure = e.what();
+    }
+    if (!plan) return;  // Cancel drops the result without waiting on the UI thread.
+    if (!failure.empty()) return Log::warn("Smart Combine: %s", failure.c_str());
+    if (!scene_ || scene_->serial != combine_preview_scene_ || playing_ || edit_mode_ ||
+        selection_ != plan->selected || !blockout_preview_current(*scene_, *plan, failure))
+      return Log::warn("Smart Combine: scene, mode or selection changed. Preview again.");
+    combine_preview_ = plan;
+    for (size_t i = 0; i < plan->walls.size(); ++i) {
+      const auto &w = plan->walls[i];
+      Log::info("Wall %zu: %s + %s, %.2f m. %s", i + 1, scene_->find(w.first)->name.c_str(),
+                scene_->find(w.second)->name.c_str(), w.span, w.warning.c_str());
+    }
+    ui_.redraw = true;
+    return;
+  }
+  auto job = std::move(combine_union_);
+  std::string error;
+  try {
+    error = combine_worker_.get();
+  }
+  catch (const std::exception &e) {
+    return Log::warn("Boolean Union failed: %s", e.what());
+  }
+  if (!error.empty()) return Log::warn("Boolean Union: %s", error.c_str());
+  if (!scene_ || playing_ || edit_mode_ || selection_ != combine_sources_)
+    return Log::warn("Boolean Union: selection or mode changed. Originals retained.");
+  commit_undo();
+  auto *out = blockout_union_apply(*scene_, *job, unique_object_name("Boolean Union"), error);
+  blockout_combined(out, "Boolean Union", error);
+}
+
+void Editor::blockout_combine_command(const std::vector<std::string> &t) {
+  if (playing_ || edit_mode_) return Log::warn("Combine: use Object Mode outside Play.");
+  if (combine_worker_.valid()) {
+    if (!combine_union_ && t.size() == 4 && t[2] == "--smart" && t[3] == "cancel")
+      return combine_preview_.reset();
+    return Log::warn("Combine is running. Use blockout wait before the next command.");
+  }
+  std::string error;
+  if (t[2] == "--smart" && t.size() > 3) {
+    if (t.size() == 4 && t[3] == "cancel") return combine_preview_.reset();
+    if (!combine_preview_ || combine_preview_scene_ != scene_->serial || combine_preview_->selected != selection_)
+      return Log::warn("Smart Combine: preview the current selection first.");
+    if (t.size() == 4 && t[3] == "apply") {
+      commit_undo();
+      auto *out = blockout_smart_combine(*scene_, *combine_preview_, error);
+      return blockout_combined(out, "Smart Combine", error);
+    }
+    if (!edit_contact(*combine_preview_, t))
+      Log::warn("Use --smart <wall number> keep|remove|consolidate [first second]|doorway|arch [width height offset [rise]].");
+    return;
+  }
+  if (t.size() != 3) return Log::warn("Use blockout join --compound, --union or --smart.");
+  combine_preview_.reset();
+  if (t[2] == "--smart") {
+    diagnostics::event("Smart Combine");
+    auto plan = std::make_shared<BlockoutJoinPreview>();
+    if (!blockout_preview_capture(*scene_, selection_, *plan, error))
+      return Log::warn("Smart Combine: %s", error.c_str());
+    combine_preview_scene_ = scene_->serial;
+    try {
+      combine_worker_ = std::async(std::launch::async, [plan] {
+        std::string failure;
+        JobSystem::global().run_background([&] {
+          if (!blockout_preview_build(*plan, failure) && failure.empty()) failure = "No walls found.";
+        });
+        return failure;
+      });
+    }
+    catch (const std::exception &e) {
+      return Log::warn("Cannot start Smart Combine: %s", e.what());
+    }
+    combine_preview_ = plan;
+    ui_.redraw = true;
+    return;
+  }
+  if (t[2] == "--union") {
+    blockout_jobs_wait();
+    auto job = blockout_union_prepare(*scene_, selection_, error);
+    if (!job) return Log::warn("Boolean Union: %s", error.c_str());
+    combine_sources_ = selection_;
+    combine_union_ = job;
+    auto build = [job] {
+      std::string failure;
+      JobSystem::global().run_background([&] {
+        if (!blockout_union_build(*job, failure) && failure.empty()) failure = "No valid solid produced.";
+      });
+      return failure;
+    };
+    try {
+      combine_worker_ = std::async(std::launch::async, build);
+    }
+    catch (const std::exception &e) {
+      combine_union_.reset();
+      return Log::warn("Cannot start Boolean Union: %s", e.what());
+    }
+    ui_.redraw = true;
+    return;
+  }
+  std::vector<GameObject *> owners;
+  if (!blockout_combine_selection(*scene_, selection_, owners, error))
+    return Log::warn("Combine as Compound: %s", error.c_str());
+  commit_undo();
+  auto *group = blockout_compound(*scene_, selection_, unique_object_name("Compound"), error);
+  blockout_combined(group, "Combine as Compound", error);
 }
 
 }  // namespace bl

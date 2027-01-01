@@ -42,6 +42,10 @@ struct ActivityFixture {
       [](const std::string &name) { return name == "gh" ? "fixture-gh" : ""; },
       [this](const Args &args, const github::Env &, const std::atomic<bool> *) -> github::Output {
         calls.push_back(args);
+        if (api_read(args, "user") && args.back() == "{login,id,name}")
+          return {0, "{\"login\":\"" + active + "\",\"id\":42,\"name\":\"Artist\"}"};
+        if (args == Args{"fixture-gh", "auth", "login", "--hostname", "github.com", "--git-protocol",
+                         "https", "--web", "--clipboard"}) return {0, {}};
         if (args == login_call) return {0, active + "\r\n"};
         if (args == Args{"fixture-gh", "auth", "status", "--help"}) return {0, "--no-refresh"};
         if (args.size() > 5 && args[1] == "auth" && args[2] == "status" &&
@@ -303,6 +307,19 @@ void test_a126_accounts_activity() {
   });
 
 #ifndef A126_ACCOUNTS_SERVICE_ONLY
+  test("Browser sign-in supplies the verified author without sending project files", [] {
+    AccountsPanel panel;
+    auto commands = panel.cli.commands();
+    std::vector<std::string> pages;
+    commands.open_browser = [&](const std::string &url) { pages.push_back(url); };
+    account::set_commands_for_test(panel.state(), std::move(commands));
+    if (!panel.click("GitHub") || !panel.click("Sign in and copy device code")) return;
+    CHECK(pages == std::vector<std::string>{"https://github.com/login/device"});
+    const auto &profile = panel.state().verified_account;
+    CHECK(profile && profile->login == "artist-a" && profile->id == 42);
+    CHECK(!panel.cli.unexpected && panel.github_calls.empty());
+  });
+
   test("Version Control closes browser sign-in instructions without running GitHub CLI", [] {
     AccountsPanel panel;
     if (!panel.click("GitHub") || !panel.click("Sign in with GitHub CLI")) return;
@@ -328,6 +345,7 @@ void test_a126_accounts_activity() {
     panel.cli.active = "artist-b";
     if (!panel.click("Verify completed sign-in")) return;
     CHECK(panel.state().notice == "Signed in as artist-b.");
+    CHECK(panel.state().verified_account && panel.state().verified_account->login == "artist-b");
     CHECK(!panel.shows("Open GitHub device sign-in") && !panel.shows("Cancel sign-in"));
     CHECK(panel.shows("Sign in with GitHub CLI"));
     CHECK(panel.github_calls.empty() && !panel.cli.unexpected);

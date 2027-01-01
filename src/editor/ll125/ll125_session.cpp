@@ -5,9 +5,11 @@
 #include "ll125_asset_adapter.h"
 #include "ll125_bake_adapter.h"
 #include "../editor.h"
+#include "../livelink.h"
 #include "../../core/json.h"
 #include "../../core/net_server.h"
 #include "../../scene/scene.h"
+#include "../../scene/reference_exclusion.h"
 
 #include <algorithm>
 #include <atomic>
@@ -119,6 +121,13 @@ bool Sessions::push(int client, const Binding &active, const std::string &featur
     return false;
   auto &queue = peers_.at(client).queue;
   return queue && queue->push(key, revision, bytes, interactive);
+}
+
+const std::string &Sessions::last_atlas_export(int client, const Binding &active) const {
+  static const std::string empty;
+  const auto p = peers_.find(client);
+  if (p == peers_.end() || !matches(active, p->second.binding) || !p->second.modules) return empty;
+  return p->second.modules->bake.last_export();
 }
 
 std::vector<SessionStatus> Sessions::status() const {
@@ -237,7 +246,9 @@ void Sessions::lighting(net::Server &server, Scene &scene, const std::vector<Gam
     const Binding &b = peer.binding;
     const bool godot = peer.app.find("Godot") != std::string::npos;
     const bool accepts_probes = peer.filter.allows("probes") && allows(client, b, "probes", 1);
+    const bool reflections_only = allows(client, b, "rp", 1);
     auto enabled = [&](int role) {
+      if (reflections_only && role != Reflection) return false;
       if (role == Group) return accepts_probes && allows(client, b, "lighting126", 1);
       if (role == Environment) return peer.filter.allows("lights") && allows(client, b, "environment", 1);
       return role == Reflection || role == Irradiance ? accepts_probes : peer.filter.allows("lights");
@@ -547,7 +558,7 @@ int Sessions::origin(const GameObject &object) {
 void Sessions::refresh_edits(int client, Peer &p, Scene &scene, net::Server &server) {
   Modules &m = *p.modules;
   const Binding &b = p.binding;
-  const bool eligible = editor_ && !playing_ && &editor_->scene() == &scene && p.persistent() &&
+  const bool eligible = editor_ && !playing_ && (&editor_->scene() == &scene || (editor_->livelink_for_test() && editor_->livelink_for_test()->saved_view(scene))) && p.persistent() &&
       p.filter.allows("edits") && !journal_.empty() && allows(client, b, "edits", 1);
   if (!eligible) {
     if (m.connected && review_) review_->disconnect(b.peer);
@@ -569,7 +580,7 @@ void Sessions::refresh_edits(int client, Peer &p, Scene &scene, net::Server &ser
     m.edit = {true, b.scene, b.peer, m.edit.revision + 1, m.sequence - 1, {}};
     m.announce = true;
   }
-  m.scene_serial = scene.serial;
+  m.scene_serial = editor_->scene().serial;
   if (review_->policy() != ReviewPolicy::TrustedTransforms) m.review_only = false;
   if (review_->policy() == ReviewPolicy::Stopped) {
     m.announce = true;
@@ -579,7 +590,7 @@ void Sessions::refresh_edits(int client, Peer &p, Scene &scene, net::Server &ser
   auto &context = m.edit;
   std::set<std::string> live;
   scene.for_each_ordered([&](GameObject &g, int) {
-    if (!g.id || live.size() >= 1024) return;
+    if (!g.id || live.size() >= 1024 || reference_exclusion::excluded(g)) return;
     IdentityKey id{b.scene, "object", std::to_string(g.id), "root"};
     const auto key = identity_key(id);
     if (key.empty()) return;
@@ -657,9 +668,15 @@ void Sessions::update(net::Server &server, Scene &scene, const LightingData *dat
   }
 }
 
+bool Sessions::has_pending_transfer() const {
+  return std::any_of(peers_.begin(), peers_.end(), [](const auto &entry) {
+    return entry.second.can_pump();
+  });
+}
+
 void Sessions::pump(net::Server &server) {
   for (auto &[client, peer] : peers_) {
-    if (!peer.paused && peer.queue && peer.queue->depth()) {
+    if (peer.can_pump()) {
       if (editor_ && peer.modules->bake.pending())
         peer.modules->bake.check_pending(*peer.queue, [this](uint64_t id) {
           return editor_->linked_lighting_transfer(id);

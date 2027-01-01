@@ -20,6 +20,12 @@ var failures := 0
 
 
 func _initialize() -> void:
+	var atlas := preload("res://addons/blendity_livelink/bulk_atlas.gd").new()
+	var clear := {"pages":[], "bindings":[], "corners":[], "clears":["7", "8", "9"],
+		"directLights":[], "bake127":"12385267693019846912"}
+	check(not atlas.decode(clear, PackedByteArray(), 0, Semaphore.new()).is_empty(), "complete bake clear")
+	clear.clears.pop_back()
+	check(atlas.decode(clear, PackedByteArray(), 0, Semaphore.new()).is_empty(), "reject changed bake clear")
 	run.call_deferred()
 
 

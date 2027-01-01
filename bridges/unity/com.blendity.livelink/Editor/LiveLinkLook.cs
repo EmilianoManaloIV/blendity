@@ -101,7 +101,7 @@ namespace Blendity.LiveLink
                 next.Strength = Photometry.Number(body, "strength", 0, 1000000);
                 next.Reflection = Photometry.Number(body, "reflection_intensity", 0, 8);
                 next.Mode = mode == 0 ? AmbientMode.Trilight : AmbientMode.Flat;
-                next.Skybox = null;
+                // Flat and gradient frames describe ambient light only. Keep the scene sky.
                 next.Sky = EnvironmentColor(body, mode == 0 ? "sky" : "color", next.Strength);
                 if (mode == 0)
                 {
@@ -171,10 +171,14 @@ namespace Blendity.LiveLink
             string mode = j.GetString("mode", "gradient");
             float strength = (float)j.GetNumber("strength", 1);
             RenderSettings.ambientIntensity = strength;  // (the skybox's; Trilight and Flat take it in their colours)
+            // Removing our procedural sky must not erase the original scene material.
+            bool ambientOnly = mode == "gradient" || mode == "color";
+            if (ambientOnly && skyMaterial && RenderSettings.skybox == skyMaterial)
+                RenderSettings.skybox = look.Skybox;
             var sky = SkyboxFor(mode, j);
-            if (!sky && mode != "gradient" && mode != "color")
+            if (!sky && !ambientOnly)
                 look.WorldStatus = "Sky unavailable. Use a supported PNG or JPEG panorama.";
-            else
+            else if (sky)
                 RenderSettings.skybox = sky;
             if (mode == "gradient")
             {

@@ -4,6 +4,8 @@
 // shapes, drawing, object operations, Edit Mode's operators and UV tools -
 // without going through an object's Inspector.
 #include "editor.h"
+#include "blockout_join_offer.h"
+#include "blockout_sphere_choices.h"
 
 #include <algorithm>
 
@@ -48,11 +50,22 @@ void Editor::button_grid(ui::Layout &lay, const std::vector<GridButton> &bs, int
   }
 }
 
+// Applying a stack removes every entry, including disabled modifiers. Keep the
+// entire stack when even one of its operations needs a missing library.
+ActionAvailability modifier_backend_requirement(const Component &modifier) {
+  if (dynamic_cast<const BooleanModifier *>(&modifier) && !meshops::boolean_available())
+    return {"Boolean requires Blendity Full.", "Open this project in Full to apply it.", ""};
+  if (dynamic_cast<const DecimateModifier *>(&modifier) && !meshops::decimate_available())
+    return {"Decimate requires Blendity Full.", "Open this project in Full to apply it.", ""};
+  return {};
+}
+
 // ADR 0192. Mirror mesh_op("apply_modifiers") without evaluating the stack.
 // With more than one object selected the owner can still apply eligible meshes.
 ActionAvailability Editor::apply_modifiers_availability(const GameObject *inspected) const {
   if (collaboration_view_only()) return {"This scene is view only.", "Request edit access.", ""};
   if (inspected && inspected != active_object()) return {"The Inspector is pinned.", "Select this object first.", ""};
+  ActionAvailability unavailable;
   bool blockout = false, shape = false, mesh = false, disabled = false;
   for (uint64_t id : selection_) {
     const GameObject *g = scene_->find(id);
@@ -64,13 +77,21 @@ ActionAvailability Editor::apply_modifiers_availability(const GameObject *inspec
     const auto *mf = g->mesh_filter();
     if (!mf || !mf->mesh) continue;
     mesh = true;
+    bool enabled = false;
+    ActionAvailability backend;
     for (const auto &c : g->components) {
       if (!c->is_modifier()) continue;
-      if (!c->enabled) { disabled = true; continue; }
-      if (!mf->mesh->shape_keys.empty()) { shape = true; break; }
-      return {};
+      if (c->enabled) enabled = true;
+      else disabled = true;
+      backend = modifier_backend_requirement(*c);
+      if (!backend.enabled()) break;
     }
+    if (!backend.enabled()) { unavailable = backend; continue; }
+    if (!enabled) continue;
+    if (!mf->mesh->shape_keys.empty()) { shape = true; continue; }
+    return {};
   }
+  if (!unavailable.enabled()) return unavailable;
   if (shape) return {"This mesh has shape keys.", "Use a copy without shape keys.", ""};
   if (blockout) return {"Blockout rebuilds this mesh.", "Use Bake to Mesh first.", ""};
   if (disabled) return {"No modifier is enabled.", "Enable a modifier in the Inspector.", ""};
@@ -143,7 +164,8 @@ void Editor::draw_tools_window(const Recti &r) {
                                   {"Add Box", "Blockout Piece: Box", "Add Box"}, {"Add Cyl", "Blockout Piece: Cylinder", "Add Cylinder"},
                                   {"Add Sph", "Blockout Piece: Sphere", "Add Sphere"}, {"Cut Box", "Blockout Piece: Subtract Box", "Subtract Box"},
                                   {"Cut Cyl", "Blockout Piece: Subtract Cylinder", "Subtract Cylinder"}, {"Cut Sph", "Blockout Piece: Subtract Sphere", "Subtract Sphere"},
-                                  {"Room Box", "Blockout Piece: Room Box", "Room (Box)"}, {"Room Cyl", "Blockout Piece: Room Cylinder", "Room (Cylinder)"}}) {
+                                  {"Room Box", "Blockout Piece: Room Box", "Room (Box)"}, {"Room Cyl", "Blockout Piece: Room Cylinder", "Room (Cylinder)"},
+                                  {"Room Sph", "Blockout Piece: Room Sphere", "Room (Sphere)"}}) {
       const std::string kind = k.kind, tip = std::string(k.full) + (kind == "Blockout" ? ": a Blockout with one box: add and subtract pieces under it and its mesh follows (GameObject > Blockout)."
                                                                        : ": a piece under the selected Blockout (a new Blockout when none is selected): GameObject > Blockout.");
       blockout.push_back({k.label, tip, true, [this, kind] { create_object(blockout_ui_kind(kind)); }});  // (round 499: a Door or Window has the style the dropdowns below show)
@@ -156,6 +178,26 @@ void Editor::draw_tools_window(const Recti &r) {
     int per_row = 3;
     while (per_row > 1 && !fits(per_row)) per_row--;
     grid(blockout, per_row);
+    const auto sphere_menu = u.id("blockout_spheres");
+    const Recti sphere_button = lay.row(u.row_h() + u.px(2));
+    if (u.button(sphere_button, "Spheres and Domes")) u.open_dropdown(sphere_menu, sphere_button);
+    u.tooltip("Add a solid, cutout or room. Select its Blockout Piece in the Inspector to adjust the curve.");
+    u.popup(sphere_menu, u.px(210), [this] {
+      for (const auto &s : kBlockoutSphereChoices) {
+        if (ui_.menu_item(s.label)) create_object(std::string("Blockout Piece: ") + s.kind);
+        ui_.tooltip(s.tip);
+      }
+    });
+    if (!playing_ && !edit_mode_ && scene_) {
+      if (selection_.size() > 1 && has_blockout_selection() && u.button(lay.row(), "Join Blockouts..."))
+        defer([this] { open_blockout_review(false); });
+      const auto id = blockout_repair_offer(*scene_, notice_revision_, a ? a->id : 0);
+      if (auto *candidate = scene_->find(id)) {
+        if (u.button(lay.row(), "Review detached join..."))
+          defer([this, id] { select_object(id); open_blockout_review(false); });
+        u.tooltip("Preview restoring " + candidate->name + " to its original Blockout.");
+      }
+    }
     draw_blockout_style_rows(lay);  // (round 499: Door Style and Window Style)
     draw_room_tools(lay);  // (round 479: the Room tool and its options)
   }
@@ -240,12 +282,15 @@ void Editor::draw_tools_window(const Recti &r) {
   if (section("Object", FocusObject)) {
     const bool two = selection_.size() > 1;
     const auto apply = apply_modifiers_availability();
+    const std::string join_key = shortcut_text("object.join");
+    const std::string join_tip = "Join meshes or review selected Blockouts and pieces" +
+                                 (join_key.empty() ? "." : " (" + join_key + ").");
     std::vector<GridButton> bs = {
         {edit_mode_ ? "Exit Edit Mode" : "Edit Mode", "Tab", mesh || edit_mode_, [this] {
            if (edit_mode_) exit_edit_mode();
            else enter_edit_mode();
          }},
-        {"Join", "Combine the selected meshes into the active one (the Mesh menu shows the key).", two && !edit_mode_, [this] { join_selected(); }},
+        {"Join", join_tip, (two || has_blockout_selection()) && !edit_mode_, [this] { join_selected(); }},
         {"Separate Parts", "Every loose piece becomes its own object.", mesh, [this] { separate("loose"); }},
         {"Union", "Boolean: merge the selected solids into the active one.", two && !edit_mode_, [this] { boolean_selected(1, true); }},
         {"Difference", "Boolean: cut the other selected objects out of the active one.", two && !edit_mode_, [this] { boolean_selected(0, true); }},

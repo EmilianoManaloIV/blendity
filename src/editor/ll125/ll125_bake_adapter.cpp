@@ -1,10 +1,14 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "ll125_bake_adapter.h"
 #include "ll125_charts.h"
+#include "../../image/lightmap_export.h"
 #include "../../core/hash.h"
 #include "../../core/json.h"
 #include "../../render/lightmapper.h"
 #include "../../scene/scene.h"
+#include "../../scene/link_update.h"
+#include "../../scene/reference_exclusion.h"
+#include "../../scene/bake_revision.h"
 #include <cstring>
 
 namespace bl::ll125 {
@@ -15,6 +19,7 @@ struct PackedChart {
   std::vector<Vec2> uv;
 };
 
+using Placements = std::map<uint64_t, Mat4>;
 using Streams = std::map<uint64_t, std::vector<uint8_t>>;
 
 // Field-by-field LE words. Receivers compare the ordered source triangle
@@ -44,7 +49,7 @@ bool append_owner(GameObject &object, const LightingData::Entry &entry, PackedCh
   const auto n = rm.indices.size();
   if (!n || n % 3 || n != entry.tri_uv.size() || rm.tri_corner.size() != n ||
       n > 300000 - chart.corners.size()) return false;
-  const auto name = std::to_string(object.id);
+  const auto name = std::to_string(link_update::placement(object));
   const float det = dot(cross(model.dir({1,0,0}), model.dir({0,1,0})), model.dir({0,0,1}));
   if (!finite_bits(det) || det == 0) return false;
   uint64_t geometry = shape;
@@ -71,7 +76,7 @@ bool append_owner(GameObject &object, const LightingData::Entry &entry, PackedCh
 }
 
 std::string snapshot(Scene &scene, const LightingData &data, BakeRequest request, float density,
-                     uint32_t padding, std::vector<BakeOwner> &owners, Streams &streams) {
+                     uint32_t padding, std::vector<BakeOwner> &owners, Streams &streams, Placements &placements, bool color_only) {
   if (data.entries.empty()) return data.pages.empty() ? "" : "Incomplete lighting snapshot.";
   if (!data.scene_key || !request.current) return "Rebake stale lighting first.";
   std::map<int, PackedChart> charts;
@@ -81,14 +86,19 @@ std::string snapshot(Scene &scene, const LightingData &data, BakeRequest request
     if (entry.tri_uv.size() > 300000 - total) return "Atlas corner budget exceeded.";
     total += entry.tri_uv.size();
     auto *object = scene.find(id);
-    BakeOwner owner{id, entry.page, {0, 0, 0, data.scene_key, density, {1,1,0,0}}};
-    if (!object || !append_owner(*object, entry, charts[entry.page], owner.binding, streams[id]))
+    const auto placement = object ? link_update::placement(*object) : 0;
+    BakeOwner owner{placement, entry.page, {0, 0, 0, data.scene_key, density, {1,1,0,0}}};
+    const auto *source = placement ? scene.find(placement) : nullptr;
+    if (!source || reference_exclusion::excluded(*source) || reference_exclusion::excluded(*object) ||
+        link_update::visible(scene, placement) != object ||
+        !append_owner(*object, entry, charts[entry.page], owner.binding, streams[placement]))
       return "Recheck static geometry and placement for " + std::to_string(id) + ".";
+    placements.emplace(placement, object->world_matrix());
     owners.push_back(owner);
   }
 
   request.flags = 0;
-  if (!data.dir_pages.empty()) request.flags |= AtlasDirection;
+  if (!data.dir_pages.empty() && !color_only) request.flags |= AtlasDirection;
   if (!data.mask_pages.empty()) request.flags |= AtlasMask;
   for (auto [id, mode] : data.light_modes) {
     if (!id || mode < 1 || mode > 7) return "Invalid light membership.";
@@ -100,22 +110,24 @@ std::string snapshot(Scene &scene, const LightingData &data, BakeRequest request
     const auto &page = data.pages[index];
     request.width = page.width;
     request.height = page.height;
+    const auto issue = image_export::atlas_issue(request.width, request.height, request.lightmap);
+    if (!issue.empty()) return issue;
     const auto plan = plan_bake(request);
     if (plan.route != BakeRoute::Import) return plan.reason;
-    if (!data.dir_pages.empty() && (size_t(index) >= data.dir_pages.size() ||
+    if ((request.flags & AtlasDirection) && (size_t(index) >= data.dir_pages.size() ||
                                     data.dir_pages[index].alpha.empty()))
       return "Rebake to restore directional divisors.";
-    const size_t stride = 12 + (data.dir_pages.empty() ? 0 : 16) + (data.mask_pages.empty() ? 0 : 16);
+    const size_t stride = 12 + ((request.flags & AtlasDirection) ? 16 : 0) + (data.mask_pages.empty() ? 0 : 16);
     bytes += 48 + size_t(page.width) * page.height * stride;
     if (bytes > TransferLimits{}.bytes) return "Atlas snapshot exceeds the staging budget.";
-    const auto checked = prepare_charts(chart.corners, chart.uv, page.width, page.height, padding);
+    const auto checked = verify_baked_charts(chart.corners, chart.uv, page.width, page.height, padding);
     if (!checked.error.empty()) return "Atlas UV2 " + checked.error;
   }
   return {};
 }
 
-std::string message(const Binding &b, const BakeDelta &delta, const LightingData &data,
-                    const Streams &streams) {
+std::string message(const Scene &scene, const Binding &b, const BakeDelta &delta, const LightingData &data,
+                    const Streams &streams, const Placements &placements, bool complete) {
   JsonWriter w;
   w.obj().key("t").str("ll125_atlas").key("feature").str("atlas").key("v").integer(1)
       .key("version").integer(1).key("peer").str(b.peer).key("scene").str(b.scene)
@@ -128,14 +140,43 @@ std::string message(const Binding &b, const BakeDelta &delta, const LightingData
     w.end();
   };
   records("pages", "id", delta.pages);
-  records("bindings", "owner", delta.bindings);
+  w.key("bindings").arr();
+  for (const auto &[id, bytes] : delta.bindings) {
+    w.obj().key("owner").str(std::to_string(id)).key("size").integer(int64_t(bytes.size()));
+    // Unity rebuilds TRS, which can round differently. Preserve signed zero
+    // and all other source bits so the receiver can check the original hash.
+    if (complete && !placements.empty()) {
+      w.key("worldBits").arr();
+      for (float value : placements.at(id).m) {
+        uint32_t bits;
+        std::memcpy(&bits, &value, sizeof(bits));
+        w.integer(bits);
+      }
+      w.end();
+    }
+    w.end();
+  }
+  w.end();
   records("corners", "owner", streams);
   w.key("clears").arr();
   for (auto id : delta.clears) w.str(std::to_string(id));
+  std::vector<uint64_t> direct;
   w.end().key("directLights").arr();
   for (auto [id, mode] : data.light_modes)
-    if (mode == 2 || mode == 3) w.str(std::to_string(id));
-  w.end().end().end();
+    // Generated ordinals have no destination object ID. Their source
+    // owns the direct-light state for the entire modifier stack.
+    if ((mode == 2 || mode == 3) && (!(id >> 63) || scene.find(id))) {
+      direct.push_back(id);
+      w.str(std::to_string(id));
+    }
+  w.end();
+  if (complete)
+    w.key("bake127").str(bake_revision::content_id({delta.pages, delta.bindings, streams, delta.clears, direct}));
+  w.end().end();
+  // Older receivers cap the inner JSON header at 1 MiB. Preserve their
+  // original exact hash path when optional proofs would exceed that budget.
+  if (!placements.empty() && w.out.size() >= (1u << 20))
+    return message(scene, b, delta, data, streams, {}, complete);
   w.out.push_back('\n');
   for (auto *items : {&delta.pages, &delta.bindings, &streams})
     for (const auto &item : *items)
@@ -161,12 +202,21 @@ std::string BakeAdapter::submit(Scene &scene, const LightingData &data, const Ba
   route.mask &= check(offer, "mask", 1).supported;
   std::vector<BakeOwner> owners;
   Streams streams;
-  auto error = snapshot(scene, data, route, density, padding, owners, streams);
+  Placements placements;
+  const bool complete = check(offer, "bake127", 1).supported;
+  // A full irradiance page is usable without the extra normal response.
+  // Keep shadow-mask requirements intact and never rewrite the source bake.
+  const bool color_only = complete && route.mode == BakeMode::Automatic &&
+                          !route.direction && !data.dir_pages.empty();
+  auto error = snapshot(scene, data, route, density, padding, owners, streams, placements, color_only);
   if (!error.empty()) return error;
   // Only publish the candidate state after the entire envelope fits the queue.
   auto next = transfer_;
   BakeDelta delta;
-  if (!next.prepare(data, owners, route.direction, route.mask, delta)) return "Invalid baked atlas.";
+  if (complete && owners.empty() && (!data.dir_pages.empty() || !data.mask_pages.empty() || !data.light_modes.empty()))
+    return "Incomplete lighting snapshot.";
+  if (!next.prepare(data, owners, route.direction, route.mask, delta, complete, route.lightmap))
+    return "Invalid baked atlas.";
   for (auto &owner : owners) {
     auto known = delta.page_content.find(owner.page);
     if (known == delta.page_content.end()) return "Missing atlas page identity.";
@@ -187,14 +237,31 @@ std::string BakeAdapter::submit(Scene &scene, const LightingData &data, const Ba
   for (const auto &owner : owners) {
     const auto known = confirmed_geometry_.find(owner.owner);
     geometry.emplace(owner.owner, owner.binding.geometry);
-    if (!delta.bindings.count(owner.owner) ||
-        (!pending_ && known != confirmed_geometry_.end() && known->second == owner.binding.geometry))
+    if (!complete && (!delta.bindings.count(owner.owner) ||
+        (!pending_ && known != confirmed_geometry_.end() && known->second == owner.binding.geometry)))
       streams.erase(owner.owner);
   }
   auto touched = delta.clears;
   for (const auto &entry : delta.bindings) touched.push_back(entry.first);
-  if (!queue.push("atlas", delta.generation, message(binding, delta, data, streams)))
+  if (!queue.push("atlas", delta.generation, message(scene, binding, delta, data, streams, placements, complete)))
     return "Atlas queue full. Retry after pending transfers.";
+  // Only pages in the outgoing envelope count. A delta can reuse a confirmed page
+  // or reference one encoded payload from several different chart indices.
+  last_export_ = "Last atlas " + std::to_string(delta.generation) + " queued";
+  if (color_only) last_export_ += "\nReceiver uses non-directional lighting. Blendity retains direction pages.";
+  std::set<uint64_t> reported;
+  for (const auto &[index, hash] : delta.page_content) {
+    if (!delta.pages.count(hash) || !reported.insert(hash).second) continue;
+    const auto found = delta.results.find(index);
+    if (found == delta.results.end() || !found->second.transfer_bytes) continue;
+    const auto &result = found->second;
+    last_export_ += "\nPage " + std::to_string(index + 1) + "   " + result.fields.resolution +
+                    "   " + result.fields.format + "   " + result.fields.compression;
+    last_export_ += "\nTransfer payload   " + std::to_string(*result.transfer_bytes) + " bytes";
+    if (result.runtime_bytes)
+      last_export_ += "\nEstimated runtime memory   " + std::to_string(*result.runtime_bytes) +
+                      " bytes (" + result.runtime_basis + ")";
+  }
   pending_owners_ = std::move(touched);
   staged_atlas_ = std::move(staged);
   transfer_ = std::move(next);
@@ -225,6 +292,9 @@ bool BakeAdapter::receipt(uint64_t revision, bool applied) {
   if (applied) confirmed_geometry_ = std::move(staged_geometry_);
   else confirmed_geometry_.clear(); // A superseded transaction may already have retired the old UVs.
   assigned_ = !applied || !clearing_;
+  // The first line is visible even when the page details extend below the panel.
+  last_export_.replace(0, last_export_.find('\n'), "Last atlas " + std::to_string(revision) +
+                       (applied ? " applied" : " rejected or cancelled"));
   pending_owners_.clear();
   pending_ = 0;
   return true;
@@ -242,6 +312,10 @@ bool BakeAdapter::ack(const Json &line) {
 bool BakeAdapter::tick(Scene &scene, const LightingData *data, const Offer &offer, const Binding &binding,
                        net::Server &, int, TransferQueue *queue, const std::function<bool(uint64_t)> &allow) {
   if (!matches(binding_, binding)) *this = BakeAdapter{};
+  // Incomplete lighting is not a request to retire the previous bake.
+  if (data && check(offer, "bake127", 1).supported &&
+      (!data->pages.empty() || !data->dir_pages.empty() || !data->mask_pages.empty() ||
+       !data->light_modes.empty())) return false;
   if (!queue || !assigned_ || (clearing_ && pending_) || (data && !data->entries.empty())) return false;
   return submit(scene, {}, {}, 0, 0, binding, offer, *queue, allow).empty() && pending_;
 }

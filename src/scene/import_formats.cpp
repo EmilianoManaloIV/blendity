@@ -285,6 +285,13 @@ std::string uri_decode(const std::string &s) {
 /* glTF 2.0                                                               */
 /* ===================================================================== */
 
+static bool decode_gltf(const std::string &path, std::string data, ImportResult &out, bool history);
+
+bool import_history_glb(std::string bytes, ImportResult &out) {
+  if (bytes.compare(0, 4, "glTF")) return false;
+  return decode_gltf({}, std::move(bytes), out, true);
+}
+
 bool import_gltf_file(const std::string &path, ImportResult &out) {
   if (out.source.empty()) out.source = path;
   std::string data;
@@ -292,6 +299,10 @@ bool import_gltf_file(const std::string &path, ImportResult &out) {
     out.error = "cannot read " + path;
     return false;
   }
+  return decode_gltf(path, std::move(data), out, false);
+}
+
+static bool decode_gltf(const std::string &path, std::string data, ImportResult &out, bool history) {
   const std::string dir = fs::parent(path);
   std::string json_text, glb_bin;
   if (data.size() >= 12 && std::memcmp(data.data(), "glTF", 4) == 0) {
@@ -313,6 +324,10 @@ bool import_gltf_file(const std::string &path, ImportResult &out) {
     out.error = "glTF: the JSON could not be parsed";
     return false;
   }
+  if (history && (glb_bin.empty() || doc["buffers"].arr.size() != 1 ||
+                  !doc["buffers"][size_t(0)]["uri"].str.empty() || !doc["images"].arr.empty() ||
+                  !doc["skins"].arr.empty() || !doc["animations"].arr.empty() ||
+                  doc["meshes"].arr.size() != 1 || doc["nodes"].arr.size() != 1)) return false;
   /* Buffers */
   std::vector<std::string> buffers;
   for (const Json &b : doc["buffers"].arr) {
@@ -607,6 +622,12 @@ bool import_gltf_file(const std::string &path, ImportResult &out) {
       auto found = std::find(slots.begin(), slots.end(), mp);
       if (found != slots.end()) slot = (int)(found - slots.begin());
       else slots.push_back(mp);
+      // Live Link sends slot numbers separately from material resources.
+      if (history) {
+        const double saved = pr["extras"]["slot"].number(-1);
+        if (!(saved >= 0 && saved <= 65535) || saved != int(saved)) return false;
+        slot = int(saved);
+      }
       for (size_t t = 0; t + 2 < tris.size(); t += 3) {
         /* Mirrored: reverse the winding so the faces still point out. */
         const uint32_t loc[3] = {tris[t + 2], tris[t + 1], tris[t]};

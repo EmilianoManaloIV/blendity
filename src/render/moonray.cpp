@@ -60,6 +60,7 @@ bool adopt(Install &in, const std::string &dir) {
     in.root = dir;
     in.own_build = false;
     in.version = ask(in, {"cat", dir + "/VERSION"});
+    if (in.kind == Install::Wsl) in.version = parse_wsl_value(in.version, WslProbe::Version);
     return true;
   }
   ask(in, {"test", "-f", dir + "/scripts/setup.sh"}, &code);
@@ -95,13 +96,13 @@ Install locate(const std::string &folder) {
     return in;
   }
   in.distro = parse_wsl_list(list)[0];  // (WSL lists its default first; installed into and run there, always the same one)
-  const std::string arch = ask(in, {"uname", "-m"});
+  const std::string arch = parse_wsl_value(ask(in, {"uname", "-m"}), WslProbe::Architecture);
   if (arch != "x86_64") {
     in.problem = arch.empty() ? "WSL didn't answer (is the distribution set up? open it once from the Start menu)"
                               : "MoonRay's Linux build is for x86-64; WSL here runs " + arch;
     return in;
   }
-  in.home = ask(in, {"sh", "-c", "echo $HOME"});
+  in.home = parse_wsl_value(ask(in, {"sh", "-c", "printf '%s\\n' \"$HOME\""}), WslProbe::Home);
   if (in.home.empty()) {
     in.problem = "WSL didn't say where its home folder is";
     return in;
@@ -172,10 +173,25 @@ std::vector<std::string> parse_wsl_list(const std::string &output) {
     const size_t end = std::min(text.find('\n', start), text.size());
     std::string name = trim(text.substr(start, end - start));
     if (!name.empty() && (unsigned char)name[0] == 0xFF) name.clear();  // (a stray UTF-16 BOM byte)
-    if (!name.empty()) names.push_back(name);
+    // WSL can warn about Windows PATH entries on the same pipe as the requested output.
+    if (!name.empty() && name.compare(0, 4, "wsl:") != 0) names.push_back(name);
     start = end + 1;
   }
   return names;
+}
+
+std::string parse_wsl_value(const std::string &output, WslProbe probe) {
+  const std::vector<std::string> lines = parse_wsl_list(output);
+  if (lines.size() != 1) return {};
+  const std::string &value = lines.front();
+  if (probe == WslProbe::Home) {
+    if (value.front() != '/' || value.find_first_of("\r\n\t") != std::string::npos) return {};
+    return value;
+  }
+  for (unsigned char c : value) {
+    if (!std::isalnum(c) && c != '_' && c != '-' && c != '.') return {};
+  }
+  return value;
 }
 
 float parse_progress(const std::string &text) {

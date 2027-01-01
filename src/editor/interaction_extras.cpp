@@ -91,9 +91,20 @@ std::vector<std::string> Editor::palette_guide_steps_for_test(const std::string 
   return out;
 }
 
+static std::string recent_scene_key(const std::string &path) {
+  const std::string normalized = fs::normalize(path);
+#ifdef _WIN32
+  return to_lower(normalized);
+#else
+  return normalized;
+#endif
+}
+
 void Editor::note_recent_scene(const std::string &path) {
   if (path.empty()) return;
-  recent_scenes_.erase(std::remove(recent_scenes_.begin(), recent_scenes_.end(), path), recent_scenes_.end());
+  const std::string key = recent_scene_key(path);
+  const auto duplicate = [&](const std::string &previous) { return recent_scene_key(previous) == key; };
+  recent_scenes_.erase(std::remove_if(recent_scenes_.begin(), recent_scenes_.end(), duplicate), recent_scenes_.end());
   recent_scenes_.insert(recent_scenes_.begin(), path);
   if (recent_scenes_.size() > 8) recent_scenes_.resize(8);
 }

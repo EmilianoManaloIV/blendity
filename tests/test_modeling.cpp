@@ -14815,7 +14815,113 @@ static void tests_round917() {
   });
 }
 
+static void tests_tools_1594() {
+  test("1594 Knife cuts a cube between opposite edge midpoints and undoes in one step", [] {
+    Editor ed;
+    ed.init_headless(1200, 800);
+    ed.step_frame_headless();
+    ed.command("selectall");
+    ed.command("delete");
+    ed.command("camera 0 0 4 0 0 0");
+    ed.command("create Cube");
+    ed.command("edit face");
+    ed.command("ngon off");
+    ed.command("editop knife");
+    ed.step_frame_headless();
+    const auto *cube = ed.selected_object();
+    CHECK(cube && cube->mesh_filter() && cube->mesh_filter()->mesh && ed.in_edit_mode());
+    if (!cube || !cube->mesh_filter() || !cube->mesh_filter()->mesh) return;
+    const auto id = cube->id;
+    const Mesh original = *cube->mesh_filter()->mesh;
+    const size_t before = ed.undo_steps_for_test();
+    CHECK(original.vert_count() == 8 && original.face_count() == 6 && closed_manifold(original));
+    // Looking along +Z leaves the near face square to the view. Project its
+    // two edge midpoints through the actual viewport, including dock offsets.
+    for (float y : {-0.5f, 0.5f}) {
+      int x = 0, py = 0;
+      const bool visible = ed.screen_of_for_test(cube->world_matrix().point({0, y, -0.5f}), x, py);
+      CHECK(visible && ed.scene_view_rect().contains(x, py));
+      if (!visible) return;
+      r34_click(ed, x, py);
+      if (y < 0) {
+        CHECK(cube->mesh_filter()->mesh->face_count() == original.face_count());
+        CHECK(ed.undo_steps_for_test() == before);
+      }
+    }
+    ed.step_frame_headless();
+    const auto cut = cube->mesh_filter()->mesh;
+    CHECK(cut && cut->vert_count() == 10 && cut->face_count() == 7);
+    if (!cut || cut->vert_count() != 10) return;
+    CHECK(closed_manifold(*cut));
+    CHECK_NEAR(signed_volume(*cut), signed_volume(original), 1e-5f);
+    CHECK(cut->positions[8] == Vec3(0, -0.5f, -0.5f) && cut->positions[9] == Vec3(0, 0.5f, -0.5f));
+    CHECK(ed.undo_steps_for_test() == before + 1);
+    Scene saved;
+    std::string error;
+    CHECK(load_scene_text(save_scene_text(ed.scene()), saved, error));
+    const auto *reloaded = saved.find(id);
+    CHECK(reloaded && reloaded->mesh_filter() && reloaded->mesh_filter()->mesh);
+    if (reloaded && reloaded->mesh_filter() && reloaded->mesh_filter()->mesh) {
+      const auto &mesh = *reloaded->mesh_filter()->mesh;
+      CHECK(r461_same_mesh(mesh, *cut) && closed_manifold(mesh));
+    }
+    ed.command("undo");
+    const auto *restored = ed.scene().find(id);
+    CHECK(restored && restored->mesh_filter() && restored->mesh_filter()->mesh);
+    if (!restored || !restored->mesh_filter() || !restored->mesh_filter()->mesh) return;
+    const auto &mesh = *restored->mesh_filter()->mesh;
+    CHECK(r461_same_mesh(mesh, original));
+    CHECK(ed.undo_steps_for_test() == before);
+  });
+
+  test("1594 Delete Loose removes the wire from a single extruded vertex and restores it on undo", [] {
+    Editor ed;
+    ed.init_headless(1000, 700);
+    ed.step_frame_headless();
+    ed.command("create Cube");
+    ed.command("edit vertex");
+    ed.command("vsel 0");
+    ed.step_frame_headless();
+    const auto *cube = ed.selected_object();
+    CHECK(cube && cube->mesh_filter() && cube->mesh_filter()->mesh && ed.in_edit_mode());
+    if (!cube || !cube->mesh_filter() || !cube->mesh_filter()->mesh) return;
+    const auto id = cube->id;
+    const Mesh original = *cube->mesh_filter()->mesh;
+    ed.command("editop extrude_edges");
+    ed.command("edit vertex all");
+    ed.step_frame_headless();
+    const Mesh wire = *cube->mesh_filter()->mesh;
+    CHECK(wire.vert_count() == 9 && wire.face_count() == 6 && wire.loose_edges.size() == 1);
+    CHECK(wire.loose_edges.size() == 1 && wire.loose_edges[0] == Mesh::edge_key(0, 8));
+    CHECK(wire.corner_verts == original.corner_verts && wire.face_offsets == original.face_offsets);
+    Scene saved;
+    std::string error;
+    CHECK(load_scene_text(save_scene_text(ed.scene()), saved, error));
+    const auto *reloaded = saved.find(id);
+    CHECK(reloaded && reloaded->mesh_filter() && reloaded->mesh_filter()->mesh);
+    if (reloaded && reloaded->mesh_filter() && reloaded->mesh_filter()->mesh)
+      CHECK(reloaded->mesh_filter()->mesh->loose_edges == wire.loose_edges);
+    const size_t before = ed.undo_steps_for_test();
+    ed.command("editop delete_loose");
+    ed.step_frame_headless();
+    const auto clean = cube->mesh_filter()->mesh;
+    CHECK(clean && clean->vert_count() == 8 && clean->face_count() == 6 && clean->loose_edges.empty());
+    if (!clean) return;
+    CHECK(r461_same_mesh(*clean, original));
+    CHECK(closed_manifold(*clean));
+    CHECK(ed.undo_steps_for_test() == before + 1);
+    ed.command("undo");
+    const auto *restored = ed.scene().find(id);
+    CHECK(restored && restored->mesh_filter() && restored->mesh_filter()->mesh);
+    if (!restored || !restored->mesh_filter() || !restored->mesh_filter()->mesh) return;
+    const auto &mesh = *restored->mesh_filter()->mesh;
+    CHECK(r461_same_mesh(mesh, wire) && mesh.loose_edges == wire.loose_edges);
+    CHECK(ed.undo_steps_for_test() == before);
+  });
+}
+
 void run_modeling_tests() {
+  tests_tools_1594();
   tests_round917();
   tests_round888();
   tests_round914();

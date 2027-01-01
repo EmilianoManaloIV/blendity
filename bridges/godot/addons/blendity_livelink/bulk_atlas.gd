@@ -28,6 +28,46 @@ static func _placement(world: PackedFloat32Array) -> int:
 	return hash_value if hash_value else 1
 
 
+static func _word(digest: int, value: int) -> int:
+	for i in 8:
+		digest = (digest ^ ((value >> (i * 8)) & 255)) * 1099511628211
+	return digest
+
+
+# BAP1 page IDs can exceed signed int64. Parse modulo 2^64 and round-trip.
+static func _content(parts: Dictionary, body: Dictionary, cancel: Semaphore) -> String:
+	var digest := -3750763034362895579
+	for group in ["pages", "bindings", "corners"]:
+		digest = _word(digest, parts[group].size())
+		var previous := ""
+		for token in parts[group]:
+			if token.length() > 20 or token.is_empty() or (token.length() < previous.length() or
+					(token.length() == previous.length() and token <= previous)):
+				return ""
+			previous = token
+			var key := 0
+			for i in token.length():
+				key = key * 10 + token.unicode_at(i) - 48
+			if key == 0 or _decimal(key) != token:
+				return ""
+			var bytes: PackedByteArray = parts[group][token]
+			digest = _word(_word(digest, key), bytes.size())
+			if group != "pages":
+				for i in bytes.size():
+					if i % 65536 == 0 and cancel.try_wait():
+						return ""
+					digest = (digest ^ bytes[i]) * 1099511628211
+	for group in ["clears", "directLights"]:
+		var seen := {}
+		digest = _word(digest, body[group].size())
+		for token in body[group]:
+			if not Assets.identifier(token) or seen.has(token):
+				return ""
+			seen[token] = true
+			digest = _word(digest, int(token))
+	return _decimal(digest)
+
+
 # Worker only. Do not read scene nodes or upload textures here.
 func decode(body: Dictionary, bytes: PackedByteArray, offset: int, cancel: Semaphore) -> Dictionary:
 	var parts := {"pages":{}, "bindings":{}, "corners":{}}
@@ -50,6 +90,15 @@ func decode(body: Dictionary, bytes: PackedByteArray, offset: int, cancel: Semap
 	for owner in parts.corners:
 		if not parts.bindings.has(owner):
 			return {}
+	if body.has("bake127"):
+		if parts.bindings.size() != parts.corners.size():
+			return {}
+		if parts.bindings.is_empty() and (body.clears.is_empty() or not body.directLights.is_empty()):
+			return {}
+		var identity := _content(parts, body, cancel)
+		if identity.is_empty() or identity != body.bake127:
+			return {}
+		parts.content = identity
 	var decoded := {}
 	var bake := Bake.new()
 	for owner in parts.bindings:
@@ -64,7 +113,7 @@ func decode(body: Dictionary, bytes: PackedByteArray, offset: int, cancel: Semap
 			if result.route != "decoded":
 				return {}
 			decoded[key] = result
-		elif pages.has(key):
+		elif not body.has("bake127") and pages.has(key):
 			decoded[key] = pages[key].duplicate()
 		else:
 			return {}
@@ -161,7 +210,7 @@ func _row(applier, id: int, binding: PackedByteArray, parts: Dictionary, assets:
 	# A light change can detach the old picture without invalidating the
 	# sender's confirmed chart. Recheck its triangles against the current GLB.
 	var chart: ArrayMesh
-	if prior.get("geometry") == geometry:
+	if not parts.has("content") and prior.get("geometry") == geometry:
 		chart = prior.after.mesh
 	else:
 		chart = _chart(applier.meshes[id], stream)
@@ -221,6 +270,8 @@ func prepare(applier, parts: Dictionary, assets: Dictionary) -> Dictionary:
 			"page":row.page, "lighting":row.lighting}
 		next[id] = row
 		rows.append(row)
+	if parts.has("content") and cache.size() != parts.bindings.size():
+		return {}
 	var used := {}
 	var lighting := 0
 	var total := 0

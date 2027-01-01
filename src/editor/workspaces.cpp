@@ -4,6 +4,7 @@
 // back). Unity: the Layout dropdown (Save / Delete Layout). Blender: Workspaces (Modeling, UV Editing, Texture Paint,
 // Shading, Animation, Rendering ...). Also the Reference Image object (Blender: Add > Image > Reference).
 #include "editor.h"
+#include "retired_windows.h"
 
 #include "../image/image.h"
 #include "../scene/scene.h"
@@ -16,12 +17,12 @@ namespace {
 
 /* Window ids in dock strings: 0 Scene 1 Game 2 Hierarchy 3 Inspector 4 Project 5 Console 6 Learn 8 Profiler 9 Render
  * 10 UV Editor 11 Materials 12 Modeling Tools 13 Lighting 14 Textures 15 Rigging 16 Animation 17 Sequencer 18 Live Link
- * 19 Editing 20 My Tools 21 Draw 22 Layers 23 History 24 Board 25 Avatar 26 Version Control. */
+ * 19 Editing 20 My Tools 21 and 22 retired 23 History 24 Board 25 Avatar 26 Version Control. */
 const Editor::Workspace kWorkspaces[] = {
     {"Default", "H(0.78,V(0.68,H(0.21,L(2:0),L(0,1,6,10:0)),L(4,11,5,8,9:0)),L(3,12:0))", Editor::FocusAll, true},
-    {"Reference & Planning", "H(0.8,V(0.72,H(0.2,L(2:0),L(0,21,24,1:0)),L(4,5:0)),V(0.55,L(3:0),L(22:0)))",
+    {"Reference & Planning", "H(0.8,V(0.72,H(0.2,L(2:0),L(0,24,1:0)),L(4,5:0)),L(3:0))",
      Editor::FocusCreate | Editor::FocusObject | Editor::FocusSnap | Editor::FocusReference | Editor::FocusLight, true},
-    {"Blocking Out", "H(0.76,V(0.74,H(0.2,L(2:0),L(0,21,1:0)),L(4,5:0)),L(12,3:0))",
+    {"Blocking Out", "H(0.76,V(0.74,H(0.2,L(2:0),L(0,1:0)),L(4,5:0)),L(12,3:0))",
      Editor::FocusCreate | Editor::FocusDraw | Editor::FocusObject | Editor::FocusSnap | Editor::FocusReference, true},
     {"Modeling & Topology", "H(0.74,V(0.76,H(0.18,L(2:0),L(0:0)),L(4,5:0)),L(12,3:0))",
      Editor::FocusCreate | Editor::FocusDraw | Editor::FocusObject | Editor::FocusEdit | Editor::FocusCheck | Editor::FocusSnap |
@@ -40,9 +41,6 @@ const Editor::Workspace kWorkspaces[] = {
      Editor::FocusCreate | Editor::FocusObject | Editor::FocusRig | Editor::FocusDeform, true},
     {"Skinning & Weight Painting", "H(0.7,V(0.78,H(0.22,L(2:0),L(0:0)),L(4,5:0)),L(15,3:0))", Editor::FocusObject | Editor::FocusRig, true},
     {"Animation", "H(0.74,V(0.6,H(0.5,L(0:0),L(1:0)),L(16,17,4,5:0)),L(3,15,2:0))", Editor::FocusObject | Editor::FocusRig | Editor::FocusLight, true},
-    {"Drawing", "H(0.8,V(0.76,L(21,24,0:0),L(4,5:0)),V(0.5,L(22:0),L(3,2:0)))", Editor::FocusCreate | Editor::FocusDraw | Editor::FocusObject | Editor::FocusReference, true},  // (task 0233: the pad; the Board a tab beside it, task 0299)
-    {"Drawing with References", "H(0.8,V(0.76,H(0.64,L(21,0:0),L(24:0)),L(4,5:0)),V(0.5,L(22:0),L(3,2:0)))",
-     Editor::FocusCreate | Editor::FocusDraw | Editor::FocusObject | Editor::FocusReference, true},  // (task 0299: the pad and the reference board side by side)
     /* The arrangements: every tool. */
     {"2 by 3", "H(0.55,V(0.5,L(0,6,10:0),L(1,9:0)),H(0.4,L(2:0),H(0.5,L(4,11,5,8:0),L(3,12:0))))", Editor::FocusAll, false},
     {"Tall", "H(0.76,H(0.62,L(0,1,6,10:0),V(0.5,L(2:0),L(4,11,5,8,9:0))),L(3,12:0))", Editor::FocusAll, false},
@@ -182,6 +180,10 @@ bool Editor::save_user_layout(const std::string &raw) {
     if (c != ';' && c != '\n' && c != '\r' && c != '=') name += c;  // (the preferences line's separators)
   while (!name.empty() && name.front() == ' ') name.erase(name.begin());
   while (!name.empty() && name.back() == ' ') name.pop_back();
+  if (retired_drawing_window_command("layout " + name)) {
+    Log::warn("Save Layout: '%s' is reserved for a retired layout", name.c_str());
+    return false;
+  }
   int n = 0;
   const Workspace *w = builtin_workspaces(n);
   for (int i = 0; i < n; i++)

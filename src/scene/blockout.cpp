@@ -3,7 +3,9 @@
 // each cluster meshed by the crisp path or the field path and turned into faces, the clusters laid into one mesh in a
 // fixed order. Nothing here reads a scene or a global, so a worker thread can run it and the same pieces give the same
 // bytes.
+#include "blockout_sections.h"
 #include "blockout_internal.h"
+#include "blockout_sphere.h"
 
 #include "../core/core.h"
 #include "../core/jobs.h"
@@ -1524,6 +1526,61 @@ bool trimmed_away(const Job &job, const std::vector<Solid> &solids, const std::v
   return false;
 }
 
+// The crisp solver splits each profile quad along a diagonal. Averaging its
+// two triangles separately weights the diagonal endpoints twice. Put back
+// the source quads only on an isolated, unchanged hemisphere.
+bool append_dome_quad(std::vector<uint32_t> &vertices, const uint32_t *a, const uint32_t *b) {
+  // Replace the common edge by the second triangle's two outside edges.
+  // This also preserves winding on a mirrored dome.
+  for (int i = 0; i < 3; ++i) {
+    for (int j = 0; j < 3; ++j) {
+      if (a[i] != b[(j + 1) % 3] || a[(i + 1) % 3] != b[j]) continue;
+      if (a[(i + 2) % 3] == b[(j + 2) % 3]) return false;
+      vertices.insert(vertices.end(), {a[i], b[(j + 2) % 3], b[j], a[(i + 2) % 3]});
+      return true;
+    }
+  }
+  return false;
+}
+
+void restore_dome_bands(const Piece &piece, ClusterResult &r) {
+  if (r.rep.path != Path::Crisp || !generated_hemisphere(piece) ||
+      r.positions.size() != piece.mesh->vert_count()) return;
+  const size_t nf = r.face_side.size();
+  std::vector<size_t> first(piece.mesh->face_count(), nf), mate(nf, nf);
+  for (size_t f = 0; f < nf; ++f) {
+    const uint32_t side = r.face_side[f];
+    if (side >= first.size() || side + 1 == first.size() || piece.mesh->face_size(side) != 4) continue;
+    if (r.face_offsets[f + 1] - r.face_offsets[f] != 3) return;
+    size_t &a = first[side];
+    if (a == nf) a = f;
+    else if (mate[a] == nf) mate[a] = f, mate[f] = a;
+    else return;
+  }
+  std::vector<uint32_t> corners, offsets{0};
+  corners.reserve(r.corner_verts.size());
+  for (size_t f = 0; f < nf; ++f) {
+    if (mate[f] < f) continue;
+    const auto *a = r.corner_verts.data() + r.face_offsets[f];
+    if (mate[f] == nf) corners.insert(corners.end(), a, a + (r.face_offsets[f + 1] - r.face_offsets[f]));
+    else if (!append_dome_quad(corners, a, r.corner_verts.data() + r.face_offsets[mate[f]])) return;
+    offsets.push_back((uint32_t)corners.size());
+  }
+  size_t out = 0;
+  for (size_t f = 0; f < nf; ++f) {
+    if (mate[f] < f) continue;
+    r.face_piece[out] = r.face_piece[f];
+    r.face_side[out] = r.face_side[f];
+    r.face_flat[out++] = r.face_flat[f];
+  }
+  r.face_piece.resize(out);
+  r.face_side.resize(out);
+  r.face_flat.resize(out);
+  r.corner_verts.swap(corners);
+  r.face_offsets.swap(offsets);
+  r.rep.faces_out = out;
+}
+
 void run_job(Job &job, std::vector<Solid> &solids, const std::vector<Solid> &trims, const Settings &st, const std::atomic<bool> *cancel) {
   /* (A cluster that runs out of memory is a refusal like any other: the caller keeps its last mesh. The large
    * blocks - the bricks, the soup - are asked for on this thread; a failure inside one of the pool's loops is caught
@@ -1547,6 +1604,8 @@ void run_job(Job &job, std::vector<Solid> &solids, const std::vector<Solid> &tri
     if (st.path != Path::Crisp && std::any_of(c.solids.begin(), c.solids.end(), [](const Solid &s) { return s.blend > 0.0; })) fresh = c.solids;
     finish_cluster(c);
     if (!build_cluster(c, fresh, st, *res, cancel, job.why)) return;
+    if (c.solids.size() == 1 && c.solids.front().role == Role::Add && job.pieces.size() == 1)
+      restore_dome_bands(job.pieces.front(), *res);
     res->isolated_field_mesh = c.solids.size() == 1 && c.solids.front().mesh && c.solids.front().closed &&
                                c.solids.front().role == Role::Add && res->rep.path == Path::Field &&
                                !res->rep.filled && !res->rep.unresolved;
@@ -1722,6 +1781,8 @@ Settings usable(Settings st) {
 
 bool build(const std::vector<Piece> &pieces, const Settings &settings, Mesh &out, Faces *faces, Report *report, Cache *cache,
            const std::atomic<bool> *cancel) {
+  if (std::any_of(pieces.begin(), pieces.end(), [](const Piece &p) { return bool(p.section); }))
+    return build_sections(pieces, settings, out, faces, report, cancel);
   const double t0 = now_seconds();
   Report rep;
   auto refuse = [&](const std::string &why) {

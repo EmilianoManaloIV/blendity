@@ -5,6 +5,7 @@
 // draws, its state is swapped into the editor's (ui_, fb_, dock_, window_, the present bands), so every draw_* works
 // on whichever window is drawing without knowing there are several.
 #include "editor.h"
+#include "retired_windows.h"
 
 #include <climits>
 #include <cstdlib>
@@ -171,6 +172,7 @@ float Editor::os_units() const {
 
 /* A new window holding `k` (taken from wherever it is) with its client area at (x, y), w x h. */
 EditorWindow *Editor::open_window(WindowKind k, int x, int y, int w, int h, bool duplicate, int source) {
+  if (retired_window(k)) return nullptr;
   if (active_window_ != 0) return nullptr;  // (between frames only: the windows' states are all in place)
   auto win = std::make_unique<EditorWindow>();
   win->id = next_window_id_++;
@@ -826,7 +828,7 @@ void Editor::dock_command(const std::vector<std::string> &t, const std::string &
   if (verb == "duplicate" && t.size() >= 3) {  // dock duplicate <Window> (task 0232: a second instance in a window of its own)
     const std::string title = line.substr(line.find(t[2], line.find(t[1]) + t[1].size()));
     for (int k = 0; k < (int)WindowKind::Count; k++)
-      if (to_lower(title) == to_lower(window_title((WindowKind)k))) return dock_duplicate((WindowKind)k);
+      if (!retired_window((WindowKind)k) && to_lower(title) == to_lower(window_title((WindowKind)k))) return dock_duplicate((WindowKind)k);
     Log::warn("dock duplicate: no window '%s'", title.c_str());
     return;
   }
@@ -844,7 +846,7 @@ void Editor::dock_command(const std::vector<std::string> &t, const std::string &
   for (int k = 0; k < (int)WindowKind::Count; k++)
     if (to_lower(title) == to_lower(window_title((WindowKind)k))) kind = k;
   const std::string where = to_lower(t[last]);
-  if (kind < 0 || (WindowKind)kind == WindowKind::Research || (!to_monitor && !to_window && where != "newwindow" && where != "main")) {
+  if (kind < 0 || retired_window((WindowKind)kind) || (!to_monitor && !to_window && where != "newwindow" && where != "main")) {
     Log::warn("dock move: no window '%s', or no place '%s' (newwindow, main, monitor <n>, window <n>)", title.c_str(), t[last].c_str());
     return;
   }

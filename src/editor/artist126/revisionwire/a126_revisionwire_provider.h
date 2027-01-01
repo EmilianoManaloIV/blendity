@@ -27,6 +27,8 @@ class Provider {
   Provider &operator=(const Provider &) = delete;
   Provider &operator=(Provider &&) = default;
   bool open(const Context &context);
+  // Resolve only an existing registry without claiming its revision ceiling.
+  static std::optional<identity::Scope> inspect(const Context &context);
   const identity::Scope &scope() const { return scope_; }
   bool current() const;
   std::string history_scope(const std::string &root, const std::string &file,
@@ -42,6 +44,7 @@ class Provider {
   std::map<std::string, std::string> branches_;
   uint64_t issued_ = 0, ceiling_ = 0;
   Roots roots_;
+  bool load(const Context &context, bool inspect_only);
   bool extend();
 };
 

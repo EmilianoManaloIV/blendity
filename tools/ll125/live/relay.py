@@ -12,7 +12,7 @@ from verify import APPS, SCENES, label, require, unique
 HOST = "127.0.0.1"
 STEPS = "initial changed down isolated up rejoined deleted end".split()
 BASELINE_BRIDGE = "1.2.5"
-CANDIDATE_BRIDGE = "1.2.6"
+CANDIDATE_BRIDGE = "1.2.7"
 
 
 def now():

@@ -117,10 +117,11 @@ jobs:
       - name: Install (with and without the libraries), start headless, uninstall
         shell: bash
         run: |
-          APP="$(cygpath -u "$LOCALAPPDATA")/Programs/Blendity"
+          APP="$(cygpath -u "$LOCALAPPDATA")/Programs/Blendity-$VERSION"
           for type in full lite; do
             ./dist/installers/Blendity-Setup-$VERSION.exe //VERYSILENT //SUPPRESSMSGBOXES //CURRENTUSER //TYPE=$type //TASKS="sceneassoc"
-            reg query 'HKCU\Software\Classes\.scene' || { echo "::error::no .scene association"; exit 1; }
+            reg query 'HKCU\Software\Classes\.scene' //ve | grep -Fi "Blendity.Scene.$VERSION" || { echo "::error::no .scene association"; exit 1; }
+            reg query "HKCU\Software\Classes\Blendity.Scene.$VERSION\shell\open\command" //ve | grep -Fi "$(cygpath -w "$APP/Blendity.exe")" || { echo "::error::wrong .scene opener"; exit 1; }
             if [ "$type" = full ] && [ ! -e "$APP/Blendity-full.exe" ]; then echo "::error::no Blendity-full in a full install"; exit 1; fi
             if [ "$type" = lite ] && [ -e "$APP/Blendity-full.exe" ]; then echo "::error::Blendity-full in a dependency-free install"; exit 1; fi
             if [ "$type" = full ]; then
@@ -146,7 +147,7 @@ jobs:
             # (the uninstaller runs on from %TEMP%: wait for it to remove itself too before the next install)
             for i in $(seq 1 60); do [ -e "$APP/Blendity.exe" ] || [ -e "$UNINS" ] || break; sleep 1; done
             [ ! -e "$APP/Blendity.exe" ] || { echo "::error::the uninstaller left Blendity.exe"; exit 1; }
-            ! reg query 'HKCU\Software\Classes\Blendity.Scene' 2>/dev/null || { echo "::error::the uninstaller left the .scene association"; exit 1; }
+            ! reg query "HKCU\Software\Classes\Blendity.Scene.$VERSION" 2>/dev/null || { echo "::error::the uninstaller left the .scene association"; exit 1; }
           done
       - uses: actions/upload-artifact@v4
         with:

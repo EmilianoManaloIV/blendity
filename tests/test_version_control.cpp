@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "test_common.h"
 #include "../src/editor/version_control.h"
+#include "../src/scene/colliders.h"
 #include "../src/editor/editor_collaboration.h"
 
 #include <algorithm>
@@ -16,15 +17,16 @@ struct Panel {
   const std::string repo = "https://github.com/example/scene";
   Editor ed;
 
-  Panel() {
+  explicit Panel(bool ready_to_commit = false) {
     ed.init_headless(1150, 950);
     ed.record_buttons_for_test(true);
     auto &s = state();
-    s.git_execute = [this](const git::Request &q, const std::atomic<bool> *) {
+    s.git_execute = [this, ready_to_commit](const git::Request &q, const std::atomic<bool> *) {
       git_calls.push_back(q);
       git::Result r;
       r.ok = r.has_repository = true;
       r.snapshot = "reviewed-index";
+      r.head_oid = std::string(40, 'a');
       r.checkout_snapshot = std::string(64, 'c');
       r.branch = "topic";
       if (q.operation == git::Operation::PreviewBranch) {
@@ -32,8 +34,10 @@ struct Panel {
         return r;
       }
       r.origin_url = repo;
-      r.entries = {{' ', 'M', "Assets/Scene A"}, {'M', ' ', "Assets/Already staged"},
-                   {'U', 'D', "Assets/conflict.scene"}};
+      r.entries = {{' ', 'M', "Assets/Scene A"}, {'M', ' ', "Assets/Already staged"}};
+      // A successful commit requires a resolved index and author on every refresh.
+      if (ready_to_commit) r.repository_author = {"Fixture Artist", "artist@example.invalid"};
+      else r.entries.push_back({'U', 'D', "Assets/conflict.scene"});
       if (q.operation == git::Operation::ConflictVersions) {
         r.base.present = true;
         r.base.metadata_only = true;
@@ -185,6 +189,7 @@ void run_version_control_tests() {
     auto &s = p.state();
     s.entries = {{'M', 'M', "Assets/Both"}, {' ', 'M', "Assets/Local only"}, {'?', '?', "Assets/New"},
                  {'R', ' ', "Assets/New name", "Assets/Old name"}};
+    s.verified_account = git::VerifiedAccount{"artist", 42, "Artist"};
     s.message = "Local review";
     p.settle();
     if (!p.click("Commit staged")) return;
@@ -204,7 +209,7 @@ void run_version_control_tests() {
   });
 
   test("Version Control: selected paths, reviewed commit and confirmed sync use the bound project", [] {
-    Panel p;
+    Panel p(true);
     CHECK(p.ed.window_docked_for_test(WindowKind::VersionControl));
     auto &s = p.state();
     if (!p.click(" M  Assets/Scene A") || !p.click("Working diff")) return;
@@ -294,6 +299,7 @@ void run_version_control_tests() {
     std::string origin;
     bool safe_manifest = false;
     Panel p;
+    p.state().verified_account = git::VerifiedAccount{"artist", 42, "Artist"};
     auto &s = p.state();
     s.git_execute = [&](const git::Request &q, const std::atomic<bool> *) {
       p.git_calls.push_back(q);
@@ -344,6 +350,95 @@ void run_version_control_tests() {
     if (!p.click("Confirm operation")) return;
     const auto push = p.last(git::Operation::Push);
     CHECK(push && push->confirmed && push->snapshot == "publish-index");
+  });
+
+  test("1522: an unsaved scene edit blocks reviewed component staging before the index changes", [] {
+    namespace disk = std::filesystem;
+    using Op = git::Operation;
+    const auto root = disk::absolute(disk::u8path(test_dir())) /
+                      ("component-confirm-" + std::to_string(test_run_stamp()));
+    disk::create_directories(root / "Assets/Scenes");
+    struct RestoreProject {
+      const char *previous = std::getenv("BLENDITY_PROJECT");
+      std::string project = previous ? previous : "", assets = asset_root();
+      ~RestoreProject() {
+        set_env("BLENDITY_PROJECT", project);
+        set_asset_root(assets);
+      }
+    } restore;
+    set_env("BLENDITY_PROJECT", root.u8string());
+    const std::string path = "Assets/Scenes/Stairs.scene";
+    const auto read = [&](const char *name) {
+      std::ifstream stream(root / name, std::ios::binary);
+      return std::string(std::istreambuf_iterator<char>(stream), std::istreambuf_iterator<char>());
+    };
+    Scene scene;
+    auto *box = scene.create("Stairs")->add<ColliderComponent>();
+    const auto base = save_scene_text(scene, true);
+    std::ofstream(root / path, std::ios::binary) << base;
+    git::Request q;
+    q.root = root;
+    q.operation = Op::Init;
+    CHECK(git::execute(q).ok);
+    q.operation = Op::Status;
+    q.snapshot = git::execute(q).snapshot;
+    q.operation = Op::Stage;
+    q.paths = {path};
+    q.editor_ready = true;
+    CHECK(git::execute(q).ok);
+    q = {};
+    q.root = root;
+    q.snapshot = git::execute(q).snapshot;
+    q.operation = Op::Commit;
+    q.author_name = "Fixture Artist";
+    q.author_email = "artist@example.invalid";
+    q.message = "Base scene";
+    CHECK(git::execute(q).ok);
+    box->size.x = 4;
+    const auto saved = save_scene_text(scene, true);
+    std::ofstream(root / path, std::ios::binary) << saved;
+
+    Panel p;
+    CHECK(p.ed.open_scene_for_test((root / path).u8string()));
+    p.settle();
+    CHECK(!p.ed.scene().path.empty() && !p.ed.scene_dirty_for_test());
+    auto &s = p.state();
+    s.git_execute = RepositorySession::dispatch_git;
+    if (!p.click("Refresh status")) return;
+    CHECK(s.repository && !s.snapshot.empty());
+    if (!p.click(" M  " + path) || !p.click("Choose scene components")) return;
+    git::Request diff;
+    diff.root = root;
+    diff.operation = Op::Diff;
+    diff.snapshot = s.snapshot;
+    diff.path = path;
+    diff.paths = {path};
+    auto &view = s.changes_panel;
+    CHECK(view.scene && view.scene->changes.size() == 1 && !view.tree.rows.empty());
+    if (!view.scene || view.tree.rows.empty()) return;
+    if (!p.click(view.tree.caption(view.tree.rows.back()))) return;
+    if (!p.click("Review dependencies") || !p.click("Stage reviewed components")) return;
+    CHECK(s.pending && s.pending->operation == Op::Stage && s.pending->paths.empty());
+    const auto index = read(".git/index");
+    CHECK(!index.empty());
+    const auto operation = s.operation_id;
+    p.ed.command("create Cube");
+    p.settle();
+    CHECK(p.ed.scene_dirty_for_test());
+    if (!p.click("Confirm operation")) return;
+    CHECK(!s.pending && s.operation_id == operation && s.notice.find("Save the scene") != std::string::npos);
+    CHECK(read(".git/index") == index && read(path.c_str()) == saved);
+    CHECK(view.scene && view.review && view.review->ready());
+
+    // Discard the unsaved edit by reopening the saved file, then confirm the same selection.
+    CHECK(p.ed.open_scene_for_test((root / path).u8string()));
+    p.settle();
+    CHECK(!p.ed.scene_dirty_for_test());
+    if (!p.click("Stage reviewed components") || !p.click("Confirm operation")) return;
+    diff.snapshot = s.snapshot;
+    diff.staged = true;
+    auto staged = git::execute(diff);
+    CHECK(staged.ok && staged.local.bytes == base && staged.incoming.bytes == saved);
   });
 
   test("Version Control: a scene cannot be saved while Git is staging project files", [] {

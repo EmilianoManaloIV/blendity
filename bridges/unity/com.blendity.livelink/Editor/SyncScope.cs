@@ -35,14 +35,20 @@ namespace Blendity.LiveLink
 
         public byte[] Hello(byte[] legacy, string pipeline)
         {
-            // Retain AC2, skins and VG. Older extension messages do not carry the
+            // Retain AC2 and VG. Include legacy hints when space permits. Older extension messages do not carry the
             // paired material token or honor the scoped tombstone and inventory.
+            bool atlas = receiver.Features.ContainsKey("bake127");
+            bool reflection = receiver.Features.ContainsKey("lights") &&
+                receiver.Features.ContainsKey("probes") && receiver.Features.ContainsKey("lighting126");
             receiver.Features.Clear();
-            receiver.Features["alpha126"] = 1;
+            if (atlas) receiver.Features["ack"] = receiver.Features["atlas"] = receiver.Features["bake127"] = 1;
+            receiver.Features["history127"] = receiver.Features["references127"] = receiver.Features["save1549"] = 1;
+            receiver.Features["auto127"] = receiver.Features["enforce127"] = 1;
+            receiver.Features["managed127"] = receiver.Features["alpha126"] = 1;
             receiver.Features["geometry126"] = receiver.Features["texture126"] = receiver.Features["recovery126"] = 1;
             string hello = System.Text.Encoding.UTF8.GetString(legacy).TrimEnd();
             hello = hello.Substring(0, hello.Length - 1) + ",\"png126\":true,\"pair126\":\"" + Pair + "\"}";
-            return receiver.Hello(System.Text.Encoding.UTF8.GetBytes(hello), pipeline);
+            return receiver.Hello(System.Text.Encoding.UTF8.GetBytes(hello), pipeline, reflection);
         }
 
         bool Matches(Json j)

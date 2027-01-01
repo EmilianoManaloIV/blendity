@@ -159,7 +159,7 @@ func capture(client, j: Dictionary, payload: PackedByteArray) -> void:
 			pending_bytes -= pending[lane].payload.size()
 			pending.erase(lane)
 		if pending.size() < 512 and pending_bytes + payload.size() <= 64 * 1024 * 1024:
-			pending[lane] = {"frame":{"t":j.t, "non_color":j.get("non_color"), "revision126":r}, "payload":payload}
+			pending[lane] = {"frame":{"t":j.t, "non_color":j.get("non_color"), "meshSource":j.get("meshSource", ""), "revision126":r}, "payload":payload}
 			pending_bytes += payload.size()
 		return
 	if not ready_owner(client, r.object):
@@ -197,7 +197,7 @@ func capture(client, j: Dictionary, payload: PackedByteArray) -> void:
 	if not _valid(dir, temp, digest) or not current(client) or not _free(dir, file) or dir.rename(temp, file) != OK:
 		return
 	files[file] = {"native":native_scene.sha256_text(), "owner":r.object, "component":r.component, "asset":r.asset, "kind":kind,
-		"revision":r.revision, "digest":digest, "size":payload.size(), "barrier":"", "since":0}
+		"revision":r.revision, "source":j.get("meshSource", ""), "digest":digest, "size":payload.size(), "barrier":"", "since":0}
 	if is_same(ProjectSettings.get_setting(Sync.ARCHIVE, false), true):
 		_retire_previous(client, files, asset, file, dir, recovery)
 	root.set_meta(FILES, files)
@@ -381,3 +381,60 @@ func reserve_event(pair: String) -> String:
 		last = maxi(last, int(entry))
 	var event := str(last + 1)
 	return event if dir.make_dir(event) == OK else ""
+
+
+# The sender assigns a fresh revision for replay. Never rewind the journal or
+# install bytes directly into the scene outside ProjectSync.apply.
+func verified_mesh(client, owner: String, revision: String) -> PackedByteArray:
+	var empty := PackedByteArray()
+	if not Sync.decimal(owner, "9007199254740991") or not Sync.decimal(revision):
+		return empty
+	if not ready_owner(client, owner) or not unique(client.applier):
+		return empty
+	var root: Node = client.applier.root
+	var node := client.applier.objects[int(owner)] as MeshInstance3D
+	if node == null or node.mesh == null or node.mesh != client.applier.managed_meshes.get(int(owner)):
+		return empty
+	if root.get_meta(Sync.UNLINKED, {}).has(owner) or node.get_meta("blendity_override", false):
+		return empty
+	if node.get_meta("blendity_instance127", "follow") != "follow":
+		return empty
+	var record: Dictionary = root.get_meta(Sync.RECORDS, {}).get(owner, {})
+	var stream: Dictionary = record.get("streams", {}).get("mesh", {})
+	if stream.get("op") != "final" or not record.get("receipts", {}).has(revision):
+		return empty
+	if not Sync.decimal(stream.get("revision")) or not Sync.newer(stream.revision, revision):
+		return empty
+	if not Sync.newer(revision, record.get("barrier", "")):
+		return empty
+	var pair: String = client.project.pair
+	var file := (pair + "/" + owner + "/mesh/").sha256_text() + "-" + revision + ".bin"
+	var row = root.get_meta(FILES, {}).get(file)
+	if not row is Dictionary or row.get("native") != native_scene.sha256_text():
+		return empty
+	if row.get("kind") != "Meshes" or row.get("owner") != owner or row.get("revision") != revision:
+		return empty
+	if row.get("component") != "mesh" or row.get("asset") != "" or not row.get("digest") is String:
+		return empty
+	var source = row.get("source", "")
+	if not source is String or (not source.is_empty() and not Sync.token(source)):
+		return empty
+	var expected := "" if source == "" else "%s/%s/0" % [pair, source]
+	if node.get_meta("blendity_source127", "") != expected or node.mesh.get_meta("blendity_source127", "") != expected:
+		return empty
+	if not row.get("size") is int or row["size"] <= 0 or row["size"] > LIMIT:
+		return empty
+	var dir := folder(pair, "Recovery/Meshes" if row.has("replaced") else "Meshes")
+	if dir == null or dir.is_link(file):
+		return empty
+	var input := FileAccess.open(dir.get_current_dir().path_join(file), FileAccess.READ)
+	if input == null or input.get_length() != row["size"]:
+		return empty
+	var payload := input.get_buffer(row["size"])
+	input.close()
+	var hash := HashingContext.new()
+	hash.start(HashingContext.HASH_SHA256)
+	hash.update(payload)
+	if payload.size() != row["size"] or hash.finish().hex_encode() != row.digest:
+		return empty
+	return payload if ready_owner(client, owner) else empty

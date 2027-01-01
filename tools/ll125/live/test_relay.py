@@ -130,7 +130,7 @@ class TestRelay(unittest.IsolatedAsyncioTestCase):
     def test_baseline_and_candidate_hellos_are_distinct(self):
         candidate = hello("Blender 1", "b", {"lights": 1})
         self.assertEqual(relay.offer(candidate, relay.CANDIDATE_BRIDGE), ("blender", "b"))
-        baseline = candidate.replace(b"1.2.6", b"1.2.5")
+        baseline = candidate.replace(relay.CANDIDATE_BRIDGE.encode(), relay.BASELINE_BRIDGE.encode())
         self.assertEqual(relay.offer(baseline), ("blender", "b"))
         with self.assertRaisesRegex(ValueError, "wrong client"):
             relay.offer(candidate)

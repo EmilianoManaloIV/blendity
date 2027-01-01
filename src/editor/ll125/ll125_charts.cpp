@@ -159,8 +159,47 @@ bool close_to_edge(const Triangle &a, const Triangle &b, double gap) {
   return false;
 }
 
+// Clip two CCW triangles in page pixels. Very thin folds in a generated dome
+// can cross a UV edge without competing for a single baked sample.
+bool unsampled_fold(const Triangle &a, const Triangle &b, double &remaining, unsigned &budget) {
+  std::vector<Point> poly(a.p, a.p + 3), clipped;
+  for (int i = 0; i < 3 && !poly.empty(); ++i) {
+    const Point p = b.p[i], q = b.p[(i + 1) % 3];
+    Point prev = poly.back();
+    double d = orient(p, q, prev);
+    clipped.clear();
+    for (Point curr : poly) {
+      const double e = orient(p, q, curr);
+      if ((d < 0) != (e < 0)) {
+        double t = d / (d - e);
+        clipped.push_back({prev.x + t * (curr.x - prev.x), prev.y + t * (curr.y - prev.y)});
+      }
+      if (e >= 0) clipped.push_back(curr);
+      prev = curr;
+      d = e;
+    }
+    poly.swap(clipped);
+  }
+  if (poly.size() < 3) return false;
+  for (size_t i = 2; i < poly.size(); ++i)
+    remaining -= std::abs(orient(poly[0], poly[i - 1], poly[i])) * .5;
+  if (!(remaining > 0)) return false;
+  auto inside = [](const Triangle &t, Point p) {
+    // Mirror lightmap_layout's barycentric edge tolerance.
+    const double threshold = -1e-4 * orient(t.p[0], t.p[1], t.p[2]);
+    for (int i = 0; i < 3; ++i)
+      if (orient(t.p[i], t.p[(i + 1) % 3], p) < threshold) return false;
+    return true;
+  };
+  for (double y = std::floor(std::max(a.bottom, b.bottom)) + .5; y <= std::ceil(std::min(a.top, b.top)) + .5; ++y)
+    for (double x = std::floor(std::max(a.left, b.left)) + .5; x <= std::ceil(std::min(a.right, b.right)) + .5; ++x)
+      if (!budget-- || (inside(a, {x,y}) && inside(b, {x,y}))) return false;
+  return true;
+}
+
 const char *inspect(const ChartResult &result, uint32_t w, uint32_t h,
-                    double pad) {
+                    double pad, bool baked) {
+  double remaining = .01;
   std::vector<Triangle> tris(result.charts.size());
   std::vector<uint32_t> order;
   bool short_gap = false;
@@ -205,7 +244,9 @@ const char *inspect(const ChartResult &result, uint32_t w, uint32_t h,
           return "UV2 comparison limit";
         if (b.bottom > a.top + pad || a.bottom > b.top + pad)
           continue;
-        if (!separates(a, b) && !separates(b, a))
+        const bool same = result.charts[order[i]] == result.charts[order[j]];
+        if (!separates(a, b) && !separates(b, a) &&
+            !(baked && same && unsampled_fold(a, b, remaining, budget)))
           return "overlap";
         if (pad && result.charts[order[i]] != result.charts[order[j]])
           short_gap |= close_to_edge(a, b, pad) || close_to_edge(b, a, pad);
@@ -216,8 +257,8 @@ const char *inspect(const ChartResult &result, uint32_t w, uint32_t h,
 }
 } // namespace
 
-ChartResult prepare_charts(const Stream &input, const std::vector<Vec2> &custom,
-                           uint32_t w, uint32_t h, uint32_t pad) {
+static ChartResult validate_charts(const Stream &input, const std::vector<Vec2> &custom,
+                                   uint32_t w, uint32_t h, uint32_t pad, bool baked) {
   if (!w || !h || w > 2048 || h > 2048 || pad > std::min(w, h) / 2)
     return refuse("invalid atlas dimensions or padding");
   if (input.empty() || input.size() % 3 || input.size() > 300000)
@@ -256,8 +297,18 @@ ChartResult prepare_charts(const Stream &input, const std::vector<Vec2> &custom,
         return refuse("invalid UV2");
     islands(result);
   }
-  if (auto error = inspect(result, w, h, pad))
+  if (auto error = inspect(result, w, h, pad, baked))
     return refuse(error);
   return result;
+}
+ChartResult prepare_charts(const Stream &input, const std::vector<Vec2> &custom,
+                           uint32_t w, uint32_t h, uint32_t pad) {
+  return validate_charts(input, custom, w, h, pad, false);
+}
+
+ChartResult verify_baked_charts(const Stream &input, const std::vector<Vec2> &uv,
+                               uint32_t w, uint32_t h, uint32_t pad) {
+  if (uv.empty()) return refuse("incomplete UV2");
+  return validate_charts(input, uv, w, h, pad, true);
 }
 } // namespace bl::ll125

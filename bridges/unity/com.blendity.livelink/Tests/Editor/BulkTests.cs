@@ -238,6 +238,7 @@ namespace Blendity.LiveLink.Tests
                 .Invoke(a, null);
             StringAssert.Contains("assets=1", Encoding.UTF8.GetString(hello));
             StringAssert.Contains("atlas=1", Encoding.UTF8.GetString(hello));
+            StringAssert.Contains("bake127=1", Encoding.UTF8.GetString(hello));
             Apply(a, ("{'t':'ll125','v':1,'ready':true,'peer':'" + a.Peer +
                 "','scene':'room','session':'s'}").Replace('\'','"'));
             return a;
@@ -292,6 +293,47 @@ namespace Blendity.LiveLink.Tests
                 "'world':[1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1],'material_keys':['" + id + "/3','" + id + "/3']," +
                 "'ids':['1','" + id + "','3','" + id + "','3'],'create':[" + items + "],'retire':[" +
                 (replaceMaterial ? "'2'" : "") + "]}";
+        }
+
+        [TestCase("OPAQUE", "Opaque")]
+        [TestCase("MASK", "TransparentCutout")]
+        [TestCase("BLEND", "Transparent")]
+        public void OneWayStandardSurfaceAllowsBulkAfterUnityValidation(string alpha, string tag)
+        {
+            var a = Session();
+            Assert.AreEqual("builtin", a.Pipeline);
+            MakeObject(a, 42, "Room");
+            var renderer = a.Objects[42].GetComponent<MeshRenderer>();
+            Apply(a, "{\"t\":\"material\",\"key\":2,\"name\":\"Default-Material\",\"gltf\":{\"alphaMode\":\"" + alpha + "\"}}");
+            var initial = renderer.sharedMaterials[1];
+            Assert.IsTrue(initial);
+            Assert.AreEqual("Standard", initial.shader.name);
+            Assert.AreEqual(tag, initial.GetTag("RenderType", false));
+
+            // Simulate Standard's inspector clearing its redundant opaque override after the first delivery.
+            if (alpha == "OPAQUE") initial.SetOverrideTag("RenderType", "");
+            Bulk(a, "assets", 1, AssetBody(true), Array.Empty<byte>());
+            Assert.IsEmpty(Diagnostic(a));
+            Assert.AreNotSame(initial, renderer.sharedMaterial);
+            Assert.AreSame(renderer.sharedMaterial, renderer.sharedMaterials[1]);
+            Bulk(a, "assets", 2, AssetBody(false, replaceMaterial:true), Array.Empty<byte>());
+            Assert.IsEmpty(Diagnostic(a));
+        }
+
+        [Test]
+        public void BulkAssetsKeepDestroyedAssignedTextureProtected()
+        {
+            var a = Session();
+            MakeObject(a, 42, "Owner");
+            var renderer = a.Objects[42].GetComponent<MeshRenderer>();
+            Bulk(a, "assets", 1, AssetBody(true), Array.Empty<byte>());
+            Assert.IsEmpty(Diagnostic(a));
+            var original = renderer.sharedMaterial;
+            Assert.IsTrue(original.mainTexture);
+            UnityEngine.Object.DestroyImmediate(original.mainTexture);
+            Bulk(a, "assets", 2, AssetBody(false, replaceMaterial:true), Array.Empty<byte>());
+            StringAssert.Contains("local", Diagnostic(a));
+            Assert.AreSame(original, renderer.sharedMaterial);
         }
 
         [Test]
@@ -411,7 +453,8 @@ namespace Blendity.LiveLink.Tests
             UnityEngine.Object.DestroyImmediate(local);
         }
 
-        static void AtlasPacket(LiveLinkApplier a, int revision, float red, bool corners, bool wrong = false)
+        static void AtlasPacket(LiveLinkApplier a, int revision, float red, bool corners, bool wrong = false,
+                                Matrix4x4? source = null, string words = null, bool legacy = false)
         {
             var mesh = a.Objects[42].GetComponent<MeshFilter>().sharedMesh;
             using var stream = new MemoryStream();
@@ -425,9 +468,11 @@ namespace Blendity.LiveLink.Tests
             writer.Write(Encoding.ASCII.GetBytes("BAB1"));
             writer.Write(hash); writer.Write(2UL);
             ulong placement = unchecked(0x9E3779B97F4A7C15UL + 0x632BE59BD9B4E019UL);
-            foreach (float n in new float[]{1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1})
+            var matrix = source ?? Matrix4x4.identity;
+            for (int i = 0; i < 16; ++i)
             {
-                placement = unchecked((placement ^ (n == 1 ? 0x3f800000u : 0u)) * 1099511628211UL);
+                var bits = BitConverter.ToUInt32(BitConverter.GetBytes(matrix[i]), 0);
+                placement = unchecked((placement ^ bits) * 1099511628211UL);
                 placement ^= placement >> 29;
             }
             writer.Write(placement); writer.Write(3UL);
@@ -442,6 +487,25 @@ namespace Blendity.LiveLink.Tests
                 }
             string body = "{'pages':[{'id':'" + hash + "','size':60}],'bindings':[{'owner':'42','size':56}]," +
                 "'corners':[" + (corners ? "{'owner':'42','size':168}" : "") + "],'clears':[],'directLights':[]}";
+            if (words != null)
+                body = body.Replace("'size':56", "'size':56,'worldBits':" + words);
+            if (source.HasValue && !legacy)
+            {
+                // A complete single-page revision hashes the record lengths and
+                // payloads. The placement words are outside the binary records.
+                var payload = stream.ToArray();
+                using var digest = new MemoryStream();
+                using var records = new BinaryWriter(digest);
+                records.Write(1UL); records.Write(hash); records.Write(60UL);
+                records.Write(1UL); records.Write(42UL); records.Write(56UL);
+                records.Write(payload, 60, 56);
+                records.Write(1UL); records.Write(42UL); records.Write(168UL);
+                records.Write(payload, 116, 168);
+                records.Write(0UL); records.Write(0UL);
+                ulong content = 14695981039346656037UL;
+                foreach (var b in digest.ToArray()) content = unchecked((content ^ b) * 1099511628211UL);
+                body = body.TrimEnd('}') + ",'bake127':'" + content + "'}";
+            }
             Bulk(a, "atlas", revision, body, stream.ToArray());
         }
 
@@ -465,6 +529,25 @@ namespace Blendity.LiveLink.Tests
             Assert.IsTrue(disk && disk == expected);
             Assert.AreEqual(new Color(red, 0, 0, 1), actual.GetPixel(0, 0));
             CollectionAssert.AreEqual(expected.GetRawTextureData(), actual.GetRawTextureData());
+        }
+
+        [Test]
+        public void CompleteAtlasClearRejectsCorruptionAndReplaysOnce()
+        {
+            var a = Session();
+            Apply(a, "{'t':'object','id':42,'kind':'mesh','static':true}".Replace((char)39, (char)34));
+            ApplyMesh(a, 42);
+            AtlasPacket(a, 1, 2, true);
+            var link = a.Objects[42].GetComponent<BlendityLink>();
+            var page = link.BakedPage;
+            Assert.IsTrue(page);
+            const string clear = "{'pages':[],'bindings':[],'corners':[],'clears':['42'],'directLights':[],'bake127':'8044974785570334510'}";
+            Bulk(a, "atlas", 2, clear.Replace("8044974785570334510", "1"), Array.Empty<byte>());
+            Assert.AreEqual(page, link.BakedPage);
+            Bulk(a, "atlas", 2, clear, Array.Empty<byte>());
+            Assert.IsFalse(link.BakedPage);
+            Bulk(a, "atlas", 2, clear, Array.Empty<byte>());
+            Assert.IsEmpty(Diagnostic(a));
         }
 
         [Test]
@@ -529,6 +612,87 @@ namespace Blendity.LiveLink.Tests
             AtlasPacket(a, 5, 4, true);
             Assert.AreEqual(2, link.BakedPage.GetPixel(0,0).r);
             Assert.AreEqual(Vector4.one, renderer.lightmapScaleOffset);
+        }
+
+        [Test]
+        public void BulkTestsRotatedRailKeepsItsBakeAcrossRoundingButRejectsMovedOrInvalidPlacement()
+        {
+            var a = Session();
+            Apply(a, "{\"t\":\"object\",\"id\":42,\"kind\":\"mesh\",\"static\":true}");
+            ApplyMesh(a, 42);
+            var go = a.Objects[42];
+            var link = go.GetComponent<BlendityLink>();
+            var renderer = go.GetComponent<MeshRenderer>();
+            var mesh = go.GetComponent<MeshFilter>().sharedMesh;
+            go.transform.localPosition = new Vector3(-3.5f, 1.71f, 2.28f);
+            go.transform.localRotation = Quaternion.Euler(-26.565f, 0, 0);
+            go.transform.localScale = new Vector3(.105f, .12f, 2.93f);
+            var current = go.transform.localToWorldMatrix;
+            var source = current;
+            // Simulate a one-ULP change in a rotated axis when Unity rebuilds TRS.
+            int bits = BitConverter.ToInt32(BitConverter.GetBytes(source[5]), 0);
+            source[5] = BitConverter.ToSingle(BitConverter.GetBytes(bits + 1), 0);
+            Assert.AreNotEqual(current[5], source[5]);
+            string Words(Matrix4x4 matrix) => "[" + string.Join(",", Enumerable.Range(0, 16)
+                .Select(i => BitConverter.ToUInt32(BitConverter.GetBytes(matrix[i]), 0))) + "]";
+
+            // A legacy packet cannot opt into rounding tolerance by adding a witness.
+            AtlasPacket(a, 1, 1, true, source: source, words: Words(source), legacy: true);
+            Assert.IsNotEmpty(Diagnostic(a));
+            Assert.IsFalse(link.BakedPage);
+            Assert.IsEmpty(mesh.uv2);
+            AtlasPacket(a, 1, 1, true, source: source);
+            Assert.IsFalse(link.BakedPage);
+            AtlasPacket(a, 2, 2, true, source: source, words: Words(source));
+            Assert.IsEmpty(Diagnostic(a));
+            var page = link.BakedPage;
+            var uv = mesh.uv2;
+            Assert.AreEqual(mesh.vertexCount, uv.Length);
+            AssertAtlasPage(page, renderer, 2);
+
+            // Replay the same revision and binary payload with only JSON changed.
+            // The digest still matches, so the witness must be checked separately.
+            AtlasPacket(a, 2, 2, true, source: source, words: "[]");
+            Assert.IsNotEmpty(Diagnostic(a));
+            AtlasPacket(a, 2, 2, true, source: source, words: Words(current));
+            Assert.IsNotEmpty(Diagnostic(a));
+            Assert.AreEqual(page, link.BakedPage);
+            CollectionAssert.AreEqual(uv, mesh.uv2);
+            AssertAtlasPage(page, renderer, 2);
+            AtlasPacket(a, 2, 2, true, source: source, words: Words(source));
+            Assert.IsEmpty(Diagnostic(a));
+
+            int revision = 2;
+            void Reject(Matrix4x4 baked, string proof)
+            {
+                AtlasPacket(a, ++revision, 3, true, source: baked, words: proof);
+                Assert.IsNotEmpty(Diagnostic(a));
+                Assert.AreEqual(page, link.BakedPage);
+                CollectionAssert.AreEqual(uv, mesh.uv2);
+                AssertAtlasPage(page, renderer, 2);
+            }
+            Reject(source, Words(current));
+            Reject(source, "[]");
+            Reject(source, "[4294967296," + Words(source).Split(new[]{','}, 2)[1]);
+            Reject(source, "[1.5," + Words(source).Split(new[]{','}, 2)[1]);
+            var invalid = source;
+            invalid[1] = float.NaN;
+            Reject(invalid, Words(invalid));
+            var moved = source;
+            moved[12] += .01f;
+            Reject(moved, Words(moved));
+            // A tiny axis can change handedness inside the numeric tolerance.
+            var scale = go.transform.localScale;
+            go.transform.localScale = new Vector3(.000001f, scale.y, scale.z);
+            var mirrored = go.transform.localToWorldMatrix;
+            mirrored[0] = -mirrored[0];
+            Assert.Less(mirrored.determinant, 0f);
+            Reject(mirrored, Words(mirrored));
+            go.transform.localScale = scale;
+            // An earlier packet without placement words still works on an exact match.
+            AtlasPacket(a, ++revision, 4, true, source: current);
+            Assert.IsEmpty(Diagnostic(a));
+            AssertAtlasPage(link.BakedPage, renderer, 4);
         }
     }
 }

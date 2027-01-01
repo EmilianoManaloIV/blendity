@@ -18,6 +18,7 @@ class BakeAdapter {
                      float density, uint32_t padding, const Binding &binding,
                      const Offer &offer, TransferQueue &queue,
                      const std::function<bool(uint64_t)> &allow = {});
+  const std::string &last_export() const { return last_export_; }
   uint64_t pending() const { return pending_; }
   void check_pending(TransferQueue &queue, const std::function<bool(uint64_t)> &allow);
   bool receipt(uint64_t revision, bool applied);
@@ -27,6 +28,7 @@ class BakeAdapter {
             net::Server &, int, TransferQueue *, const std::function<bool(uint64_t)> &allow = {});
 
  private:
+  std::string last_export_;
   Binding binding_;
   BakeTransfer transfer_;
   artist126::lighting::AtlasHistory confirmed_atlas_, staged_atlas_;

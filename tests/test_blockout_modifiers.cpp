@@ -1827,9 +1827,115 @@ void tests_round502_second() {
   });
 }
 
+void tests_round1579() {
+  test("1579 unsupported modifiers keep the whole mesh stack on Apply", [] {
+    for (const char *name : {"BooleanModifier", "DecimateModifier"}) {
+      const bool boolean = std::string(name) == "BooleanModifier";
+      if (boolean ? meshops::boolean_available() : meshops::decimate_available()) continue;
+      Editor ed;
+      ed.init_headless(1600, 1400);
+      ed.command("select Cube");
+      ed.command("window Inspector");
+      ed.record_buttons_for_test(true);
+      ed.command("component ArrayModifier");
+      ed.command(std::string("component ") + name);
+      r502_settle(ed, 3);
+      auto *cube = ed.selected_object();
+      CHECK(cube && cube->mesh_filter() && cube->mesh_filter()->mesh && cube->get<ArrayModifier>());
+      if (!cube || !cube->mesh_filter() || !cube->mesh_filter()->mesh) continue;
+      const auto index = r502_index_of(*cube, name);
+      CHECK(index < cube->components.size());
+      if (index >= cube->components.size()) continue;
+      const auto mesh = cube->mesh_filter()->mesh;
+      const auto count = cube->components.size();
+      const auto undo = ed.undo_steps_for_test();
+      const auto check_stack = [&] {
+        CHECK(cube->mesh_filter()->mesh == mesh);
+        CHECK(cube->components.size() == count && cube->get<ArrayModifier>());
+        CHECK(r502_index_of(*cube, name) == index);
+        CHECK(ed.undo_steps_for_test() == undo);
+      };
+      const std::string reason = boolean ? "Boolean requires Blendity Full" : "Decimate requires Blendity Full";
+      CHECK(ed.button_disabled_why_for_test("Apply All").find(reason) != std::string::npos);
+      CHECK(ed.button_disabled_why_for_test("Apply Modifiers").find(reason) != std::string::npos);
+      CHECK(r502_click_key(ed, "Apply All"));
+      check_stack();
+      const Recti menu = ed.inspector_menu_rect_for_test("mod" + std::to_string(index));
+      CHECK(menu.w > 0);
+      r502_click(ed, menu.x + menu.w / 2, menu.y + menu.h / 2);
+      CHECK(r502_click_key(ed, "menu:Apply"));
+      check_stack();
+      const auto mark = r502_mark();
+      ed.command("applymods");
+      CHECK(r502_log_since(mark).find(reason) != std::string::npos);
+      check_stack();
+      // Apply All removes disabled entries too, so disabling the unsupported one must still protect it.
+      if (cube->components.size() != count) continue;
+      cube->components[index]->enabled = false;
+      ed.mark_changed_for_test("Disable unsupported modifier");
+      const auto disabled_mark = r502_mark();
+      ed.command("applymods");
+      CHECK(r502_log_since(disabled_mark).find(reason) != std::string::npos);
+      CHECK(cube->components.size() == count && cube->mesh_filter()->mesh == mesh);
+    }
+  });
+}
+
+void tests_round1577() {
+  test("1577 first Array from Add Modifier on a plain mesh", [] {
+    Editor ed;
+    ed.init_headless(1600, 1400);
+    ed.command("select Cube");
+    ed.command("window Inspector");
+    ed.record_buttons_for_test(true);
+    r502_settle(ed, 3);
+    auto *cube = ed.selected_object();
+    CHECK(cube && cube->mesh_filter() && cube->mesh_filter()->mesh);
+    if (!cube || !cube->mesh_filter() || !cube->mesh_filter()->mesh) return;
+    const auto id = cube->id;
+    const size_t before = cube->components.size();
+    const size_t undo = ed.undo_steps_for_test();
+    Recti r;
+    CHECK(!ed.button_rect_for_test("Apply All", r));
+    CHECK(r502_click_key(ed, "Add Modifier"));
+    CHECK(cube->components.size() == before && !cube->get<ArrayModifier>());
+    CHECK(ed.undo_steps_for_test() == undo);
+    CHECK(r502_click_key(ed, "menu:Array"));
+    CHECK(cube->get<ArrayModifier>() && cube->components.size() == before + 1);
+    CHECK(ed.button_rect_for_test("Apply All", r));
+    CHECK(ed.undo_steps_for_test() == undo + 1);
+    ed.command("undo");
+    r502_settle(ed, 3);
+    cube = ed.scene().find(id);
+    CHECK(cube && !cube->get<ArrayModifier>() && cube->components.size() == before);
+    CHECK(ed.button_rect_for_test("Add Modifier", r));
+    CHECK(!ed.button_rect_for_test("Apply All", r));
+  });
+}
+
 }  // namespace
 
 void run_blockout_modifiers_tests() {
+  test("1581 Trigger Box command adds one managed child and undoes once", [] {
+    Editor ed;
+    ed.init_headless(1280, 800);
+    ed.command("select Cube");
+    auto *cube = ed.selected_object();
+    CHECK(cube && cube->children.empty());
+    if (!cube) return;
+    const auto id = cube->id;
+    ed.command("component Trigger Box");
+    ed.command("component Trigger Box");
+    CHECK(cube->children.size() == 1);
+    if (cube->children.size() != 1) return;
+    auto *cc = cube->children.front()->get<CompoundColliderComponent>();
+    CHECK(cc && cc->managed_trigger && cc->enabled);
+    ed.command("undo");
+    cube = ed.scene().find(id);
+    CHECK(cube && cube->children.empty());
+  });
+  tests_round1579();
+  tests_round1577();
   tests_round502();
   tests_round502_engineer();
   tests_round502_second();

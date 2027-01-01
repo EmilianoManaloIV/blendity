@@ -119,7 +119,7 @@ std::vector<Editor::JobView> Editor::jobs_running() {
   if (mesh_job_) add(mesh_job_->label, -1.0f, [this] { mesh_job_->cancel.store(true); }, mesh_job_->cancel.load());
   for (const auto &j : eval_jobs_) add("Evaluating " + j->name, -1.0f, nullptr);
   for (const auto &j : blockout_jobs_) add("Building " + j->name, -1.0f, nullptr);  // (round 477: no Cancel - the next change builds it again at once; the Blockout keeps its mesh meanwhile)
-  if (save_job_) add("Saving " + fs::filename(save_job_->path), -1.0f, nullptr);
+  if (save_job_) add(save_progress_label(), -1.0f, nullptr);
   if (shot_job_) add("Saving screenshot", -1.0f, nullptr);  // (round 418)
   if (open_job_) add("Opening " + fs::filename(open_job_->path), -1.0f, nullptr);
   if (import_job_) add("Reading " + fs::filename(import_job_->path), -1.0f, nullptr);
@@ -148,7 +148,7 @@ std::vector<Editor::JobView> Editor::jobs_running() {
   if (unity_ids_job_ && unity_ids_job_->code.load() == -1000000) add("Unity: numbering the models' parts", -1.0f, nullptr);
   if (unity_lighting_job_ && unity_lighting_job_->code.load() == -1000000) add("Unity: reading its lightmaps", -1.0f, nullptr);
   if (blend_job_ && !blend_job_->done.load()) add("Blender: reading " + fs::filename(blend_job_->blend), -1.0f, nullptr);
-  if (bridge_job_ && !bridge_job_->done.load()) add("Installing the Blender bridge", -1.0f, nullptr);
+  if (bridge_job_ && !bridge_job_->done.load()) add(bridge_job_->label, -1.0f, nullptr);
   if (ai_.job && !ai_.job->done.load()) add("AI Inbetween", -1.0f, nullptr);
   if (ai_.chore && !ai_.chore->done.load()) add("AI: " + ai_.chore->what, -1.0f, nullptr);
   if (ai_.tune && !ai_.tune->done.load()) {

@@ -23,6 +23,8 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SRC = os.path.join(ROOT, "src", "editor")
 TESTS = os.path.join(ROOT, "tests")
 WIDGET_BASELINE = os.path.join(ROOT, "tools", "widget_coverage_baseline.json")
+CONTROLS_SOURCE = "test_controls_1633.cpp"
+CONTROLS_BUTTONS = "test_controls_1633_buttons.inl"
 
 def read(p):
     with open(p, encoding="utf-8", errors="replace") as f: return f.read()
@@ -76,10 +78,12 @@ def widgets():
         t = read(os.path.join(SRC, n))
         for m in re.finditer(r'\bu\.button(?:_enabled)?\(\{[^}]*\},\s*"([^"\\%]{1,40})"', t): out.add(("button", m.group(1)))  # (the label as the second argument, not a format string)
         for m in re.finditer(r'\bbr\.(?:field|color|enumeration|text)\("([^"\\%]{1,40})"', t): out.add(("field", m.group(1)))
+        # Face assignment uses a local rectangle that can move to the next row.
+        for m in re.finditer(r'\bu\.button\(assign,\s*"([^"\\%]{1,40})"', t):
+            out.add(("button", m.group(1)))
         # Workspace Control rows hold {id, label, detail, ...}. Only the label is a button.
         # Strip complete commented calls too. Preserve quoted URLs in descriptions.
-        source = re.sub(r'"(?:\\.|[^"\\])*"|/\*.*?\*/|//[^\n]*',
-                        lambda m: m[0] if m[0].startswith('"') else ' ', t, flags=re.S)
+        source = without_comments(t)
         for call in re.finditer(r'\bworkspace_controls\(\s*\w+,\s*"[^"]+",\s*\{(.*?)\}\s*\)\s*;', source, re.S):
             rows = call.group(1)
             for label in re.findall(r'\{\s*"[^"]+"\s*,\s*"([^"\\%]{1,40})"\s*[,}]', rows):
@@ -94,29 +98,157 @@ def reach_rows():
     return re.findall(r'\{"([^"]+)", "[^"]*", "([^"]+)"\}', m.group(1))
 
 def test_sources():
-    """Mirror the VG124 and A126 test source lists in build.sh and build.bat."""
+    """Mirror the test source lists in build.sh and build.bat."""
     root = Path(TESTS)
-    patterns = ("test_*.cpp", "vg124/test_[0-9][0-9][0-9][0-9].cpp",
+    patterns = ("*.cpp", "ac123/test_*.cpp", "ll125/test_[0-9][0-9][0-9][0-9].cpp",
+                "vg124/test_[0-9][0-9][0-9][0-9].cpp",
                 "vg124/journeys/*.cpp", "vg124/baked/*.cpp", "vg124/accessibility/*.cpp",
                 "artist126/*/a126_*.cpp")
     for pattern in patterns:
         for path in sorted(root.glob(pattern)):
             if path.is_file():
                 yield path.relative_to(root).as_posix()
+    # This file is compiled through its parent, not by the *.cpp glob.
+    parent = root / CONTROLS_SOURCE
+    if parent.is_file() and (root / CONTROLS_BUTTONS).is_file():
+        source = without_comments(read(parent))
+        if (re.search(r'^\s*#include\s+"test_controls_1633_buttons\.inl"', source, re.M)
+                and re.search(r'\brun_controls_1633_buttons\s*\(\s*\)\s*;', source)):
+            yield CONTROLS_BUTTONS
+
+CPP_STRING = r'"(?:\\.|[^"\\])*"'
+CPP_LITERAL = (r'R"(?P<delimiter>[^()\s\\]{0,16})\((?s:.*?)\)(?P=delimiter)"|'
+               + CPP_STRING + r"|(?<!\w)'(?:\\.|[^'\\\n])*'")
+CPP_TOKEN = re.compile(CPP_LITERAL + r'|[(){}]')
+TEST_CALL = re.compile(CPP_LITERAL + r'|\btest\s*\(\s*(?P<title>(?:' + CPP_STRING + r'\s*)+),')
+
+def without_comments(text):
+    return re.sub(CPP_LITERAL + r'|/\*.*?\*/|//[^\n]*',
+                  lambda m: ' ' if m[0].startswith(('/', 'R"')) else m[0], text, flags=re.S)
+
+def delimited(text, start, opening, closing):
+    """Read one call or block, ignoring delimiters inside quoted literals."""
+    depth = 1
+    for token in CPP_TOKEN.finditer(text, start):
+        if token[0] == opening:
+            depth += 1
+        elif token[0] == closing:
+            depth -= 1
+            if not depth:
+                return text[start:token.start()]
+    return ""
 
 def test_index():
-    """Keep separate witnesses when test titles repeat across source files."""
+    """Index literal registrations. Named callbacks need their own evidence."""
     tests = {}
     for n in test_sources():
-        t = read(os.path.join(TESTS, n))
-        for m in re.finditer(r'^  test\("((?:[^"\\]|\\.)*)"', t, re.M):
-            start = m.end()  # (the body, not the title: a title that names a command is not a test of it)
-            end = t.find("\n  });\n", start)
-            body = t[start:end if end > 0 else len(t)]
-            body = re.sub(r"/\*.*?\*/", "", body, flags=re.S)
-            body = re.sub(r"//[^\n]*", "", body)
-            tests[n, m.group(1)] = body
+        t = without_comments(read(os.path.join(TESTS, n)))
+        for m in TEST_CALL.finditer(t):
+            if m["title"] is not None:
+                title = "".join(s[1:-1] for s in re.findall(CPP_STRING, m["title"]))
+                tests[n, title, m.start()] = delimited(t, m.end(), "(", ")")
     return tests
+
+def interaction_labels(body):
+    """Recognize the 1633 event helpers, keeping button and field names distinct.
+
+    A recorded rectangle, a tooltip or a menu lookup alone is not an interaction.
+    The field helpers enter values, choose a menu item or press a toggle and
+    check the resulting state. Only the first argument identifies the field.
+    """
+    labels = set()
+    for match in re.finditer(r'\bp\.click\(\s*"([^"\\]+)"\s*(?:,\s*"button")?\s*\)', body):
+        label = match[1]
+        labels.add(("field", label[6:]) if label.startswith("field:") else ("button", label))
+    for field in re.findall(r'\b(?:p\.(?:set|toggle|pick|number|read_back|color)|channel)'
+                            r'\(\s*"field:([^"\\]+)"\s*,', body):
+        labels.add(("field", field))
+    for field in re.findall(r'\bp\.change_swatch\(\s*"field:([^"\\]+)"\s*\)', body):
+        labels.add(("field", field))
+    for label in re.findall(r'\bbutton1633_click\(\s*ed,\s*button1633_preference\(\s*ed,\s*"([^"\\]+)"'
+                            r'(?:,\s*\d+)?\s*\)\s*\)', body):
+        labels.add(("button", label))
+    # A loop of checkbox labels shares one click. Follow the loop variable,
+    # not the other widget names in the same test.
+    for values, loop in re.findall(r'for\s*\(const auto \*label\s*:\s*\{([^}]+)\}\)\s*\{([^}]*)\}', body):
+        if re.search(r'\bp\.click\(label\)', loop):
+            labels.update(("field", name) for name in re.findall(r'"field:([^"]+)"', values))
+    # A generated layout name and the avatar checklist each identify a specific
+    # button. Keep the layout prefix's trailing space as part of the key.
+    if re.search(r'\bclick\("Delete " \+ std::string\("[^"]+"\)\)', body):
+        labels.add(("button", "Delete "))
+    if re.search(r'c\.label == "Fix" && c\.r\.y == y\) fix = c\.r;'
+                 r'(?:(?!\bfix\s*=).)*?\bp\.press\(fix\)', body, re.S):
+        labels.add(("button", "Fix"))
+    for label, target in re.findall(r'\bed\.button_rect_for_test\("([^"]+)",\s*(\w+)\)', body):
+        if re.search(r'\bbutton1633_click\(ed,\s*' + re.escape(target) + r'\)', body):
+            labels.add(("button", label))
+    return labels
+
+def library_interactions(tests, evidence):
+    """Only the registered Libraries fixture drives the Preferences download."""
+    text = without_comments(read(os.path.join(TESTS, "test_editor.cpp")))
+    fixture = re.search(r'\bstruct LibraryDownloadTests\s*\{', text)
+    editor = re.search(r'\bvoid run_editor_tests\(\)\s*\{', text)
+    if not fixture or not editor:
+        return
+    if not re.search(r'\b(?:bl::)?LibraryDownloadTests::run\(\);', delimited(text, editor.end(), "{", "}")):
+        return
+    source = delimited(text, fixture.end(), "{", "}")
+    check = re.search(r'\bstatic void check\([^)]*\)\s*\{', source)
+    run = re.search(r'\bstatic void run\(\)\s*\{', source)
+    if not check or not run:
+        return
+    body = delimited(source, check.end(), "{", "}")
+    # The earlier click at the same coordinates tests the disabled control.
+    # Require the enabled click and its request, not just a rectangle lookup.
+    request = re.search(r'button_rect_for_test\("Download\.\.\.",\s*download\)'
+                        r'.*?\bx = download\.x \+ download\.w / 2,\s*y = download\.y \+ download\.h / 2'
+                        r'.*?switch_libraries\(true\);(?:(?!switch_libraries\(false\);).)*?'
+                        r'r34_click\(ed,\s*x,\s*y\);\s*CHECK\s*\(([^;]*)\)\s*;', body, re.S)
+    # Only a positive term in a flat conjunction proves the request was set.
+    if not request or re.search(r'[()?]|\|\|', request[1]):
+        return
+    if "ed.upd_.want_libs" not in [term.strip() for term in request[1].split("&&")]:
+        return
+    start = fixture.end() + run.end()
+    end = start + len(delimited(source, run.end(), "{", "}"))
+    for key, test in tests.items():
+        if (key[0] == "test_editor.cpp" and start <= key[2] < end
+                and re.fullmatch(r'\s*\[\]\s*\{\s*check\([^;]*\);\s*\}\s*', test)):
+            evidence[key] = {("button", "Download...")}
+
+def editor_interactions(tests):
+    """Only associate a helper's actions with tests that actually call it."""
+    sources = {CONTROLS_SOURCE, CONTROLS_BUTTONS}
+    helpers = {}
+    for source in {key[0] for key in tests if key[0] in sources}:
+        text = without_comments(read(os.path.join(TESTS, source)))
+        for match in re.finditer(r'^void (\w+)\((?:Controls &p(?:, [^)]*)?|bool parent)\) \{(.*?)^\}',
+                                 text, re.M | re.S):
+            helpers[match[1]] = match[2]
+    evidence = {}
+    for key, body in tests.items():
+        if key[0] not in sources:
+            continue
+        pending, seen = [body], set()
+        labels = evidence[key] = set()
+        while pending:
+            current = pending.pop()
+            labels.update(interaction_labels(current))
+            for name, flag in re.findall(r'\b(\w+)\s*\(\s*(true|false)?', current):
+                if name not in helpers or (name, flag) in seen:
+                    continue
+                seen.add((name, flag))
+                helper = helpers[name]
+                # A call with one flag only exercises that side of the scale button.
+                if flag:
+                    helper = re.sub(r'parent\s*\?\s*("[^"]+")\s*:\s*("[^"]+")',
+                                    r'\1' if flag == "true" else r'\2', helper)
+                pending.append(helper)
+    if any(key[0] == "test_editor.cpp" for key in tests):
+        library_interactions(tests, evidence)
+    return evidence
 
 def read_widget_baseline():
     with open(WIDGET_BASELINE, encoding="utf-8") as f:
@@ -162,14 +294,14 @@ def main():
         parser.error("--widget-baseline requires --check")
     tests = test_index()
     rows = []  # (kind, name, [tests])
-    def users(patterns):
+    def users(patterns, excluded=(), literal=""):
         found = []
         rx = re.compile("|".join(patterns))
-        for (_, name), text in tests.items():
-            if rx.search(text): found.append(name)
+        for key, text in tests.items():
+            if key not in excluded and literal in text and rx.search(text): found.append(key[1])
         return found
     for c in console_commands():
-        rows.append(("command", c, users([r'(?:command|run_console_command)\((?:std::string\(|strprintf\()?"' + re.escape(c) + r'["\s]'])))
+        rows.append(("command", c, users([r'(?:command|run_console_command)\((?:std::string\(|strprintf\()?"' + re.escape(c) + r'["\s]'], literal=c)))
     ids, mapped = keymap_actions()
     for a in ids:
         rows.append(("action", a, users(['"' + re.escape(a) + '"'] + mapped.get(a, []))))
@@ -184,11 +316,24 @@ def main():
         rows.append(("reach", verb + " -> " + path.split(">")[-1], users([r"kConsoleReach"])))
     widget_rows = []
     widget_empty = set()
+    interactions = editor_interactions(tests)
     for kind, label in widgets():
         pats = [r'click_until\([^,]+,\s*"' + re.escape(label) + r'"', r'button_rect_for_test\("' + re.escape(label) + r'"', r'"field:' + re.escape(label) + r'"', r'"menu:' + re.escape(label) + r'"']
         if kind == "button":
             pats.append(r'focus_first_in\(fixture\.rect\("' + re.escape(label) + r'"\)\)')
-        test_users = users(pats)
+            # The floating pane test looks up this rectangle through its local find helper.
+            # Require the click too, so a visibility check alone cannot cover it.
+            if label == "Assign to Faces":
+                pats = [
+                    r'(?s:ui\.button_rects\.find\(name\).*?\bfind\("Assign to Faces",\s*assign\)'
+                    r'.*?for\s*\(auto\s+event\s*:\s*\{(?:R34ET::MouseMove,\s*)?'
+                    r'R34ET::MouseDown,\s*R34ET::MouseUp\}\)\s*'
+                    r'step\(\{r34_mouse\(event,\s*assign\.x[^,;()]*,\s*assign\.y[^,;()]*\)\}\))'
+                ]
+            if label == "Download...":
+                pats = []
+        test_users = users(pats, excluded=interactions, literal=label) if pats else []
+        test_users.extend(key[1] for key, labels in interactions.items() if (kind, label) in labels)
         widget_rows.append(("widget:" + kind, label, test_users))
         if not test_users:
             widget_empty.add((kind, label))

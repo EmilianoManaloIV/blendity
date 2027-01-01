@@ -4,6 +4,7 @@
 // function of its pieces.
 #include "test_common.h"
 
+#include "../src/editor/blockout_snap.h"
 #include "../src/scene/blockout.h"
 #include "../src/scene/raycast.h"
 #include "../src/scene/blockout_piece_stack.h"
@@ -4351,9 +4352,19 @@ static void tests_round478_object() {
     ed.command("blockout add room cylinder 2 3");
     const Mesh *cm = r477_mesh(r477_find(ed));
     CHECK(cm && cm->face_count() >= 40 && r476_sound(*cm, "a round room"));
+    // Round 1514 allows sphere rooms. Keep the refusal and warning check for an invalid radius.
     const size_t mark = r477_mark();
-    ed.command("blockout add room sphere");  // (no sphere rooms yet: refused, said)
+    ed.command("blockout add room sphere -1");
     CHECK(r477_count(ed, true) == 1 && te_warnings_since(mark) >= 1);
+    r477_empty_scene(ed);
+    const size_t valid = r477_mark();
+    ed.command("blockout add room sphere");
+    ed.command("blockout wait");
+    const BlockoutPiece *sphere = r477_active_piece(ed);
+    CHECK(sphere && sphere->is_room() && sphere->shape == 2 && sphere->sphere_cut == 180 && sphere->radius == 2);
+    CHECK(r477_count(ed, true) == 1 && te_warnings_since(valid) == 0);
+    const Mesh *sm = r477_mesh(r477_find(ed));
+    CHECK(sm && sm->face_count() > 0 && r476_sound(*sm, "a spherical room"));
   });
 
   test("blockout rooms: 'blockout add box intersect' keeps only what is inside it, and 'blockout set wall|floor|ceiling|walls|opentop' change the selected rooms", [] {
@@ -4476,6 +4487,9 @@ static void tests_round478_object() {
     CHECK(win && std::fabs(win->local().position.y + 1.5f) < 1e-4f);
     r477_settle(ed, 2);
     CHECK(r477_matches(ed) && r478_faces_named(*bo->get<Blockout>(), win->id) >= 4);
+    // The first window is centred. Allow space on each side for the two explicit sizes.
+    room->get<BlockoutPiece>()->size.z = 6.0f;
+    r477_settle(ed, 2);
     ed.command("blockout add window 2 1.6 0.5");
     wp = r477_active_piece(ed);
     CHECK(wp && wp->width == 2.0f && wp->head == 1.6f && wp->sill == 0.5f);
@@ -5343,8 +5357,9 @@ static void tests_round478_engineer_object() {
     if (!room) { CHECK(false); return; }
     const size_t pieces = r477_count(ed, true);
     const Mesh before = *r477_mesh(bo);
+    // A radius of 1 is valid for a sphere room since round 1514. A cut beyond 180 degrees is invalid.
     for (const char *line : {"blockout add room box abc", "blockout add room box 4 3", "blockout add room box -1 3 4", "blockout add room box nan 3 4", "blockout add room cylinder 0 2",
-                             "blockout add room cylinder -1 2", "blockout add room sphere 1", "blockout add door abc", "blockout add door -1 2", "blockout add door 1 nan",
+                             "blockout add room cylinder -1 2", "blockout add room sphere 1 2 181", "blockout add door abc", "blockout add door -1 2", "blockout add door 1 nan",
                              "blockout add window 1 -2", "blockout add door 1 2 nan", "blockout set wall", "blockout set wall -0.5", "blockout set wall nan", "blockout set floor inf",
                              "blockout set ceiling x", "blockout set walls", "blockout set opentop", "blockout add box intersect abc", "blockout add intersect nonsense"}) {
       bo = r477_find(ed);
@@ -5361,6 +5376,7 @@ static void tests_round478_engineer_object() {
       const BlockoutPiece *bp = room->get<BlockoutPiece>();
       const bool fields_sane = std::isfinite(bp->wall) && std::isfinite(bp->floor) && std::isfinite(bp->ceiling) && bp->wall >= 0.0f && bp->floor >= 0.0f && bp->ceiling >= 0.0f;
       const bool made_nothing = r477_count(ed, true) == count;
+      if (std::string(line) == "blockout add room sphere 1 2 181") CHECK(made_nothing && warnings >= 1);
       /* Either it warned and left the scene alone, or it did something valid: a piece, if made, has finite sensible numbers. */
       const bool ok = fields_sane && r477_matches(ed) && (made_nothing ? warnings >= 1 || r477_same(before, *r477_mesh(bo)) : true);
       if (!ok || (!made_nothing && warnings == 0 && false)) std::printf("    '%s': warnings %zu, made %zu piece(s), sane %d\n", line, warnings, r477_count(ed, true) - count, (int)fields_sane);
@@ -13807,7 +13823,7 @@ static void tests_round482() {
   });
 
   /* ---- Criterion 9: the lesson ---- */
-  test("blockout materials: the Learn tab has the lesson 'Materials, baking and export of a Blockout', its Try-it commands run in order and it has three questions", [] {
+  test("blockout materials: the Learn tab has the lesson 'Materials, baking and export of a Blockout', its ten Try-it commands run in order and it has four questions", [] {
     int found = -1;
     for (int i = 0; i < lesson_count(); i++)
       if (std::string(lesson(i).title) == "Materials, baking and export of a Blockout") found = i;
@@ -13837,7 +13853,8 @@ static void tests_round482() {
       if (cmd == "blockout bake") baked = g && g->get<BlockoutBaked>() && !g->get<Blockout>();
       if (cmd == "blockout unbake") unbaked = g && g->get<Blockout>() && !g->get<BlockoutBaked>();
     }
-    CHECK(questions == 3 && cmds == 6 && baked && unbaked);
+    // The linked conversion walkthrough adds four actions and a question about the hidden partner.
+    CHECK(questions == 4 && cmds == 10 && baked && unbaked);
     GameObject *g = r477_find(ed);
     CHECK(g && g->get<Blockout>() && g->get<Blockout>()->texture_scale == 0.5f);
     /* The room was selected: Brick is its own Walls Material, and its walls in the mesh wear it. */
@@ -21821,6 +21838,9 @@ static void tests_round498_fix() {
     const R498Scene s = r498_make(ed, "single");
     CHECK(s.win != nullptr);
     if (!s.win) return;
+    // A centred 1.2 m window needs 4.1 m of wall for a second 1.4 m window with clearance.
+    s.room->get<BlockoutPiece>()->size.z = 5.0f;
+    r477_settle(ed, 2);
     ed.command("blockout add window single 1.4 2.1 0.8");
     GameObject *second = ed.active_object_for_test();
     CHECK(second != nullptr && second != s.win);
@@ -22614,6 +22634,9 @@ static void tests_round499_console() {
     const R499Scene s = r499_make(ed, "");
     CHECK(s.room != nullptr);
     if (!s.room) return;
+    // The 3 m entry needs a 1.875 m drum plus the wall on each side and clearance from the centred door.
+    s.room->get<BlockoutPiece>()->size.z = 10.0f;
+    r477_settle(ed, 2);
     for (const Want &w : wants) {
       ed.select_for_test(s.room->id, false);
       const size_t n = r477_all_pieces(*s.bo).size();
@@ -22677,6 +22700,9 @@ static void tests_round499_console() {
     CHECK(piece().leaf == keep.leaf && piece().leaf_thickness == keep.leaf_thickness && piece().open_amount == keep.open_amount && piece().hinge_side == keep.hinge_side &&
           piece().slide_direction == keep.slide_direction && piece().drum_radius == keep.drum_radius && ed.undo_depth_for_test() == depth);
     /* Not a door: a room, a window, nothing selected. */
+    // Leave room beside the centred double door for the window used in the mixed selection.
+    s.room->get<BlockoutPiece>()->size.z = 5.0f;
+    r477_settle(ed, 2);
     run("blockout add window single");
     const uint64_t window = ed.active_object_for_test()->id;
     const size_t depth_with_window = ed.undo_depth_for_test();
@@ -22740,6 +22766,8 @@ static void tests_round499_ui() {
       const R499Scene s = r499_make(ed, "", method);
       CHECK(s.room != nullptr);
       if (!s.room) continue;
+      // This style sequence keeps earlier openings. Give all of them a clear spot on the same wall.
+      s.room->get<BlockoutPiece>()->size.z = 12.0f;
       r496_panel(ed);
       CHECK(r496_has(ed, "tools:door_style") && r496_has(ed, "tools:window_style") && r496_has(ed, "tools:draw_piece"));
       for (int style : {kDoorSingle, kDoorDouble, kDoorSliding, kDoorArched, kDoorRevolving, kDoorOpeningOnly}) {
@@ -23519,6 +23547,11 @@ static void tests_round499_te() {
               CHECK(host != nullptr);
               if (!host) return;
               host->set_local_position({kind == 1 ? 4.2f : 2.0f, 0.0f, 0.0f});
+              // The overlapping rooms put the drum through a deeper wall. Give the ring room along that wall.
+              if (kind == 2 && style == kDoorRevolving) {
+                room->get<BlockoutPiece>()->size.z = 8.0f;
+                host->get<BlockoutPiece>()->size.z = 8.0f;
+              }
               if (kind == 1) host->get<BlockoutPiece>()->walls = 1;
             }
             r477_settle(ed, 2);
@@ -24330,6 +24363,8 @@ static void tests_round499_presets() {
     const R499Scene s = r499_make(ed, "");
     CHECK(s.room != nullptr);
     if (!s.room) return;
+    // This style sequence keeps earlier openings. Give all of them a clear spot on the same wall.
+    s.room->get<BlockoutPiece>()->size.z = 20.0f;
     r496_panel(ed);
     float widths[2] = {0, 0};
     for (int k = 0; k < 2; k++) {
@@ -24422,6 +24457,8 @@ static void tests_round499_presets() {
     const R499Scene s = r499_make(ed, "");
     CHECK(s.room != nullptr);
     if (!s.room) return;
+    // This style sequence keeps earlier openings. Give all of them a clear spot on the same wall.
+    s.room->get<BlockoutPiece>()->size.z = 12.0f;
     r496_panel(ed);
     float widths[2] = {0, 0};
     for (int k = 0; k < 2; k++) {
@@ -26963,11 +27000,14 @@ static void tests_round500_te_hostile() {
       CHECK(room != nullptr);
       if (!room) return;
       room->set_local_position({0.0f, 0.0f, 0.0f});
+      // This scene needs both a double door and a window on the first wall.
+      room->get<BlockoutPiece>()->size.z = 5.0f;
       ed.select_for_test(room->id, false);
       ed.command("blockout add door double");
       ed.select_for_test(room->id, false);
       ed.command("blockout add window single");
       r495_built(ed);
+      CHECK(r477_active_piece(ed) && r477_active_piece(ed)->opening == 2);
       const std::string why = r498_judge(*bo);
       CHECK(why.empty());
       const Mesh plain = *r495_mesh(*bo);
@@ -27497,10 +27537,10 @@ void tests_round855() {
       CHECK(ed.button_rect_for_test("Apply All", r));
       return ed.button_disabled_why_for_test("Apply All");
     };
-    // 1.2.6 hides empty stacks. Mesh Tools still explains the same action before the first modifier.
+    // Round 1577 exposes the first modifier directly. Mesh Tools still explains why Apply is unavailable.
     r477_settle(ed, 3);
     Recti r;
-    CHECK(!ed.button_rect_for_test("Add Modifier", r));
+    CHECK(ed.button_rect_for_test("Add Modifier", r));
     CHECK(!ed.button_rect_for_test("Apply All", r));
     CHECK(ed.button_rect_for_test("Apply Modifiers", r));
     CHECK(ed.button_disabled_why_for_test("Apply Modifiers").find("Add a modifier") != std::string::npos);
@@ -27741,6 +27781,419 @@ static void tests_round1362() {
   });
 }
 
+static void tests_round1654() {
+  test("Blockout placement (1654): the snap row fits beside Adjust Last in a short Scene", [] {
+    Editor ed;
+    ed.init_headless(1602, 932);
+    ed.set_ui_scale_for_test(1.45f);
+    auto &u = ed.ui_mut_for_test();
+    for (int h : {300, 213}) {
+      const Recti view{268, 190, 980, h};
+      const Recti bar = blockout_snap::placement_bar(u, view);
+      CHECK(bar.intersect(view) == bar && bar.h == u.row_h());
+      CHECK(bar.x >= view.x + u.px(10) + blockout_snap::adjust_panel_width(u, view));
+      CHECK(bar.w / 3 >= u.font.text_width("Blockout") + u.px(8));
+      CHECK(blockout_snap::adjust_panel_bounds(u, view) == view);
+      const Recti narrow{268, 190, 490, h};
+      const Recti stacked = blockout_snap::placement_bar(u, narrow);
+      const Recti bounds = blockout_snap::adjust_panel_bounds(u, narrow);
+      CHECK(stacked.intersect(narrow) == stacked && stacked.h == u.row_h());
+      CHECK(bounds.bottom() <= stacked.y && bounds.h >= blockout_snap::adjust_header_height(u));
+      const Recti shallow{268, 190, 490, blockout_snap::adjust_header_height(u) + 1};
+      CHECK(blockout_snap::placement_bar(u, shallow, true).empty());
+      const Recti alone = blockout_snap::placement_bar(u, shallow, false);
+      CHECK(alone.h == u.row_h() && alone.intersect(shallow) == alone);
+      CHECK(blockout_snap::placement_bar(u, {268, 190, 490, u.row_h() - 1}, false).empty());
+    }
+  });
+
+  test("Blockout placement (1654): Adjust Last and all three snap buttons take separate clicks", [] {
+    const std::string root = asset_root();
+    const std::string project = std::getenv("BLENDITY_PROJECT") ? std::getenv("BLENDITY_PROJECT") : "";
+    set_env("BLENDITY_PROJECT", fs::join(test_dir(), "snap-1654-" + std::to_string(test_run_stamp())));
+    for (const int width : {1602, 1024}) {
+      Editor ed;
+      ed.init_headless(width, width == 1602 ? 932 : 768);
+      ed.set_ui_scale_for_test(1.45f);
+      ed.set_guides_for_test(false);
+      ed.record_buttons_for_test(true);
+      ed.command("layout Default");
+      r477_settle(ed, 3);
+      ed.command("create Blockout Piece: Room Hemisphere");
+      ed.set_clock_for_test(100.0);
+      ed.clear_toasts_for_test();
+      Log::add(LogLevel::Warning, std::string(8192, 'W'));
+      r477_settle(ed, 3);
+      const auto selection = ed.selected_objects_for_test();
+      const Recti view = ed.scene_rect_for_test();
+      const Recti panel = ed.obj_last_rect_for_test();
+      if (width == 1602) CHECK(!ed.toast_frames_for_test().empty());
+      CHECK(ed.obj_last_valid() && ed.obj_last_for_test().kind == "blockout");
+      CHECK(!panel.empty() && panel.intersect(view) == panel);
+      Recti title{}, radius{};
+      CHECK(ed.button_rect_for_test("adjust:title", title));
+      CHECK(ed.button_rect_for_test("adjust:Radius", radius));
+      CHECK(!radius.empty() && radius.intersect(panel) == radius);
+      for (const auto &choice : artist126::placement::choices) {
+        Recti button{};
+        CHECK(ed.button_rect_for_test(std::string("blockout:snap:") + choice.key, button));
+        CHECK(!button.empty() && button.intersect(view) == button);
+        CHECK(button.intersect(panel).empty());
+        for (const Recti &notice : ed.toast_frames_for_test()) {
+          CHECK(notice.intersect(panel).empty());
+          CHECK(notice.intersect(button).empty());
+        }
+        if (button.empty() || !(button.intersect(view) == button)) continue;
+        r477_click(ed, button.x + button.w / 2, button.y + button.h / 2);
+        CHECK(ed.selected_objects_for_test() == selection && !ed.blockout_dragging_for_test());
+        CHECK(ed.obj_last_rect_for_test() == panel);
+        const Image &fb = ed.framebuffer();
+        const int x = button.x + button.w / 2, y = button.bottom() - 1;
+        CHECK(fb.pixels[(size_t)y * fb.width + x] == ed.ui_for_test().theme.text_bright);
+      }
+      r477_click(ed, title.x + title.w / 2, title.y + title.h / 2);
+      CHECK(ed.obj_last_rect_for_test().h < panel.h);
+      CHECK(ed.button_rect_for_test("adjust:title", title));
+      r477_click(ed, title.x + title.w / 2, title.y + title.h / 2);
+      CHECK(ed.obj_last_rect_for_test() == panel);
+      ed.command("tool room");
+      r477_settle(ed);
+      CHECK(ed.room_tool_label_for_test() == "Editor" && ed.room_tool_stage_for_test() == 0);
+    }
+    set_env("BLENDITY_PROJECT", project);
+    set_asset_root(root);
+  });
+}
+
+static void tests_round1678() {
+  test("1678 Modeling Tools leaves the first door centred and places a grid window beside it", [] {
+    Editor ed;
+    const R498Scene s = r498_make(ed, "");
+    CHECK(s.room);
+    if (!s.room) return;
+    r496_panel(ed);
+    CHECK(r496_pick_combo(ed, "tools:door_style", "Single"));
+    CHECK(r496_click_key(ed, "Door"));
+    r495_built(ed);
+    auto *door = ed.active_object_for_test();
+    CHECK(door && door->get<BlockoutPiece>() && door->get<BlockoutPiece>()->style == kDoorSingle);
+    if (!door || !door->get<BlockoutPiece>()) return;
+    const auto door_id = door->id;
+    const Vec3 first = door->local().position;
+    CHECK_NEAR(first.z, 0, 1e-4f);
+    ed.select_for_test(s.room->id, false);
+    r477_settle(ed, 2);
+    CHECK(r496_pick_combo(ed, "tools:window_style", "Grid"));
+    const size_t before = ed.undo_depth_for_test();
+    CHECK(r496_click_key(ed, "Window"));
+    r495_built(ed);
+    auto *window = ed.active_object_for_test();
+    CHECK(window && window->get<BlockoutPiece>() && window->get<BlockoutPiece>()->style == kWindowGrid);
+    if (!window || !window->get<BlockoutPiece>()) return;
+    const Vec3 second = window->local().position;
+    CHECK_NEAR(second.x, first.x, 1e-4f);
+    CHECK_NEAR(second.y, first.y, 1e-4f);
+    CHECK_NEAR(std::fabs(second.z), 1.10f, 1e-4f);
+    CHECK_NEAR(window->get<BlockoutPiece>()->sill, 0.9f, 1e-4f);
+    CHECK_NEAR(door->local().position.z, first.z, 1e-4f);
+    CHECK(ed.undo_depth_for_test() == before + 1);
+    const auto window_id = window->id;
+    ed.command("undo");
+    r477_settle(ed, 2);
+    CHECK(ed.scene().find(door_id) && !ed.scene().find(window_id));
+  });
+
+  test("1678 A full wall refuses a second opening without changing the scene or undo history", [] {
+    Editor ed;
+    const R498Scene s = r498_make(ed, "");
+    CHECK(s.room);
+    if (!s.room) return;
+    s.room->get<BlockoutPiece>()->size.z = 1.5f;
+    r477_settle(ed, 2);
+    ed.command("blockout add door");
+    r495_built(ed);
+    CHECK(r477_active_piece(ed) && r477_active_piece(ed)->opening == 1);
+    ed.select_for_test(s.room->id, false);
+    const size_t count = r477_all_pieces(*s.bo).size(), before = ed.undo_depth_for_test(), mark = r477_mark();
+    ed.command("blockout add window");
+    CHECK(r477_all_pieces(*s.bo).size() == count && ed.undo_depth_for_test() == before);
+    CHECK(ed.active_object_for_test() == s.room);
+    CHECK(r477_log_since(mark).find("no clear space") != std::string::npos);
+    CHECK(r477_log_since(mark).find("Draw Piece") != std::string::npos);
+  });
+
+  test("1678 A widened door off centre leaves the nearest free space on the opposite side", [] {
+    Editor ed;
+    const R498Scene s = r498_make(ed, "");
+    if (!s.room) return;
+    ed.command("blockout add door");
+    r495_built(ed);
+    auto *door = ed.active_object_for_test();
+    CHECK(door && door->get<BlockoutPiece>() && door->get<BlockoutPiece>()->opening == 1);
+    if (!door || !door->get<BlockoutPiece>()) return;
+    Vec3 position = door->local().position;
+    position.z = 0.6f;
+    door->set_local_position(position);
+    door->set_local_scale({2, 1, 1});
+    ed.select_for_test(s.room->id, false);
+    r495_built(ed);
+    ed.command("blockout add window");
+    auto *window = ed.active_object_for_test();
+    CHECK(window && window->get<BlockoutPiece>() && window->get<BlockoutPiece>()->opening == 2);
+    if (!window || !window->get<BlockoutPiece>()) return;
+    // The door spans -0.3 m to 1.5 m. A 1.2 m window ends 5 cm before its left edge.
+    CHECK_NEAR(window->local().position.z, -0.95f, 1e-4f);
+    CHECK_NEAR(door->local().position.z, 0.6f, 1e-4f);
+  });
+
+  test("1678 A high window can share the centre above a low opening", [] {
+    Editor ed;
+    const R498Scene s = r498_make(ed, "single 1.2 1.4 0.5");
+    CHECK(s.win && s.win->get<BlockoutPiece>() && s.win->get<BlockoutPiece>()->opening == 2);
+    if (!s.win || !s.win->get<BlockoutPiece>()) return;
+    ed.select_for_test(s.room->id, false);
+    ed.command("blockout add window single 1.2 2.5 1.6");
+    auto *upper = ed.active_object_for_test();
+    CHECK(upper && upper != s.win && upper->get<BlockoutPiece>());
+    if (!upper || !upper->get<BlockoutPiece>()) return;
+    CHECK_NEAR(upper->local().position.z, 0, 1e-4f);
+    CHECK_NEAR(upper->get<BlockoutPiece>()->sill, 1.6f, 1e-4f);
+  });
+
+  test("1678 A revolving door leaves space for its whole ring before or after another opening", [] {
+    for (bool drum_first : {true, false}) {
+      Editor ed;
+      const R498Scene s = r498_make(ed, "");
+      CHECK(s.room);
+      if (!s.room) continue;
+      s.room->get<BlockoutPiece>()->size.z = 8.0f;
+      r477_settle(ed, 2);
+      ed.command(drum_first ? "blockout add door revolving" : "blockout add window");
+      r495_built(ed);
+      auto *first = ed.active_object_for_test();
+      CHECK(first && first->get<BlockoutPiece>() && first->get<BlockoutPiece>()->opening);
+      if (!first || !first->get<BlockoutPiece>()) continue;
+      ed.select_for_test(s.room->id, false);
+      ed.command(drum_first ? "blockout add window" : "blockout add door revolving");
+      auto *second = ed.active_object_for_test();
+      CHECK(second && second != first && second->get<BlockoutPiece>() && second->get<BlockoutPiece>()->opening);
+      if (!second || !second->get<BlockoutPiece>()) continue;
+      const auto &drum = *(drum_first ? first : second)->get<BlockoutPiece>();
+      CHECK(drum.style == kDoorRevolving && drum.opening == 1);
+      // A 1 m drum plus the 0.2 m ring, 5 cm gap and half a 1.2 m window.
+      CHECK_NEAR(std::fabs(second->local().position.z - first->local().position.z), 1.85f, 1e-4f);
+    }
+  });
+
+  test("1678 A sliding leaf opened to either side leaves space for a window on the other side", [] {
+    for (int direction : {0, 1}) {
+      Editor ed;
+      const R498Scene s = r498_make(ed, "");
+      CHECK(s.room);
+      if (!s.room) continue;
+      ed.command("blockout add door sliding");
+      r495_built(ed);
+      auto *door = ed.active_object_for_test();
+      CHECK(door && door->get<BlockoutPiece>() && door->get<BlockoutPiece>()->style == kDoorSliding);
+      if (!door || !door->get<BlockoutPiece>()) continue;
+      auto &sliding = *door->get<BlockoutPiece>();
+      sliding.slide_direction = direction;
+      sliding.open_amount = 1.0f;
+      r495_built(ed);
+      ed.select_for_test(s.room->id, false);
+      ed.command("blockout add window");
+      auto *window = ed.active_object_for_test();
+      CHECK(window && window->get<BlockoutPiece>() && window->get<BlockoutPiece>()->opening == 2);
+      if (!window || !window->get<BlockoutPiece>()) continue;
+      const Vec3 delta = window->local().position - door->local().position;
+      const Vec3 across = door->local().rotation.rotate({1, 0, 0});
+      CHECK_NEAR(dot(delta, across), direction == 0 ? -1.10f : 1.10f, 1e-4f);
+    }
+  });
+
+  test("1678 A rotated and scaled room uses its own wall span and floor for successive openings", [] {
+    Editor ed;
+    const R498Scene s = r498_make(ed, "");
+    CHECK(s.room);
+    if (!s.room) return;
+    s.room->set_local_position({1, 0.5f, -2});
+    s.room->set_local_rotation(Quat::euler({0, 90, 0}));
+    s.room->set_local_scale({1, 2, 0.75f});
+    r477_settle(ed, 2);
+    ed.command("blockout add door");
+    r495_built(ed);
+    auto *door = ed.active_object_for_test();
+    CHECK(door && door->get<BlockoutPiece>() && door->get<BlockoutPiece>()->opening == 1);
+    if (!door) return;
+    ed.select_for_test(s.room->id, false);
+    ed.command("blockout add window 0.8 2 0.9");
+    auto *window = ed.active_object_for_test();
+    CHECK(window && window->get<BlockoutPiece>() && window->get<BlockoutPiece>()->opening == 2);
+    if (!window) return;
+    const Vec3 delta = window->local().position - door->local().position;
+    CHECK_NEAR(window->local().position.y, -2.5f, 1e-4f);
+    CHECK_NEAR(std::fabs(delta.x), 0.9f, 1e-4f);
+    CHECK_NEAR(delta.z, 0, 1e-4f);
+  });
+}
+
+static std::vector<Piece> r1687_room(float window_z = 1.1f) {
+  std::vector<Piece> pieces{r478_room(1, {4, 3, 4}, {0, 0, 0})};
+  BlockoutPiece door, window;
+  door.opening = 1, door.style = kDoorSingle, door.depth = 0.40000013f;
+  window.opening = 2, window.style = kWindowGrid, window.width = 1.2f, window.sill = 0.9f, window.head = 2.0f, window.depth = 0.4000001f;
+  const Quat turn = Quat::euler({0, 90, 0});
+  blockout_opening_cut(door, 8, Mat4::trs({-2.1f, -1.5f, 0}, turn, Vec3(1)), pieces);
+  blockout_opening_cut(window, 11, Mat4::trs({-2.1f, -1.5f, window_z}, turn, Vec3(1)), pieces);
+  return pieces;
+}
+
+static void r1687_check_wall(const Mesh &mesh, int axis, float height, float across, bool solid) {
+  Ray ray{Vec3(0), Vec3(0)};
+  ray.origin[axis] = -2.5f;
+  ray.origin[(axis + 1) % 3] = height;
+  ray.origin[(axis + 2) % 3] = across;
+  ray.dir[axis] = 1;
+  const RenderMesh &rm = mesh.render_mesh();
+  bool outside = false, inside = false, unexpected = false;
+  for (size_t i = 0; i < rm.indices.size(); i += 3) {
+    const float t = ray_triangle_tolerant(ray, rm.positions[rm.indices[i]], rm.positions[rm.indices[i + 1]], rm.positions[rm.indices[i + 2]]);
+    if (t < 0 || t > 0.7f) continue;
+    if (std::fabs(t - 0.3f) < 1e-4f) outside = true;
+    else if (std::fabs(t - 0.5f) < 1e-4f) inside = true;
+    else unexpected = true;
+  }
+  CHECK(!unexpected && outside == solid && inside == solid);
+}
+
+static void tests_round1687() {
+  test("1687 A grid window next to a single door keeps the five centimetre wall in the field path", [] {
+    const auto pieces = r1687_room();
+    CHECK(pieces.size() == 3);
+    if (pieces.size() != 3) return;
+    for (Path path : {Path::Field, Path::Auto}) {
+      const R476Built b = r476_build(pieces, path);
+      CHECK(b.ok && r476_sound(b.mesh, r476_name(path)));
+      if (!b.ok) continue;
+      for (float y : {-0.64f, 0.01f, 0.49f}) {
+        for (float z : {0.455f, 0.475f, 0.49f}) r1687_check_wall(b.mesh, 0, y, z, true);
+        for (float z : {0.3f, 0.7f}) r1687_check_wall(b.mesh, 0, y, z, false);
+      }
+    }
+  });
+
+  test("1687 Narrow strips between facing cuts survive along every axis", [] {
+    for (int axis = 0; axis < 3; ++axis) {
+      const int across = (axis + 2) % 3;
+      Vec3 size(4), cut_size(1.2f), first(0), second(0);
+      size[(axis + 1) % 3] = 3;
+      cut_size[axis] = 0.4f;
+      first[axis] = second[axis] = -2.1f;
+      first[across] = -0.6f, second[across] = 0.65f;
+      const R476Built b = r476_build({r478_room(1, size, Vec3(0)), box_piece(2, cut_size, first, Op::Subtract),
+                                      box_piece(3, cut_size, second, Op::Subtract)}, Path::Field);
+      CHECK(b.ok && r476_sound(b.mesh, "narrow wall"));
+      if (!b.ok) continue;
+      r1687_check_wall(b.mesh, axis, 0.01f, 0.025f, true);
+      r1687_check_wall(b.mesh, axis, 0.01f, -0.25f, false);
+      r1687_check_wall(b.mesh, axis, 0.01f, 0.25f, false);
+    }
+  });
+
+  test("1687 Touching cuts stay open and unrelated cuts keep their requested grid", [] {
+    const R476Built touching = r476_build(r1687_room(1.05f), Path::Field);
+    CHECK(touching.ok && r476_sound(touching.mesh, "touching cuts"));
+    CHECK_NEAR(touching.report.cell, 0.1f, 1e-6f);
+    if (touching.ok) r1687_check_wall(touching.mesh, 0, 0.01f, 0.45f, false);
+    const R476Built separated = r476_build(r1687_room(1.5f), Path::Field);
+    CHECK(separated.ok && r476_sound(separated.mesh, "separated cuts"));
+    CHECK_NEAR(separated.report.cell, 0.1f, 1e-6f);
+    if (separated.ok) r1687_check_wall(separated.mesh, 0, 0.01f, 0.675f, true);
+    // The two projections along Z are close, but the cuts are on opposite walls.
+    auto opposite = r1687_room();
+    if (opposite.size() != 3) return;
+    opposite[2].to_blockout = Mat4::translate({4.2f, 0, 0}) * opposite[2].to_blockout;
+    const R476Built disjoint = r476_build(opposite, Path::Field);
+    CHECK(disjoint.ok && r476_sound(disjoint.mesh, "opposite walls"));
+    CHECK_NEAR(disjoint.report.cell, 0.1f, 1e-6f);
+  });
+
+  test("1687 Two closely spaced cutters in empty room air keep the original grid and mesh", [] {
+    const Piece room = r478_room(1, {4, 3, 4}, Vec3(0));
+    const Piece first = box_piece(2, Vec3(0.4f), {0, 0, -0.225f}, Op::Subtract);
+    const Piece second = box_piece(3, Vec3(0.4f), {0, 0, 0.225f}, Op::Subtract);
+    const R476Built empty = r476_build({room}, Path::Field);
+    const R476Built cut = r476_build({room, first, second}, Path::Field);
+    CHECK(empty.ok && cut.ok);
+    CHECK_NEAR(cut.report.cell, 0.1f, 1e-6f);
+    CHECK(r476_same_mesh(empty, cut));
+    const R476Built filled = r476_build({room, first, second, box_piece(4, Vec3(1), Vec3(0))}, Path::Field);
+    CHECK(filled.ok && filled.report.cell < 0.05f);
+  });
+
+  test("1687 A small grid budget still limits closely spaced cuts and cancellation stops the build", [] {
+    blockout::Settings settings;
+    settings.path = Path::Field, settings.max_cells = 20000;
+    const auto pieces = r1687_room();
+    Mesh mesh;
+    blockout::Report report;
+    CHECK(blockout::build(pieces, settings, mesh, nullptr, &report));
+    CHECK(report.cell > 0.05f);
+    const std::atomic<bool> cancel{true};
+    CHECK(!blockout::build(pieces, settings, mesh, nullptr, &report, nullptr, &cancel));
+    CHECK(report.why == "cancelled");
+  });
+}
+
+static void tests_round1705() {
+  test("1705 a warning over the next Room corner leaves the click available", [] {
+    Editor ed;
+    te_view(ed, "camera 10 70 14 0 0 0");
+    ed.command("tool room");
+    ed.command("blockout roomopt polyline on");
+    r477_settle(ed, 2);
+    ed.clear_toasts_for_test();
+    ed.command("toast Choose the next corner");
+    r477_settle(ed, 2);
+    const auto frames = ed.toast_frames_for_test();
+    CHECK(frames.size() == 1);
+    if (frames.size() != 1) return;
+    const auto &warning = frames.front();
+    const size_t depth = ed.undo_depth_for_test();
+    r477_click(ed, warning.x + warning.w / 2, warning.y + warning.h / 2);
+    CHECK(ed.room_tool_active_for_test() && ed.room_tool_stage_for_test() == 3);
+    CHECK(ed.room_tool_points_for_test() == 1 && ed.undo_depth_for_test() == depth);
+    CHECK(!ed.toasts_for_test().empty());
+  });
+
+  test("1705 an explicit new room stays separate and a rejected footprint leaves no empty Blockout", [] {
+    Editor ed;
+    te_view(ed, "camera 10 70 14 0 0 0");
+    ed.command("blockout draw room auto at 0 0 0 normal 0 1 0 size 4 4 2.6");
+    r495_built(ed);
+    auto *first = ed.active_object_for_test();
+    CHECK(first && first->parent && first->get<BlockoutPiece>());
+    if (!first || !first->parent || !first->get<BlockoutPiece>()) return;
+    const auto first_id = first->id, owner = first->parent->id;
+    const size_t depth = ed.undo_depth_for_test();
+    ed.command("blockout draw room new at 0 0 0 normal 0 1 0 size 4 0 2.6");
+    r495_built(ed);
+    CHECK(r477_count(ed, false) == 1 && r477_count(ed, true) == 1);
+    CHECK(ed.undo_depth_for_test() == depth && ed.active_object_for_test() == first);
+    ed.command("blockout draw room new at 0 0 0 normal 0 1 0 size 4 4 2.6");
+    r495_built(ed);
+    auto *second = ed.active_object_for_test();
+    CHECK(second && second->parent && second->parent->id != owner);
+    CHECK(r477_count(ed, false) == 2 && r477_count(ed, true) == 2);
+    CHECK(ed.undo_depth_for_test() == depth + 1);
+    ed.command("undo");
+    r495_built(ed);
+    CHECK(r477_count(ed, false) == 1 && r477_count(ed, true) == 1);
+    CHECK(ed.scene().find(first_id) && ed.scene().find(owner));
+    CHECK(ed.undo_depth_for_test() == depth);
+  });
+}
+
 }  // namespace
 
 void run_blockout_tests() {
@@ -27802,4 +28255,8 @@ void run_blockout_tests() {
   tests_round988();
   tests_round832_architecture();
   tests_round1362();
+  tests_round1654();
+  tests_round1678();
+  tests_round1687();
+  tests_round1705();
 }

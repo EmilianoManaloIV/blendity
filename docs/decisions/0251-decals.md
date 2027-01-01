@@ -1,0 +1,2 @@
+# 0251 Editable surface decals
+Store decal intent as an optional component with image paths, stable target IDs, projector transform and channel settings. Keep the host original for UV composites. Reuse ordinary renderer geometry and material assets so no new receiver protocol is necessary. Generate derived output only on changes. Suppress authoring helpers as engine geometry. Never replace original images. Projection geometry and texture baking share one clipped triangle representation. A frozen decal retains the generated result.

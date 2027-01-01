@@ -1343,7 +1343,10 @@ bool Editor::sculpt_update(const Recti &view) {
     return true;
   }
   if (!sculpt_stroking_ && !sculpt_gesture_) {
-    if (scene_hovered_ && in.key_pressed[platform::KEY_ESCAPE] && !ui_.wants_keyboard()) {
+    // Undo can leave the pointer on the status bar. Only a new stroke needs a hover.
+    if (in.key_pressed[platform::KEY_ESCAPE] && !ui_.wants_keyboard() && !ui_.any_active() && !ui_.any_popup_open() &&
+        !qm_.open && dialog_ == Dialog::None && !scene_interacting() && !focus_pick_cam_ &&
+        !autorig_.active && !origin_edit_) {
       set_sculpt(false);
       in.key_pressed[platform::KEY_ESCAPE] = false;
       return true;

@@ -2,6 +2,7 @@
 #include "project_github.h"
 
 #include "command_capture.h"
+#include "core.h"
 #include "json.h"
 #include "project_git_status.h"
 
@@ -53,12 +54,17 @@ std::optional<Json> parsed(const Output &o) {
 Commands installed_commands() {
   return {[](const std::string &name) { return sys::find_executable(name); },
           [](const std::vector<std::string> &argv, const Env &env, const std::atomic<bool> *cancel) {
-            auto captured = sys::run_captured(argv, env, cancel, 120);
+            const bool login = argv.size() >= 3 && argv[1] == "auth" && argv[2] == "login";
+            auto captured = sys::run_captured(argv, env, cancel, login ? 900 : 120);
             int code = captured.exit_code;
             if (code != 0 && captured.stderr_bytes.find("HTTP 403") != std::string::npos) code = 403;
             if (code != 0 && captured.stderr_bytes.find("HTTP 401") != std::string::npos) code = 401;
-            return Output{code, std::move(captured.stdout_bytes), captured.truncated};
-          }};
+            const auto &errors = captured.stderr_bytes;
+            const bool offline = code == 1 && (errors.find("error connecting to") != errors.npos ||
+                errors.find("dial tcp") != errors.npos || errors.find("network is unreachable") != errors.npos ||
+                errors.find("i/o timeout") != errors.npos);
+            return Output{code, std::move(captured.stdout_bytes), captured.truncated, offline};
+          }, fs::open_external};
 }
 
 struct Session {
@@ -68,15 +74,7 @@ struct Session {
 
   Output invoke(std::vector<std::string> argv, Env env = {}) {
     if (cancel && cancel->load()) return {-1, {}};
-    for (const char *key : {"GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN",
-                            "GH_DEBUG", "GH_REPO", "GH_FORCE_TTY", "DEBUG", "GH_HTTP_UNIX_SOCKET", "SSLKEYLOGFILE"})
-      env[key] = std::nullopt;
-    env["GH_HOST"] = "github.com";
-    env["GH_PROMPT_DISABLED"] = "1";
-    env["GH_NO_UPDATE_NOTIFIER"] = "1";
-    env["GH_NO_EXTENSION_UPDATE_NOTIFIER"] = "1";
-    env["GH_NO_TELEMETRY"] = "1";
-    env["GH_PAGER"] = "cat";
+    configure_cli_environment(env);
     return commands.run(argv, env, cancel);
   }
 
@@ -477,6 +475,20 @@ Result create_private(Session &session, const Request &q, const Repo &r) {
 
 } // namespace
 
+void configure_cli_environment(Env &env) {
+  // An inherited per-checkout directory could select a different account or receive login data.
+  for (const char *key : {"GH_CONFIG_DIR", "GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN",
+                          "GITHUB_ENTERPRISE_TOKEN", "GH_BROWSER", "GH_EDITOR", "GH_DEBUG", "GH_REPO",
+                          "GH_FORCE_TTY", "DEBUG", "GH_HTTP_UNIX_SOCKET", "SSLKEYLOGFILE"})
+    env[key] = std::nullopt;
+  env["GH_HOST"] = "github.com";
+  env["GH_PROMPT_DISABLED"] = "1";
+  env["GH_NO_UPDATE_NOTIFIER"] = "1";
+  env["GH_NO_EXTENSION_UPDATE_NOTIFIER"] = "1";
+  env["GH_NO_TELEMETRY"] = "1";
+  env["GH_PAGER"] = "cat";
+}
+
 std::string Repo::url() const { return "https://github.com/" + owner + "/" + name; }
 
 std::optional<Repo> parse_repo(const std::string &input) {
@@ -503,7 +515,8 @@ Result execute(const Request &q, const std::atomic<bool> *cancel, const Commands
   if (cancel && cancel->load()) return fail(State::Cancelled, "Cancelled.");
   const bool local = q.op == Op::PreparePublish;
   const auto repo = parse_repo(q.repo_url);
-  if (!local && q.op != Op::Account && (!repo || !login_name(q.account)))
+  const bool browser = q.op == Op::BrowserLogin;
+  if (!local && !browser && q.op != Op::Account && (!repo || !login_name(q.account)))
     return fail(State::Invalid, "Select a GitHub.com HTTPS repository and an account.");
   if (local || q.op == Op::Clone || q.op == Op::CreatePrivate || q.op == Op::Draft) {
     s.git_path = s.commands.find("git");
@@ -512,15 +525,41 @@ Result execute(const Request &q, const std::atomic<bool> *cancel, const Commands
   if (local) return prepare(s, q);
   s.gh_path = s.commands.find("gh");
   if (s.gh_path.empty()) return fail(State::MissingTool, "GitHub CLI is unavailable.");
-  auto account = s.gh({"api", "--hostname", "github.com", "user", "--jq", ".login"});
-  auto login = single_line(account.out);
+  if (browser) {
+    // Without a terminal gh only prints the URL. Never open a URL from command output.
+    if (cancel && cancel->load()) return fail(State::Cancelled, "Cancelled.");
+    if (!s.commands.open_browser) return fail(State::Failed, "Browser sign-in is unavailable.");
+    s.commands.open_browser(device_login_url);
+    const auto opened = s.gh({"auth", "login", "--hostname", "github.com", "--git-protocol", "https",
+                              "--web", "--clipboard"});
+    if ((cancel && cancel->load()) || opened.code == 2)
+      return fail(State::Cancelled, "Sign-in cancelled. Refresh the active account before retrying.");
+    if (opened.offline) return fail(State::Failed, "Cannot reach GitHub. Work locally and retry when connected.");
+    if (opened.code == sys::kExitTimedOut)
+      return fail(State::Failed, "Sign-in expired. Start again for a new code.");
+    if (opened.code == 403) return fail(State::Denied, "GitHub denied sign-in.");
+    if (opened.code == 401) return fail(State::SignIn, "GitHub rejected sign-in. Sign in again.");
+    if (!good(opened))
+      return fail(State::Failed, "Sign-in failed. Check connectivity, clipboard access and your GitHub CLI version.");
+  }
+  const auto account = s.gh({"api", "--hostname", "github.com", "user", "--jq", ".login"});
   if (cancel && cancel->load()) return fail(State::Cancelled, "Cancelled.");
+  if (account.code == 401) return fail(State::SignIn, "GitHub access expired or was revoked. Sign in again.");
+  if (account.offline || account.code == sys::kExitTimedOut)
+    return fail(State::Failed, "Cannot reach GitHub. Work locally and retry when connected.");
   if (account.code == 403) return fail(State::Denied, "GitHub denied access to the account.");
+  auto login = single_line(account.out);
   if (!good(account) || !login_name(login))
     return fail(State::SignIn, "Could not verify the active account. Check connectivity and GitHub CLI sign-in.");
   Result result;
-  if (q.op == Op::Account) result = fail(State::Ok, "Signed in.");
-  else if (!same_ascii_text(login, q.account)) result = fail(State::Invalid, "The active GitHub account changed. Confirm the account again.");
+  if (browser || q.op == Op::Account) {
+    result.state = State::Ok;
+    result.message = "Signed in.";
+    result.account = login;
+    if (!browser && repo) result.repo_url = repo->url();
+    return result;
+  }
+  if (!same_ascii_text(login, q.account)) result = fail(State::Invalid, "The active GitHub account changed. Confirm the account again.");
   else if (q.op == Op::Clone) result = clone_project(s, q, *repo);
   else if (q.op == Op::CreatePrivate) result = create_private(s, q, *repo);
   else result = pulls(s, q, *repo);

@@ -20,6 +20,14 @@ Update update(State &state, uint64_t object, const Mesh &m, const Mat4 &world, E
   const uint64_t topology = m.topology_serial();
   const Revision &before = state.revision_;
   const bool uv1_changed = uv1 ? !same_data(state.uv1_, *uv1) : !state.uv1_.empty();
+  // A new scene clone may have fresh mesh IDs and revision counters.
+  // Compare every exported channel before forcing another final GLB.
+  if (event == Event::Saved && before.object == object && before.parity == now.parity &&
+      !uv1_changed && state.layout_.matches(m) && same_data(state.positions_, m.positions)) {
+    state.revision_ = now;
+    state.topology_ = topology;
+    return Update::None;
+  }
   const bool full = event != Event::Edit || before.object != object || before.parity != now.parity ||
                     (before.mesh == now.mesh && before.looks != now.looks) ||
                     state.topology_ != topology || uv1_changed || !state.layout_.matches(m);

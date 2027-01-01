@@ -623,9 +623,13 @@ struct GltfMaterialUse {
   bool emissive_strength = false, toon = false, unlit = false;
 };
 std::string material_json(const Material &m, const std::string &name, int base, int metal_rough, int normal, GltfMaterialUse &use, int emissive = -1) {
+  // Standard glTF has no refraction. Match Live Link's roughness-based opacity for the default glass alpha.
+  const bool glass = m.surface == (int)MaterialSurface::Glass;
+  const float roughness = std::clamp(m.roughness, 0.0f, 1.0f);
+  const float alpha = glass && m.alpha == 1.0f ? 0.15f + 0.65f * roughness : m.alpha;
   std::string j = "{\"name\":\"" + json_escape(name) + "\",\"pbrMetallicRoughness\":{\"baseColorFactor\":[" + num(m.base_color.x) + "," +
-                  num(m.base_color.y) + "," + num(m.base_color.z) + "," + num(m.alpha) + "],\"metallicFactor\":" + num(m.metallic) +
-                  ",\"roughnessFactor\":" + num(m.roughness);
+                  num(m.base_color.y) + "," + num(m.base_color.z) + "," + num(alpha) + "],\"metallicFactor\":" + num(m.metallic) +
+                  ",\"roughnessFactor\":" + num(roughness);
   if (base >= 0) j += strprintf(",\"baseColorTexture\":{\"index\":%d}", base);
   if (metal_rough >= 0) j += strprintf(",\"metallicRoughnessTexture\":{\"index\":%d}", metal_rough);
   j += "}";
@@ -657,7 +661,7 @@ std::string material_json(const Material &m, const std::string &name, int base, 
   }
   if (!ext.empty()) j += ",\"extensions\":{" + ext + "}";
   if (m.surface == (int)MaterialSurface::Cutout) j += ",\"alphaMode\":\"MASK\",\"alphaCutoff\":" + num(m.alpha_clip);
-  else if (m.alpha < 1.0f || m.surface == (int)MaterialSurface::Transparent) j += ",\"alphaMode\":\"BLEND\"";
+  else if (glass || m.alpha < 1.0f || m.surface == (int)MaterialSurface::Transparent) j += ",\"alphaMode\":\"BLEND\"";
   if (m.double_sided) j += ",\"doubleSided\":true";
   return j + "}";
 }

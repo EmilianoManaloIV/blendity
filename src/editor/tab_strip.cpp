@@ -4,6 +4,7 @@
 // inactive tab an icon when the labels don't fit, the last ones in an overflow menu when the icons don't - a tab is
 // never clipped. Unity keeps its tabs as labels and clips; Blender's editor-type menu is the overflow's cousin.
 #include "editor.h"
+#include "retired_windows.h"
 
 #include <algorithm>
 #include <cstring>
@@ -189,7 +190,7 @@ void Editor::draw_tab_popup(DockNode *, WindowKind k) {
     ui_.menu_separator();
     ui_.menu_label("Add Tab");
     for (int w = 0; w < (int)WindowKind::Count; w++)
-      if ((WindowKind)w != WindowKind::Research && !dock_find((WindowKind)w) &&  // (retired, task 0034; task 0232: a kind once per window)
+      if (!retired_window((WindowKind)w) && !dock_find((WindowKind)w) &&  // (task 0232: a kind once per window)
           (can_duplicate((WindowKind)w) || !dock_find_elsewhere((WindowKind)w, nullptr)) &&
           ui_.menu_item(window_title((WindowKind)w), nullptr, false, true, window_icon((WindowKind)w))) {
         DockNode *leaf = dock_find(k);

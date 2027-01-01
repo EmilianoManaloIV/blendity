@@ -42,7 +42,8 @@ struct Peer {
     return w.end().out;
   }
 
-  std::string inventory(const std::string &policy, uint64_t revision, const std::set<uint64_t> &ids, int days = 7) const {
+  std::string inventory(const std::string &policy, uint64_t revision, const std::set<uint64_t> &ids, int days = 7,
+                        const std::set<uint64_t> &projected = {}) const {
     if (days < 0 || !revision || ids.count(0) || !accepts(binding) ||
         (!ids.empty() && *ids.rbegin() > 9007199254740991ULL)) return {};
     JsonWriter w;
@@ -50,7 +51,16 @@ struct Peer {
     w.key("catalog126").integer(1).key("retention_days").integer(days);
     w.key("revision").str(std::to_string(revision)).key("objects").arr();
     for (auto id : ids) w.str(std::to_string(id));
-    return w.end().end().out;
+    w.end();
+    if (!projected.empty()) {
+      w.key("uvOnlyDecals").arr();
+      for (auto id : projected) {
+        if (!id || id > 9007199254740991ULL || ids.count(id)) return {};
+        w.str(std::to_string(id));
+      }
+      w.end();
+    }
+    return w.end().out;
   }
 
   std::string root(const std::string &policy, uint64_t revision, uint64_t id, bool restore, bool confirmed = false) {

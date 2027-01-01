@@ -7628,6 +7628,7 @@ static void test_looptools_stress(Report &rep, const Options &o) {
   rep.note(strprintf("LoopTools problems in all rows: %zu (must stay 0).", total_problems));
 }
 
+#include "stress_decals.inc"
 #include "stress_blockout.inc"  // (round 476: test_blockout)
 #include "stress_blockout_modifiers.inc"  // (round 502: test_blockout_modifiers)
 #include "stress_blockout_join.inc"  // (round 501: test_blockout_join)
@@ -7730,6 +7731,7 @@ int main(int argc, char **argv) {
   rep.md = strprintf("# Blendity stress test report\n\nDate: %s  \nThreads: %d  \nMode: %s  \nFrame budget: %.1f ms\n",
                      stamp, JobSystem::global().thread_count(), o.quick ? "quick" : "full", o.budget);
   struct T { const char *name; std::function<void(Report &, const Options &)> fn; };
+  int decal_problems = 0;
   int ac123_problems = 0;
   auto test_ac123 = [&](Report &report, const Options &) {
 #if __has_include("ac123/stress_ac123.cpp")
@@ -7770,6 +7772,7 @@ int main(int argc, char **argv) {
                {"image_edit", test_image_edit}, {"sculpt_paint", test_sculpt_paint}, {"sequencer", test_sequencer}, {"importers", test_importers},
                {"unity_export", test_unity_export}, {"asset_windows", test_asset_windows}, {"cold_first_use", test_cold_first_use}, {"scene_views", test_scene_views},
                {"looptools", test_looptools_stress},
+               {"decals", [&](Report &r, const Options &options) { decal_problems = test_decals(r, options); }},
                {"ac123", test_ac123},
                {"vg124", test_vg124},
                {"splat_raster", test_splat_raster}};
@@ -7789,6 +7792,7 @@ int main(int argc, char **argv) {
   for (auto &t : tests) {
     if (exact && o.only != t.name) continue;
     if (!exact && !o.only.empty() && std::string(t.name).find(o.only) == std::string::npos) continue;
+    if (std::string(t.name) == "decals" && o.only != "decals") continue;
     if (std::string(t.name) == "vg124" && o.only != "vg124") continue;
     if (std::string(t.name) == "ac123" && o.only != "ac123") continue;
     if (std::string(t.name) == "present" && o.only != "present") continue;  // (it opens a window: only when asked for)
@@ -7815,7 +7819,7 @@ int main(int argc, char **argv) {
   fs::write_file(csv, "section,values...\n" + rep.csv);
   fs::write_file(fs::join(o.out, "latest.md"), rep.md);
   std::printf("\nReport written to %s (and latest.md)\nTotal %.1f s\n", md.c_str(), total.ms() / 1000.0);
-  return ac123_problems == 0 && vg124_problems == 0 ? 0 : 1;
+  return decal_problems == 0 && ac123_problems == 0 && vg124_problems == 0 ? 0 : 1;
 }
 
 /* -------------------------------------------------- crash reports */

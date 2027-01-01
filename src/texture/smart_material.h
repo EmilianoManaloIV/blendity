@@ -5,6 +5,7 @@
 #pragma once
 
 #include "procedural_texture.h"
+#include "../image/export_preferences.h"
 
 namespace bl {
 
@@ -27,6 +28,12 @@ const std::vector<std::string> &texture_packings();
 /* The surface evaluated at its size and written as PNGs under `dir` as <name>_<map>.png in the packing; the
  * occlusion from the surface's mesh maps when it has them (white otherwise). The files written go to `files`. */
 bool export_texture_set(ProceduralTexture &t, const std::string &packing, const std::string &dir, std::vector<std::string> &files, std::string *error = nullptr);
+struct TextureSetOptions {
+  export_preferences::Fields color, normal, material;
+  bool allow_jpeg = false;
+};
+bool export_texture_set(ProceduralTexture &t, const std::string &packing, const std::string &dir,
+                        std::vector<std::string> &files, std::string *error, const TextureSetOptions &options);
 /* The map names a packing writes, in order (the exporter's and the tests' reference). */
 std::vector<std::string> texture_packing_maps(const std::string &packing);
 

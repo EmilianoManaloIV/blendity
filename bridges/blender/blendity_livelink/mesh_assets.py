@@ -142,14 +142,14 @@ def may_animate_shapes(obj):
         return False
 
 
-def preserve_existing(obj, msg, att):
+def preserve_existing(obj, msg, att, source=None):
     """Keep linked data and local rig edits. Caller resolves object ownership first."""
     me = obj.data
     if me is None:
         return False
     if me.library or me.users > 1 or me.is_editmode:
         return True
-    if me.get(_SOURCE) == _source(msg, att):
+    if me.get(_SOURCE) == (source if source is not None else _source(msg, att)):
         return True
     # New or renamed local keys and armature relationships take priority.
     return me.get(_RIG, "") != _rig(obj) or preserve_materials(obj)

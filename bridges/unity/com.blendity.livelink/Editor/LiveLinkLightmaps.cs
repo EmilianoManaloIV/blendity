@@ -16,7 +16,7 @@ namespace Blendity.LiveLink
     {
         const string LightmapFolder = "Assets/Blendity Live Link/Lightmaps";
         // Never compact the global array: native and additive-scene indices must remain unchanged.
-        // Only a trailing, unreferenced slot appended by this bridge can be released.
+        // Only unreferenced slots installed by this bridge can be reused or trimmed.
         static readonly Dictionary<int, Texture2D> appended = new Dictionary<int, Texture2D>();
         readonly Dictionary<string, Texture2D> pages = new Dictionary<string, Texture2D>();
         readonly Dictionary<long, (string page, string token)> bindings = new Dictionary<long, (string, string)>();
@@ -42,11 +42,42 @@ namespace Blendity.LiveLink
                 output.occlusionMaskChannel == -1 && output.probeOcclusionLightIndex == -1;
         }
 
+        // A mesh can carry a native Light. Only the tracked source and its
+        // unchanged placement lights may participate in the imported bake.
+        static Light DirectLamp(BlendityLink link)
+        {
+            if (!link || (link.Kind != "light" && link.Kind != "mesh")) return null;
+            var light = link.GetComponent<Light>();
+            if (link.Kind == "light" || !light) return light;
+            if (!StillLinked(link.Id, light)) return null;
+            var slots = link.LinkedPlacementLights;
+            if (slots != null)
+                for (int i = link.PlacementUsesOwner ? 1 : 0; i < slots.Length; ++i)
+                    if (!UneditedMeshPlacement(link, i)) return null;
+            return light;
+        }
+
+        static bool UneditedMeshPlacement(BlendityLink link, int index)
+        {
+            var stamps = link.PlacementStamps;
+            return stamps != null && index < stamps.Length && !string.IsNullOrEmpty(stamps[index]) &&
+                OwnedPlacement(link, link.LinkedPlacementLights[index], index) && !PlacementWasEdited(link, index);
+        }
+
         static bool CanMix(BlendityLink link)
         {
-            if (!link || link.Kind != "light") return false;
-            var light = link.GetComponent<Light>();
+            var light = DirectLamp(link);
             if (!light) return false;
+            if (link.LinkedPlacementLights != null)
+            {
+                for (int i = link.PlacementUsesOwner ? 1 : 0; i < link.LinkedPlacementLights.Length; ++i)
+                {
+                    var copy = link.LinkedPlacementLights[i];
+                    if (!OwnedPlacement(link, copy, i) ||
+                        (copy.bakingOutput.isBaked && !(link.UsesLinkedBake && LinkedOutput(copy.bakingOutput))))
+                        return false;
+                }
+            }
             var output = light.bakingOutput;
             return !output.isBaked || (link.UsesLinkedBake && LinkedOutput(output));
         }
@@ -98,8 +129,8 @@ namespace Blendity.LiveLink
         {
             if (!Objects.TryGetValue(id, out var go) || !go) return false;
             var link = go.GetComponent<BlendityLink>();
-            return CanMix(link) || (replace && link && link.Id == id && link.Kind == "light" &&
-                go.transform.IsChildOf(root) && go.GetComponent<Light>());
+            return CanMix(link) || (replace && link && link.Id == id &&
+                go.transform.IsChildOf(root) && DirectLamp(link));
         }
 
         // Called only after validating the incoming bake. Unity has one scene-wide
@@ -128,6 +159,11 @@ namespace Blendity.LiveLink
                     foreach (var t in obj.GetComponentsInChildren<Terrain>(true))
                         if (t.lightmapIndex >= 0) terrains[t] = t.lightmapIndex;
                 }
+            }
+
+            internal void Capture(Renderer renderer)
+            {
+                renderers[renderer] = renderer.lightmapIndex;
             }
 
             internal void Restore()
@@ -176,6 +212,7 @@ namespace Blendity.LiveLink
                     occlusionMaskChannel = -1, probeOcclusionLightIndex = -1
                 };
                 link.UsesLinkedBake = false;
+                SyncPlacementOutput(link, light);
                 if (tracked) Stamp(id, light);
             }
             EditorSceneManager.MarkSceneDirty(scene);
@@ -219,7 +256,14 @@ namespace Blendity.LiveLink
                         EditorUtility.SetDirty(renderer);
                         PrefabUtility.RecordPrefabInstancePropertyModifications(renderer);
                     }
-                    var lamp = link.Kind == "light" ? link.GetComponent<Light>() : null;
+                    if (link.Kind == "mesh")
+                    {
+                        ReleaseMeshLighting(link, true);
+                        EditorUtility.SetDirty(link);
+                        PrefabUtility.RecordPrefabInstancePropertyModifications(link);
+                        continue;
+                    }
+                    var lamp = DirectLamp(link);
                     if (lamp)
                     {
                         lamp.bakingOutput = new LightBakingOutput {
@@ -227,6 +271,7 @@ namespace Blendity.LiveLink
                             occlusionMaskChannel = -1, probeOcclusionLightIndex = -1
                         };
                         link.UsesLinkedBake = false;
+                        SyncPlacementOutput(link, lamp);
                         link.LightingCopyStamp = LightStamp(link.Id, EditorJsonUtility.ToJson(lamp));
                         Stamp(link.Id, lamp);
                         EditorUtility.SetDirty(lamp);
@@ -256,12 +301,67 @@ namespace Blendity.LiveLink
                 }
         }
 
+        static void SyncPlacementOutput(BlendityLink link, Light source)
+        {
+            foreach (var lamp in PlacementLights(link))
+            {
+                lamp.bakingOutput = source.bakingOutput;
+                // Mesh placements include serialized light settings in their stamps.
+                if (link.Kind == "mesh")
+                    link.PlacementStamps[lamp.GetComponent<BlendityPart>().Number] = PlacementStamp(lamp, true);
+                EditorUtility.SetDirty(lamp);
+                PrefabUtility.RecordPrefabInstancePropertyModifications(lamp);
+            }
+        }
+
+        // An edited placement blocks a new bake, but its untouched siblings still
+        // need their own previous output when the last page goes away.
+        static void ReleaseMeshLighting(BlendityLink link, bool copy)
+        {
+            if (!copy && !link.UsesLinkedBake) return;
+            var output = new LightBakingOutput {
+                isBaked = false, lightmapBakeType = copy ? LightmapBakeType.Realtime : link.OriginalBakeType,
+                mixedLightingMode = copy ? default : link.OriginalMixedMode,
+                occlusionMaskChannel = copy ? -1 : link.OriginalMaskChannel,
+                probeOcclusionLightIndex = copy ? -1 : link.OriginalProbeIndex
+            };
+            var source = link.GetComponent<Light>();
+            if (source && StillLinked(link.Id, source) && (copy || LinkedOutput(source.bakingOutput)))
+            {
+                source.bakingOutput = output;
+                if (copy) link.LightingCopyStamp = LightStamp(link.Id, EditorJsonUtility.ToJson(source));
+                Stamp(link.Id, source);
+                EditorUtility.SetDirty(source);
+                PrefabUtility.RecordPrefabInstancePropertyModifications(source);
+            }
+            var slots = link.LinkedPlacementLights;
+            if (slots != null)
+                for (int i = link.PlacementUsesOwner ? 1 : 0; i < slots.Length; ++i)
+                {
+                    if (!UneditedMeshPlacement(link, i)) continue;
+                    var lamp = slots[i];
+                    if (!copy && !LinkedOutput(lamp.bakingOutput)) continue;
+                    lamp.bakingOutput = output;
+                    link.PlacementStamps[i] = PlacementStamp(lamp, true);
+                    EditorUtility.SetDirty(lamp);
+                    PrefabUtility.RecordPrefabInstancePropertyModifications(lamp);
+                }
+            link.UsesLinkedBake = false;
+            EditorUtility.SetDirty(link);
+            PrefabUtility.RecordPrefabInstancePropertyModifications(link);
+            MeshSceneChanged(link.gameObject);
+        }
+
         // Mixed Subtractive excludes direct light from lightmapped surfaces only. Leave
         // Light.enabled, intensity, masks, user bake settings and unlinked lights untouched.
         static void SetDirectBake(BlendityLink link, bool apply)
         {
-            if (!link || link.Kind != "light") return;
-            var light = link.GetComponent<Light>();
+            if (!apply && link && link.Kind == "mesh")
+            {
+                ReleaseMeshLighting(link, false);
+                return;
+            }
+            var light = DirectLamp(link);
             if (!light) return;
             var output = light.bakingOutput;
             bool tracked = StillLinked(link.Id, light);
@@ -292,6 +392,7 @@ namespace Blendity.LiveLink
                     };
             }
             link.UsesLinkedBake = apply;
+            SyncPlacementOutput(link, light);
             if (tracked) Stamp(link.Id, light);
             EditorUtility.SetDirty(light);
             EditorUtility.SetDirty(link);
@@ -312,6 +413,8 @@ namespace Blendity.LiveLink
             {
                 var light = Objects[id].GetComponent<Light>();
                 lights[light] = light.bakingOutput;
+                foreach (var copy in PlacementLights(Objects[id].GetComponent<BlendityLink>()))
+                    lights[copy] = copy.bakingOutput;
             }
             try
             {
@@ -503,14 +606,30 @@ namespace Blendity.LiveLink
             MeshSceneChanged(go);
         }
 
+        static HashSet<int> UsedSlots()
+        {
+            var used = new HashSet<int>();
+            foreach (var renderer in UnityEngine.Object.FindObjectsOfType<Renderer>(true)) used.Add(renderer.lightmapIndex);
+            foreach (var terrain in UnityEngine.Object.FindObjectsOfType<Terrain>(true)) used.Add(terrain.lightmapIndex);
+            return used;
+        }
+
+        static bool CanPopulateEmptyAtlas()
+        {
+            if (LightmapSettings.lightmaps.Length != 0) return false;
+            // An empty array can still have renderers or terrain waiting for native
+            // pages. Adding a page would silently bind it to those objects.
+            foreach (int slot in UsedSlots())
+                if (slot >= 0 && slot < 65534) return false;
+            return true;
+        }
+
         static void TrimUnusedPages()
         {
             var maps = LightmapSettings.lightmaps;
             int length = maps.Length;
             if (length == 0 || !appended.ContainsKey(length - 1)) return;
-            var used = new HashSet<int>();
-            foreach (var renderer in UnityEngine.Object.FindObjectsOfType<Renderer>(true)) used.Add(renderer.lightmapIndex);
-            foreach (var terrain in UnityEngine.Object.FindObjectsOfType<Terrain>(true)) used.Add(terrain.lightmapIndex);
+            var used = UsedSlots();
             while (length > 0 && !used.Contains(length - 1) && appended.TryGetValue(length - 1, out var page) && page)
             {
                 var map = maps[length - 1];
@@ -535,15 +654,13 @@ namespace Blendity.LiveLink
             {
                 if (!Objects.TryGetValue(id, out var lamp) || !lamp) continue;
                 var source = lamp.GetComponent<BlendityLink>();
-                if (!source || source.Kind != "light") continue;
+                if (!DirectLamp(source)) continue;
                 lightUsers.TryGetValue(source, out int count);
                 lightUsers[source] = count + 1;
                 sources.Add(source);
                 SetDirectBake(source, true);
             }
             link.BakedDirectLights = sources.ToArray();
-            Debug.Log("Live Link applied " + link.BakedPage.name + " to " + go.name +
-                " at lightmap index " + go.GetComponent<MeshRenderer>().lightmapIndex + ".", go);
             EditorUtility.SetDirty(link);
             PrefabUtility.RecordPrefabInstancePropertyModifications(link);
             MeshSceneChanged(go);
@@ -582,6 +699,7 @@ namespace Blendity.LiveLink
             var maps = LightmapSettings.lightmaps;
             // Do not displace a Unity bake or reinterpret another scene's directional slots.
             int current = renderer.lightmapIndex;
+            if (current == 65534 || current == -2) return false;
             var link = go.GetComponent<BlendityLink>();
             var expected = restoring ? page : link ? link.BakedPage : null;
             if (renderer.lightmapScaleOffset != new Vector4(1, 1, 0, 0) ||
@@ -628,7 +746,14 @@ namespace Blendity.LiveLink
         // Unity tears down its LightmapSettings manager between closing and replacing
         // scenes. Even querying Lightmapping.isRunning in sceneClosed can abort the editor.
         static readonly HashSet<Scene> pendingLighting = new HashSet<Scene>();
+        static readonly HashSet<string> buildPaths = new HashSet<string>(StringComparer.Ordinal);
         static bool lightingQueued, trimPending, activationPending, restoreLoaded, sceneTransition;
+
+        internal static void QueueAfterBuild(string path)
+        {
+            if (string.IsNullOrEmpty(path) || !buildPaths.Add(path)) return;
+            QueueLighting();
+        }
 
         static void QueueLighting(bool trim = false, bool activation = false)
         {
@@ -641,29 +766,102 @@ namespace Blendity.LiveLink
 
         static void ResetLightingOwnership()
         {
+            SessionState.EraseIntArray(ReloadSlots);
             appended.Clear();
             pendingLighting.Clear();
+            // SDK builds can create a temporary Single scene before restoring the
+            // editor backup. Keep the build paths until the deferred path check.
             trimPending = activationPending = restoreLoaded = false;
         }
 
         // Live delivery can clear and replace a page in a single message. Waiting
         // until after append would strand the old tail inside the atlas. Only
         // drain an ordinary ClearPage request, never a pending scene transition.
+        static bool CanTrimBeforeReplacement(Scene scene)
+        {
+            return !sceneTransition && !restoreLoaded && !activationPending &&
+                pendingLighting.Count == 0 && scene.IsValid() && scene.isLoaded &&
+                scene == SceneManager.GetActiveScene() && !EditorApplication.isPlayingOrWillChangePlaymode &&
+                !EditorApplication.isCompiling && !EditorApplication.isUpdating &&
+                PrefabStageUtility.GetCurrentPrefabStage() == null && !Lightmapping.isRunning &&
+                !Lightmapping.lightingDataAsset;
+        }
+
         static void TrimBeforeReplacement(Scene scene)
         {
-            if (!trimPending || sceneTransition || restoreLoaded || activationPending ||
-                pendingLighting.Count != 0 || !scene.IsValid() || !scene.isLoaded ||
-                scene != SceneManager.GetActiveScene() || EditorApplication.isPlayingOrWillChangePlaymode ||
-                EditorApplication.isCompiling || EditorApplication.isUpdating ||
-                PrefabStageUtility.GetCurrentPrefabStage() != null || Lightmapping.isRunning ||
-                Lightmapping.lightingDataAsset) return;
+            if (!trimPending || !CanTrimBeforeReplacement(scene)) return;
             trimPending = false;
             TrimUnusedPages();
+        }
+
+        // A foreign or shared page can pin the tail. Refill only proven vacant
+        // bridge slots, without moving any renderer or terrain outside this bake.
+        void ReuseAtlasSlots(Scene scene, HashSet<string> needed)
+        {
+            if (!trimPending || !CanTrimBeforeReplacement(scene) ||
+                LightmapSettings.lightmapsMode != LightmapsMode.NonDirectional) return;
+            TrimBeforeReplacement(scene);
+            if (appended.Count == 0 || needed.Count == 0) return;
+            var maps = LightmapSettings.lightmaps;
+            var missing = new HashSet<Texture2D>();
+            foreach (var key in needed) missing.Add(pages[key]);
+            var reserved = new HashSet<Texture2D>(missing);
+            foreach (var map in maps)
+                if (map != null && !map.lightmapDir && !map.shadowMask) missing.Remove(map.lightmapColor);
+            if (missing.Count == 0) return;
+            var used = UsedSlots();
+            var replacements = new Queue<Texture2D>(missing);
+            for (int slot = 0; slot < maps.Length && replacements.Count != 0; ++slot)
+            {
+                var map = maps[slot];
+                if (used.Contains(slot) || !appended.TryGetValue(slot, out var page) || !page ||
+                    map == null || map.lightmapColor != page || map.lightmapDir || map.shadowMask ||
+                    reserved.Contains(page)) continue;
+                var replacement = replacements.Dequeue();
+                maps[slot] = new LightmapData { lightmapColor = replacement };
+                appended[slot] = replacement;
+            }
+            if (replacements.Count != missing.Count) LightmapSettings.lightmaps = maps;
+        }
+
+        // Unity can retain the native lightmap array across script reloads while
+        // clearing the managed slot registry. Hand off only our own instance IDs.
+        const string ReloadSlots = "Blendity.LiveLink.ReloadSlots";
+
+        static void RememberSlots()
+        {
+            var pairs = new List<int>();
+            foreach (var item in appended)
+            {
+                if (!item.Value) continue;
+                pairs.Add(item.Key);
+                pairs.Add(item.Value.GetInstanceID());
+            }
+            if (pairs.Count != 0) SessionState.SetIntArray(ReloadSlots, pairs.ToArray());
+        }
+
+        static void RecoverSlots()
+        {
+            var pairs = SessionState.GetIntArray(ReloadSlots, Array.Empty<int>());
+            SessionState.EraseIntArray(ReloadSlots);
+            if (pairs.Length == 0 || Lightmapping.lightingDataAsset ||
+                LightmapSettings.lightmapsMode != LightmapsMode.NonDirectional) return;
+            var maps = LightmapSettings.lightmaps;
+            for (int i = 0; i + 1 < pairs.Length; i += 2)
+            {
+                int slot = pairs[i];
+                if ((uint)slot >= maps.Length) continue;
+                var map = maps[slot];
+                if (map == null || map.lightmapDir || map.shadowMask || !map.lightmapColor ||
+                    map.lightmapColor.GetInstanceID() != pairs[i + 1]) continue;
+                appended[slot] = map.lightmapColor;
+            }
         }
 
         [InitializeOnLoadMethod]
         static void WatchBakedScenes()
         {
+            AssemblyReloadEvents.beforeAssemblyReload += RememberSlots;
             EditorSceneManager.sceneClosed += scene =>
             {
                 sceneTransition = true;
@@ -689,14 +887,14 @@ namespace Blendity.LiveLink
         static void FlushLighting()
         {
             lightingQueued = false;
-            if (!restoreLoaded && pendingLighting.Count == 0 &&
+            if (!restoreLoaded && pendingLighting.Count == 0 && buildPaths.Count == 0 &&
                 (appended.Count == 0 || (!trimPending && !activationPending)))
             {
                 sceneTransition = trimPending = activationPending = false;
                 return;
             }
-            if (EditorApplication.isPlayingOrWillChangePlaymode || EditorApplication.isCompiling ||
-                EditorApplication.isUpdating || SceneManager.sceneCount == 0)
+            if (BuildPipeline.isBuildingPlayer || EditorApplication.isPlayingOrWillChangePlaymode ||
+                EditorApplication.isCompiling || EditorApplication.isUpdating || SceneManager.sceneCount == 0)
             {
                 QueueLighting();
                 return;
@@ -708,11 +906,16 @@ namespace Blendity.LiveLink
                 QueueLighting();
                 return;
             }
+            if (restoreLoaded) RecoverSlots();
             if (restoreLoaded)
                 for (int i = 0; i < SceneManager.sceneCount; i++)
                     pendingLighting.Add(SceneManager.GetSceneAt(i));
             var scenes = new List<Scene>(pendingLighting);
             pendingLighting.Clear();
+            bool afterBuild = buildPaths.Contains(active.path);
+            // A simultaneous open or reload must respect explicit renderer slots.
+            if (afterBuild) scenes.Remove(active);
+            buildPaths.Clear();
             sceneTransition = false;
             bool trim = trimPending, activation = activationPending;
             trimPending = activationPending = restoreLoaded = false;
@@ -728,6 +931,7 @@ namespace Blendity.LiveLink
             if (trim && appended.Count != 0) TrimUnusedPages();
             if (activation && appended.Count != 0) RepairOwnedMode();
             foreach (var scene in scenes) RestorePages(scene);
+            if (afterBuild && CanPopulateEmptyAtlas()) RestorePages(active, true);
         }
 
         static void RepairOwnedMode()
@@ -744,7 +948,7 @@ namespace Blendity.LiveLink
             LightmapSettings.lightmapsMode = LightmapsMode.NonDirectional;
         }
 
-        static void RestorePages(Scene scene)
+        static void RestorePages(Scene scene, bool afterBuild = false)
         {
             if (!scene.IsValid() || !scene.isLoaded) return;
             var active = new HashSet<BlendityLink>();
@@ -752,9 +956,14 @@ namespace Blendity.LiveLink
             foreach (var rootObject in scene.GetRootGameObjects())
                 foreach (var link in rootObject.GetComponentsInChildren<BlendityLink>(true))
                 {
-                    if (link.Kind == "light") lamps.Add(link);
+                    // A deleted source can leave surviving placements with linked output.
+                    if (link.Kind == "light" || link.LinkedMeshLight ||
+                        (link.Kind == "mesh" && link.UsesLinkedBake)) lamps.Add(link);
                     if (!link.BakedPage) continue;
                     var filter = link.GetComponent<MeshFilter>();
+                    var renderer = link.GetComponent<MeshRenderer>();
+                    if (afterBuild && renderer && renderer.lightmapIndex != -1 && renderer.lightmapIndex != 65535)
+                        continue;
                     if (link.BakedMesh && link.BakedTransform == link.transform.localToWorldMatrix &&
                         filter && filter.sharedMesh == link.BakedMesh && link.BakedMesh.isReadable &&
                         link.BakedMesh.HasVertexAttribute(UnityEngine.Rendering.VertexAttribute.TexCoord1) &&

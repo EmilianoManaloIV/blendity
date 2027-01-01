@@ -68,9 +68,51 @@ static uint64_t world_paint_hash(const TextureLayerList &layers, int size, uint6
   return h;
 }
 
+// The capture uses frozen material pixels. Cache by identity only within one
+// fingerprint pass, so a changed source file or an Undo can never reuse a key.
+struct ProbeTextureHashes {
+  std::unordered_map<const Texture *, uint64_t> hashes;
+
+  uint64_t pixels(const TexturePtr &texture) {
+    if (!texture || texture->levels.empty()) return 0;
+    auto found = hashes.emplace(texture.get(), 0);
+    auto &key = found.first->second;
+    if (!found.second) return key;
+    const auto &level = texture->levels.front();
+    key = hash_mix(kFnvBasis, level.w);
+    key = hash_mix(key, level.h);
+    key = hash_mix(key, texture->srgb);
+    key = mix_bytes(key, level.px8.data(), level.px8.size() * sizeof(uint32_t));
+    key = mix_bytes(key, level.pxf.data(), level.pxf.size() * sizeof(Vec4));
+    return key;
+  }
+
+  uint64_t material(Material &mat, bool include_axes = true) {
+    const auto &t = mat.textures();
+    uint64_t key = hash_reflect([&](Reflector &r) { mat.reflect(r); });
+    for (const auto *slot : {&t.base, &t.metallic, &t.roughness, &t.normal, &t.emission,
+                             &t.toon_ramp, &t.shade, &t.toon_bias, &t.toon_specular,
+                             &t.toon_rim_mask, &t.face_shadow, &t.line, &t.hatch,
+                             &t.lil_shadow_tex, &t.lil_shadow2_tex, &t.lil_strength_mask,
+                             &t.lil_border_mask, &t.lil_rim_tex, &t.lil_backlight_tex,
+                             &t.lil_matcap, &t.lil_matcap_mask, &t.lil_emission, &t.lil_emission_mask})
+      key = hash_mix(key, pixels(*slot));
+    for (const auto &live : t.live) key = hash_mix(key, live ? live->hash() : 0);
+    // Axis materials use their own maps, with no nested axis selection.
+    if (include_axes)
+      for (const auto &axis : t.axis) key = hash_mix(key, axis ? material(*axis, false) : 0);
+    return key;
+  }
+};
+
 /* What the baked lighting depends on: the contributing objects (shape, place, material colours),
  * the Baked and Mixed lights, the world and the lighting settings. Different from the bake's = out of date. */
 uint64_t Editor::lightmap_scene_key(bool probe_capture) {
+  return lighting_key(probe_capture, false);
+}
+
+uint64_t Editor::lighting_key(bool probe_capture, bool persistent) {
+  ProbeTextureHashes textures;
   const LightBakeKeys bake_keys(*scene_);
   const GameObject *directional_sun = nullptr;
   uint64_t h = kFnvBasisLegacy;  // (saved with every bake: a new value would mark them all out of date)
@@ -82,7 +124,7 @@ uint64_t Editor::lightmap_scene_key(bool probe_capture) {
   // inputs separate from the persisted lightmap key and from viewport-only redraws.
   std::unordered_map<const Material *, uint64_t> probe_materials;
   if (probe_capture) {
-    mix(material_textures_generation());
+    if (!persistent) mix(material_textures_generation());
     mix(unity_lights_gamma());
   }
   // Splats emit and occlude in the full bake too.
@@ -145,12 +187,23 @@ uint64_t Editor::lightmap_scene_key(bool probe_capture) {
       mix(mr->generate_lightmap_uvs);
       bool reads_colours = false;  // (task 0537: a Vertex Color material bakes the colours: they and the flag key the bake)
       for (const MaterialPtr &mp : mr->materials) reads_colours = reads_colours || (mp && mp->vertex_color);
-      if (reads_colours) mix(0x9e3779b9u ^ m->version);  // (only then: the keys saved with bakes before stay valid)
+      if (persistent) {
+        mix(mr->receive_gi);
+        mix(mr->materials.size());
+        for (const auto &material : mr->materials) mix(bool(material));
+        h = mix_bytes(h, m->custom_normals.data(), m->custom_normals.size() * sizeof(Vec3));
+        if (const auto *colors = reads_colours ? m->render_colors() : nullptr) {
+          mix(uint64_t(colors->domain));
+          h = mix_bytes(h, colors->rgba.data(), colors->rgba.size() * sizeof(Vec4));
+        }
+      }
+      else if (reads_colours) mix(0x9e3779b9u ^ m->version);  // (only then: the keys saved with bakes before stay valid)
       for (const MaterialPtr &mp : mr->materials)
         if (mp) {
           if (probe_capture) {
             auto entry = probe_materials.emplace(mp.get(), 0);
-            if (entry.second) entry.first->second = hash_reflect([&](Reflector &r) { mp->reflect(r); });
+            if (entry.second) entry.first->second = persistent ? textures.material(*mp) :
+                hash_reflect([&](Reflector &r) { mp->reflect(r); });
             mix(entry.first->second);
           }
           mixf(&mp->base_color.x, 3);
@@ -212,8 +265,14 @@ uint64_t Editor::lightmap_scene_key(bool probe_capture) {
     }
     mix(lightmap_paint_hash_);
   }
+  if (persistent && world.mode == 2 && !world.hdri.empty())
+    mix(textures.pixels(resolve_texture_ref(world.hdri)));
   /* The settings a bake depends on (not Realtime GI's or Auto Generate). */
   const LightingSettings &ls = scene_->lighting;
+  if (persistent) {
+    mix(ls.directional_mode);
+    mixf(&ls.backface_tolerance, 1);
+  }
   mix(ls.baked_gi);
   mix((uint64_t)ls.lighting_mode);
   mixf(&ls.texels_per_unit, 1);
@@ -700,11 +759,14 @@ void Editor::bake_start(uint64_t probe_only) {
   bake_gather_reflection_probes(*job);
   if (!job->probes.empty()) {
     const uint64_t key = probe_only ? job->key : lightmap_scene_key(true);
+    const uint64_t persistent = lighting_key(true, true);
     for (const auto &probe : job->probes) {
       auto *g = scene_->find(probe.id);
       if (!g) continue;
-      if (auto start = artist126::probes::begin_reflection_capture(*g, key))
+      if (auto start = artist126::probes::begin_reflection_capture(*g, key)) {
+        start->persistent_key = persistent;
         job->capture_starts.emplace(probe.id, *start);
+      }
     }
   }
   if (probe_only && job->probes.empty()) return refuse("Select an enabled native Reflection Probe.", "", "");
@@ -1124,6 +1186,7 @@ void Editor::bake_job_land(BakeJob &j) {
     return;
   }
   if (!cancelled) linked_reflections_ = std::move(j.captures);
+  else for (const auto &entry : j.probe_bakes) linked_reflections_.erase(entry.first);
   if (!j.probe_bakes.empty()) {
     for (auto &kv : j.probe_bakes) reflection_probe_bakes_[kv.first] = std::move(kv.second);
     land_reflection_probe_maps(j.probe_maps);

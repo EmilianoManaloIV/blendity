@@ -114,6 +114,8 @@ struct ImportResult {
 bool import_model(const std::string &path, ImportResult &out);
 bool import_obj_file(const std::string &path, ImportResult &out);
 bool import_fbx_file(const std::string &path, ImportResult &out);
+// Decode a material-free Live Link GLB without resolving external dependencies.
+bool import_history_glb(std::string bytes, ImportResult &out);
 bool import_gltf_file(const std::string &path, ImportResult &out);  // import_formats.cpp
 bool import_stl_file(const std::string &path, ImportResult &out);   // Z up, like Blender writes it
 bool import_ply_file(const std::string &path, ImportResult &out);   // Z up, like Blender writes it

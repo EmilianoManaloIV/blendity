@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // Blendity entry point.
 //
-//   Blendity                       open the editor
+//   Blendity                       choose a project
 //   Blendity --scene file.scene    open a scene (or Blendity file.scene: a double-clicked file, with its project)
 //   Blendity --layout Learning     start with a layout preset
 //   Blendity --scale 1.5           force a UI scale
@@ -9,9 +9,11 @@
 //   Blendity --headless-screenshot out.png [--size 1600x900] [--cmd "console command"]...  [--click X Y]...
 //       renders the editor without a window (CI, docs, visual tests)
 #include "../core/core.h"
+#include "../core/diagnostic_events.h"
 #include "../core/launch.h"
 #include "../editor/editor.h"
 #include "mansion_capture.h"
+#include "startup_route.h"
 #include "../render/gpu_device.h"
 #include "../render/gpu_raster.h"
 
@@ -98,9 +100,16 @@ int main(int argc, char **argv) {
   std::vector<char *> utf8_ptrs;
   for (std::string &a : utf8) utf8_ptrs.push_back(&a[0]);
   if (!utf8_ptrs.empty()) argc = (int)utf8_ptrs.size(), argv = utf8_ptrs.data();
+  if (diagnostics::monitor(argc, argv, [] {
+        auto editor = std::make_unique<Editor>();
+        editor->init_headless(800, 600);
+        editor->command("create Cube");
+        editor->command("save " + fs::join(std::getenv("BLENDITY_PROJECT"), "Probe.scene"));
+      })) return 0;
   /* The dependency-free Blendity hands over to Blendity-full when its libraries load and the user wants them (task
    * 0080); `--probe` is that check, answered by the full build. */
-  if (const int code = launch::hand_over(argc, argv); code >= 0) return code;
+  const auto launcher_dir = launch::take_launcher_dir(argc, argv);
+  if (const int code = launch::hand_over(argc, argv, launcher_dir); code >= 0) return code;
   for (int i = 1; i < argc; i++)
     if (std::strcmp(argv[i], "--headless-screenshot") == 0) {
       const int code = headless(argc, argv);
@@ -142,12 +151,24 @@ int main(int argc, char **argv) {
     std::fflush(nullptr);
     std::_Exit(result);  // (a GPU may still be opening: as below)
   }
+  // Checks above run without the interactive picker, including in a Full build.
+  diagnostics::recover();
+  std::vector<std::string> editor_args;
+  const auto action = startup::route({argv, argv + argc}, startup::run_projects, startup::open_target, editor_args);
+  if (action == startup::Action::Error) {
+    Log::error("Could not open the requested Blendity project or scene");
+    return 1;
+  }
+  if (action != startup::Action::Open) return 0;
+  std::vector<char *> editor_argv;
+  for (auto &arg : editor_args) editor_argv.push_back(arg.data());
   int code = 0;
+  diagnostics::begin();
   {
     Editor editor;
-    if (!editor.init(argc, argv)) return 1;
-    code = editor.run();
+    code = editor.init((int)editor_argv.size(), editor_argv.data()) ? editor.run() : 1;
   }
+  diagnostics::finish();
   /* A GPU still opening in the background (task 0037) is inside the driver: running the static destructors (and
    * the driver's own teardown) under it can crash or hang. Everything is saved by now, so leave at once. */
   if (gpu::renderers_opening()) {

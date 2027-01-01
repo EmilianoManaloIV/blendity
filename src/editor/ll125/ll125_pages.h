@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #pragma once
 #include "../../scene/ll125/ll125_atlas.h"
+#include "../export_results.h"
 #include <map>
 #include <set>
 
@@ -20,6 +21,7 @@ struct BakeDelta {
   std::vector<uint64_t> clears;
   // Sender-only independent manifest. Never added to the BAP1 wire.
   std::map<int, uint64_t> page_content;
+  std::map<int, export_results::Result> results;
 };
 
 // One serialized worker per negotiated peer/scene/session. Supply a complete
@@ -29,13 +31,15 @@ struct BakeDelta {
 class BakeTransfer {
  public:
   bool prepare(const LightingData &data, const std::vector<BakeOwner> &owners,
-               bool direction, bool mask, BakeDelta &out);
+               bool direction, bool mask, BakeDelta &out, bool complete = false,
+               const export_preferences::Fields &lightmap = {});
   bool confirm(uint64_t generation);
 
  private:
   struct Snapshot {
     std::map<uint64_t, std::vector<uint8_t>> bindings;
     std::set<uint64_t> pages;
+    std::map<uint64_t, int> indices;
   };
   Snapshot known_, pending_;
   std::set<uint64_t> uncertain_;

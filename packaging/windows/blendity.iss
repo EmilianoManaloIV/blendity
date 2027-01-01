@@ -1,8 +1,8 @@
 ; SPDX-License-Identifier: GPL-2.0-or-later
 ; Blendity's Windows installer (task 0076), for Inno Setup 6: a per-user install (no administrator needed) into
-; %LOCALAPPDATA%\Programs\Blendity, Start menu and optional desktop shortcuts, .scene files opening in Blendity, and an
+; %LOCALAPPDATA%\Programs\Blendity-<version>, Start menu and optional desktop shortcuts, .scene files opening in Blendity, and an
 ; uninstaller in Settings > Apps. Built by `build.bat installer` or the release workflow:
-;   ISCC /DAppVersion=1.2.6 /DDist=..\..\dist\windows /DIcons=<dir with blendity.ico> packaging\windows\blendity.iss
+;   ISCC /DAppVersion=1.2.7 /DDist=..\..\dist\windows /DIcons=<dir with blendity.ico> packaging\windows\blendity.iss
 #ifndef AppVersion
   #define AppVersion "0.0.0"
 #endif
@@ -14,14 +14,14 @@
 #endif
 
 [Setup]
-AppId={{6B0E3C1A-7D2F-4B8E-9C61-B1E2D0A5F347}
+AppId=Blendity-{#AppVersion}
 AppName=Blendity
 AppVersion={#AppVersion}
 AppPublisher=Emiliano Manalo
 AppPublisherURL=https://github.com/EmilianoManaloIV/blendity
 ; {autopf}: %LOCALAPPDATA%\Programs for one user, Program Files when installing for everyone.
-DefaultDirName={autopf}\Blendity
-DefaultGroupName=Blendity
+DefaultDirName={autopf}\Blendity-{#AppVersion}
+DefaultGroupName=Blendity {#AppVersion}
 DisableProgramGroupPage=yes
 PrivilegesRequired=lowest
 PrivilegesRequiredOverridesAllowed=dialog
@@ -70,15 +70,15 @@ Source: "..\..\tests\fixtures\livelink_stream.bin"; DestDir: "{app}\bridges\unre
 Source: "{#Icons}\blendity.ico"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]
-Name: "{autoprograms}\Blendity"; Filename: "{app}\Blendity.exe"; IconFilename: "{app}\blendity.ico"
-Name: "{autodesktop}\Blendity"; Filename: "{app}\Blendity.exe"; IconFilename: "{app}\blendity.ico"; Tasks: desktopicon
+Name: "{autoprograms}\Blendity {#AppVersion}"; Filename: "{app}\Blendity.exe"; IconFilename: "{app}\blendity.ico"
+Name: "{autodesktop}\Blendity {#AppVersion}"; Filename: "{app}\Blendity.exe"; IconFilename: "{app}\blendity.ico"; Tasks: desktopicon
 
 [Registry]
 ; Per user (HKCU\Software\Classes), so no administrator is needed; removed with the uninstaller.
-Root: HKA; Subkey: "Software\Classes\.scene"; ValueType: string; ValueName: ""; ValueData: "Blendity.Scene"; Flags: uninsdeletevalue uninsdeletekeyifempty; Tasks: sceneassoc
-Root: HKA; Subkey: "Software\Classes\Blendity.Scene"; ValueType: string; ValueName: ""; ValueData: "Blendity Scene"; Flags: uninsdeletekey; Tasks: sceneassoc
-Root: HKA; Subkey: "Software\Classes\Blendity.Scene\DefaultIcon"; ValueType: string; ValueName: ""; ValueData: "{app}\blendity.ico"; Tasks: sceneassoc
-Root: HKA; Subkey: "Software\Classes\Blendity.Scene\shell\open\command"; ValueType: string; ValueName: ""; ValueData: """{app}\Blendity.exe"" ""%1"""; Tasks: sceneassoc
+Root: HKA; Subkey: "Software\Classes\.scene"; ValueType: string; ValueName: ""; ValueData: "Blendity.Scene.{#AppVersion}"; Flags: uninsdeletekeyifempty; Tasks: sceneassoc
+Root: HKA; Subkey: "Software\Classes\Blendity.Scene.{#AppVersion}"; ValueType: string; ValueName: ""; ValueData: "Blendity Scene"; Flags: uninsdeletekey; Tasks: sceneassoc
+Root: HKA; Subkey: "Software\Classes\Blendity.Scene.{#AppVersion}\DefaultIcon"; ValueType: string; ValueName: ""; ValueData: "{app}\blendity.ico"; Tasks: sceneassoc
+Root: HKA; Subkey: "Software\Classes\Blendity.Scene.{#AppVersion}\shell\open\command"; ValueType: string; ValueName: ""; ValueData: """{app}\Blendity.exe"" ""%1"""; Tasks: sceneassoc
 
 [InstallDelete]
 ; Installed without the libraries over an install that had them: the old full build mustn't stay to be handed over to.
@@ -96,4 +96,15 @@ Filename: "{app}\Blendity.exe"; Description: "{cm:LaunchProgram,Blendity}"; Flag
 function UpdatedFromBlendity: Boolean;
 begin
   Result := (Pos('/RESTARTBLENDITY', UpperCase(GetCmdTail)) > 0);
+end;
+
+// An older uninstaller must leave a newer editor's default association alone.
+procedure CurUninstallStepChanged(Step: TUninstallStep);
+var
+  DefaultApp: String;
+begin
+  if Step <> usUninstall then Exit;
+  if RegQueryStringValue(HKA, 'Software\Classes\.scene', '', DefaultApp) then
+    if DefaultApp = 'Blendity.Scene.{#AppVersion}' then
+      RegDeleteValue(HKA, 'Software\Classes\.scene', '');
 end;

@@ -53,6 +53,7 @@ namespace Blendity.LiveLink
             var a = LiveLinkClient.Applier;
             if (a != null && LiveLinkClient.Connected)
             {
+                a.ShowMeshRepair();
                 EditorGUILayout.LabelField("Pipeline", a.Pipeline);
                 EditorGUILayout.LabelField("Session", a.Bound ? a.Scene : "Legacy or awaiting handshake");
                 if (a.Report.Length != 0) EditorGUILayout.HelpBox(a.Report, MessageType.Warning);
@@ -65,6 +66,8 @@ namespace Blendity.LiveLink
                     a.PersistVolumeGroups();
             EditorGUILayout.LabelField("Messages", LiveLinkClient.Messages.ToString());
             EditorGUILayout.LabelField("Objects", a.Objects.Count.ToString());
+            string progress = a.ImportProgress;
+            if (progress.Length != 0) EditorGUILayout.HelpBox(progress, MessageType.None);
             if (a.Playing)
                 EditorGUILayout.LabelField("Blendity is in Play mode");
         }

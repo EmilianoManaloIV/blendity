@@ -34,7 +34,7 @@ bool FBlendityBulkTest::RunTest(const FString&)
 bool FBlendityBulk::Exercise(FBlendityLinkApplier& Link, UWorld* World, FAutomationTestBase& Test)
 {
 	const auto Hello = Link.Hello("Unreal");
-	for (const char* Name : {"transport=1","assets=1","atlas=1","ack=1"})
+	for (const char* Name : {"transport=1","assets=1","atlas=1","ack=1","bake127=1"})
 		Test.TestTrue(TEXT("bulk feature"), Hello.find(Name) != std::string::npos);
 	Link.Session.offer("Unreal", "unreal", {{"transport",1},{"assets",1},{"atlas",1},{"ack",1}});
 	auto Run = [&](const TCHAR* Name, const char* Expected) -> bool
@@ -97,6 +97,12 @@ bool FBlendityBulk::Exercise(FBlendityLinkApplier& Link, UWorld* World, FAutomat
 		First->GetStaticMeshComponent()->GetMaterial(0));
 	if (!Run(TEXT("release"), "applied") || !Run(TEXT("atlas"), "applied")) return false;
 	const auto* Original = Link.ImportedDescription(First);
+	// Reject a corrupt clear before discarding a verified page.
+	FJson BadClear;
+	static constexpr char Invalid[] = R"({"pages":[],"bindings":[],"corners":[],"clears":["42"],"directLights":[],"bake127":"1"})";
+	if (!blendity_link::parse_json(Invalid, sizeof(Invalid)-1, BadClear)) return false;
+	Test.TestFalse(TEXT("reject corrupt clear"), Link.Bulk->AtlasDelta(Link, BadClear, nullptr, 0));
+	Test.TestTrue(TEXT("preserve previous description"), Original == Link.ImportedDescription(First));
 	if (!Test.TestNotNull(TEXT("verified UV2"), Original)) return false;
 	const auto UV = FStaticMeshConstAttributes(*Original).GetVertexInstanceUVs();
 	Test.TestTrue(TEXT("second channel at first corner"), UV.GetNumChannels() == 2 &&
@@ -162,6 +168,10 @@ bool FBlendityBulk::Exercise(FBlendityLinkApplier& Link, UWorld* World, FAutomat
 	Test.TestTrue(TEXT("normal-only replacement keeps the bulk material binding"),
 		Link.Bulk->Current(Link, 42) && Link.Bulk->Charts.IsEmpty() && Link.Bulk->Pages.IsEmpty());
 	if (!Run(TEXT("clear"), "applied")) return false;
+	FJson ClearRevision;
+	static constexpr char Complete[] = R"({"pages":[],"bindings":[],"corners":[],"clears":["42"],"directLights":[],"bake127":"8044974785570334510"})";
+	if (!blendity_link::parse_json(Complete, sizeof(Complete)-1, ClearRevision)) return false;
+	Test.TestTrue(TEXT("accept complete clear"), Link.Bulk->AtlasDelta(Link, ClearRevision, nullptr, 0));
 	auto* Local = Cast<UMaterialInstanceDynamic>(First->GetStaticMeshComponent()->GetMaterial(0));
 	if (!Test.TestNotNull(TEXT("generated preview"), Local)) return false;
 	Local->SetVectorParameterValue(TEXT("Color"), FLinearColor::Green);

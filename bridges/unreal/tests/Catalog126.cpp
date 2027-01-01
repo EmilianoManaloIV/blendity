@@ -42,6 +42,25 @@ State retirement() {
   return s;
 }
 
+void history_needs_exact_inventory_and_ownership() {
+  auto c = active();
+  auto s = retirement();
+  s.inventory = 8;
+  s.records[17] = {};
+  s.records[17].source = true;
+  auto read = [&](bool live) { return c.history_mesh(s,session,17,8,live); };
+  CHECK(read(true) == &c.meshes.at(17).bytes && !read(false));
+  CHECK(!c.history_mesh(s,session,17,7,true) && !c.history_mesh(s,Json{},17,8,true));
+  s.records[17].unlinked = true;
+  CHECK(!read(true));
+  s = retirement();
+  CHECK(!read(true));
+  c.users.erase(17);
+  CHECK(c.reconcile(s,day,7,true));
+  CHECK(read(false) == &c.meshes.at(17).bytes && !read(true));
+  s.records[17].root++;
+  CHECK(!read(false));
+}
 void only_explicit_current_removal_retires_a_mesh() {
   auto c = active();
   auto s = retirement();
@@ -212,6 +231,7 @@ void interrupted_writes_preserve_the_last_commit() {
 }
 
 int main() {
+  history_needs_exact_inventory_and_ownership();
   only_explicit_current_removal_retires_a_mesh();
   recovery_survives_reopen_and_newer_undo();
   expiry_needs_current_authority();

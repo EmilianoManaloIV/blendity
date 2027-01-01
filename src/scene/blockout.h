@@ -96,6 +96,10 @@ struct Piece {
   float wall = 0.2f, floor = 0.2f, ceiling = 0.2f;
   bool keep_walls = false;  // false: Merge with neighbours - every room's air clears this room's walls; true: only its own air does
   bool open_top = false;    // no ceiling: the walls end flat at the air's top
+  // Editable sections are evaluated independently in their original spaces.
+  std::shared_ptr<const struct Section> section;
+  std::string cut_sections;  // empty: follow section, auto: touching sections, *: all, else section tokens
+
 };
 
 /* How many faces of the convex solid made of `points` look up (the y of their outward normal above `min_ny`): they are the first sides of a Shape::Convex piece

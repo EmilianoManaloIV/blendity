@@ -1096,7 +1096,7 @@ void run_blockout_openings_tests() {
     if (bp) CHECK_NEAR(bp->width, 0.8f, 0.01f);
   });
 
-  test("blockout tooltips (round 513, HCI): Turn 90's names Adjust Last Operation's key from the keymap - F9, Ctrl+F9 in Maya where F9 is a mode - and neither Turn 90's nor Join Blockouts' sends the artist to the Console", [] {
+  test("blockout tooltips (round 513, HCI): Turn 90's names Adjust Last Operation's key from the keymap - F9, Ctrl+F9 in Maya where F9 is a mode - and neither Turn 90's nor Merge Touching's sends the artist to the Console", [] {
     auto tip = [](Editor &ed, const char *key) {
       Recti r;
       if (!ed.button_rect_for_test(key, r)) return std::string("(no '") + key + "')";
@@ -1144,8 +1144,9 @@ void run_blockout_openings_tests() {
     }
     ed.select_for_test(bo->id, false);
     oo_settle(ed, 3);
-    const std::string join = tip(ed, "Join Blockouts");
+    // The Inspector action that merges touching rooms is now distinct from the Ctrl+J review.
+    const std::string join = tip(ed, "Merge Touching");
     CHECK(join.find("One Undo step.") != std::string::npos && join.find("Console") == std::string::npos);
-    if (join.find("One Undo step.") == std::string::npos) std::printf("    Join Blockouts' tooltip: %s\n", join.c_str());
+    if (join.find("One Undo step.") == std::string::npos) std::printf("    Merge Touching's tooltip: %s\n", join.c_str());
   });
 }

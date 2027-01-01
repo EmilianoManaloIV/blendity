@@ -4,6 +4,7 @@
 // there, per layout - Blender's Q menu) and the status bar's hints for what the mouse and keys do where it is
 // (Blender 2.8's status bar). The commands are the keymap's actions and the console's lines: nothing new to wire.
 #include "editor.h"
+#include "retired_windows.h"
 #include "learn.h"
 #include "artist126/modeling/a126_modeling_toolbar.h"
 
@@ -172,7 +173,7 @@ const std::vector<PaletteEntry> &Editor::palette_entries() {
   };
   for (const ShortcutAction &a : shortcut_actions()) add({a.label, a.category, "", "", a.id});
   for (int k = 0; k < (int)WindowKind::Count; k++)
-    if ((WindowKind)k != WindowKind::Research)
+    if (!retired_window((WindowKind)k))
       add({std::string(window_title((WindowKind)k)) + " Window", "Windows", "Open it (or show it where it is).", std::string("window ") + window_title((WindowKind)k), ""});
   int nw = 0;
   const Workspace *ws = builtin_workspaces(nw);

@@ -121,7 +121,7 @@ void Editor::seq_apply() {
   apply_anim_values(v, root);
   seq_camera_cut();  // (round 364)
   solve_constraints(*scene_);
-  scene_dirty_ = true;
+  ui_.redraw = true;
 }
 
 void Editor::seq_set_frame(float f) {
@@ -201,8 +201,8 @@ void Editor::seq_set_preview(bool on) {
   seqr_.saved_values.clear();
   scene_->active_camera = seqr_.saved_camera;
   solve_constraints(*scene_);
-  stable_ = scene_->clone();
-  scene_dirty_ = true;
+  refresh_stable_scene();
+  ui_.redraw = true;
 }
 
 void Editor::seq_tick() {
@@ -565,13 +565,16 @@ void Editor::draw_seq_lanes(const Sequence &s, const Recti &list, const Recti &l
   for (size_t t = 0; t < s.tracks.size(); t++) {
     const SeqTrack &tr = s.tracks[t];
     const int ly = lanes.y + (int)t * lane_h;
-    if (ly > lanes.bottom()) break;
-    if (t % 2) u.canvas.fill_rect({list.x, ly, list.w + lanes.w + u.px(8), lane_h}, u.theme.row_alt);
+    const Recti row = Recti{lanes.x, ly, lanes.w, lane_h}.intersect(u.canvas.clip());
+    if (ly >= u.canvas.clip().bottom()) break;
+    // Slots count from the first track, even when its name has scrolled out of view.
     const Recti name_r{list.x + u.px(6), ly, list.w - u.px(8), lane_h};
+    if (!playing_) stack_drag_item("tracks", (int)t, name_r, {list.x, ly, list.w, lane_h});
+    if (row.empty()) continue;
+    if (t % 2) u.canvas.fill_rect({list.x, ly, list.w + lanes.w + u.px(8), lane_h}, u.theme.row_alt);
     u.label(name_r, tr.name, u.theme.text);
-    if (!playing_) stack_drag_item("tracks", (int)t, name_r, {list.x, ly, list.w, lane_h});  // (drag a name to reorder)
     if (u.record_buttons) u.button_rects["seq_track" + std::to_string(t)] = name_r;  // (tests)
-    drop_seq_tracks_.push_back({Recti{lanes.x, ly, lanes.w, lane_h}, (int)t});
+    drop_seq_tracks_.push_back({row, (int)t});
     for (size_t k = 0; k < tr.items.size(); k++) {
       const SeqInstance &i = tr.items[k];
       const AnimationClipPtr c = clip_asset(i.clip);
@@ -638,7 +641,8 @@ void Editor::seq_lanes_input(const Sequence &s, const Recti &ruler, const Recti 
   auto &u = ui_;
   auto &in = u.in;
   const int mx = in.mx, my = in.my;
-  if (seqr_.drag == 1 && in.down[0]) seq_set_frame(seq_frame_at(lanes, mx, end));
+  if (seqr_.drag == 1 && in.down[0] && u.hovered(ruler)) seq_set_frame(seq_frame_at(lanes, mx, end));
+  if (seqr_.drag >= 2 && !in.down[0] && !u.hovered(lanes)) seq_drag_cancel();
   if (!in.down[0] && seqr_.drag) seq_end_drag(s, lanes, lane_h, end);
   if (u.hovered(ruler) && in.pressed[0]) {
     seqr_.drag = 1;
@@ -683,7 +687,8 @@ void Editor::draw_seq_details(Sequence &s, const Recti &r) {
   auto &u = ui_;
   SeqInstance *i = seq_selected(s);
   int x = r.x + u.px(6);
-  const int y = r.y + u.px(3), h = u.row_h();
+  int y = r.y + u.px(3);
+  const int h = u.row_h();
   if (!i) {
     u.label({x, y, r.w, h}, "Drag a clip (.anim) from the Project window onto a track; click a bar for its settings.", u.theme.text_dim);
     return;
@@ -693,11 +698,15 @@ void Editor::draw_seq_details(Sequence &s, const Recti &r) {
     u.label({x, y, w, h}, text, u.theme.text_dim);
     x += w;
   };
+  // Reserve room for trim and navigation before allocating the two flexible fields.
+  const int shrink = std::max(0, u.px(746) - r.w);
+  const int target_shrink = std::min(u.px(110), shrink);
+  const int name_w = std::max(u.px(56), u.px(120) - (shrink - target_shrink));
   label("Name", u.px(40));
   std::string name = i->name;
   bool committed = false;
-  u.text_field(u.id("seq_name"), {x, y, u.px(120), h}, name, &committed);
-  x += u.px(126);
+  u.text_field(u.id("seq_name"), {x, y, name_w, h}, name, &committed);
+  x += name_w + u.px(6);
   if (committed && name != before.name && !name.empty()) seq_rename(before.name, name);
   const bool clip_bar = before.kind == (int)SeqKind::Clip;  // (review 364: a card or a cut has no object or speed)
   float speed = i->speed, tin = i->trim_in, tout = i->clip_out(clip_asset(i->clip).get());
@@ -707,8 +716,8 @@ void Editor::draw_seq_details(Sequence &s, const Recti &r) {
   if (!clip_bar) {
     const bool sound = before.kind == (int)SeqKind::Audio;
     label(sound ? "Plays" : "Shows", u.px(50));
-    u.label({x, y, u.px(sound ? 170 : 276), h}, before.media, u.theme.text);  // (a card's path the whole width - review 365)
-    x += u.px(176);
+    u.label({x, y, u.px(sound ? 170 : 276) - target_shrink, h}, before.media, u.theme.text);  // (a card's path the whole width - review 365)
+    x += u.px(176) - target_shrink;
   }
   if (before.kind == (int)SeqKind::Audio) {  // (round 365: a sound's volume where a clip's speed is)
     label("Volume", u.px(50));
@@ -719,14 +728,18 @@ void Editor::draw_seq_details(Sequence &s, const Recti &r) {
   if (clip_bar) {
     label("Object", u.px(50));
     std::string target = i->target;
-    if (object_field("seq_target", {x, y, u.px(170), h}, target, nullptr))
+    if (object_field("seq_target", {x, y, u.px(170) - target_shrink, h}, target, nullptr))
       seq_edit("Clip Object", [&](Sequence &q) {
         if (SeqInstance *k = q.find(before.name)) k->target = target;
       });
-    x += u.px(176);
+    x += u.px(176) - target_shrink;
     label("Speed", u.px(44));
     sp = u.float_field(u.id("seq_speed"), {x, y, u.px(56), h}, speed, 0.01f, 0.05f, 10.0f);
     x += u.px(62);
+  }
+  if (r.w < u.px(580)) {
+    x = r.x + u.px(6);
+    y += h + u.px(2);
   }
   label("In", u.px(22));
   const bool ti = u.float_field(u.id("seq_in"), {x, y, u.px(56), h}, tin, 1.0f, 0.0f, 1e6f, "%.0f");
@@ -806,7 +819,14 @@ void Editor::draw_seq_triggers(Sequence &s, const Recti &r) {
   std::vector<const char *> cn;
   for (const std::string &n : names) cn.push_back(n.c_str());
   if (seq_key_capture_ >= (int)s.triggers.size()) seq_key_capture_ = -1;  // (the trigger it waited for is gone)
-  for (size_t k = 0; k < s.triggers.size() && y + h <= r.bottom(); k++, y += h + u.px(2)) {
+  if (seq_key_capture_ >= 0) {
+    const int key_y = y + seq_key_capture_ * (h + u.px(2));
+    const Recti key{r.x + u.px(6), key_y, u.px(56), h};
+    if (key.intersect(u.canvas.clip()).empty()) seq_key_capture_ = -1;
+  }
+  for (size_t k = 0; k < s.triggers.size(); k++, y += h + u.px(2)) {
+    if (y >= u.canvas.clip().bottom()) break;
+    if (y + h <= u.canvas.clip().y) continue;
     const SeqTrigger g = s.triggers[k];
     int x = r.x + u.px(6);
     const Recti kb{x, y, u.px(56), h};  // (task 0291: the key captured by a press, not typed)
@@ -830,8 +850,16 @@ void Editor::draw_seq_triggers(Sequence &s, const Recti &r) {
       break;
     }
   }
-  if (y + h <= r.bottom() && u.button({r.x + u.px(6), y, u.px(100), h}, "Add Trigger") && !names.empty())
-    seq_edit("Add Trigger", [&](Sequence &q) { q.triggers.push_back({std::to_string(std::min<size_t>(9, q.triggers.size() + 1)), names[0], 0.25f}); });
+  if (u.button({r.x + u.px(6), y, u.px(100), h}, "Add Trigger") && !names.empty()) {
+    if (seq_edit("Add Trigger", [&](Sequence &q) {
+          q.triggers.push_back({std::to_string(std::min<size_t>(9, q.triggers.size() + 1)), names[0], 0.25f});
+        })) {
+      // Keep the button in reach when a new row pushes it below the dock.
+      const int overflow = y + 2 * h + u.px(2) - u.canvas.clip().bottom();
+      const auto scroll = u.id("seq_body");
+      if (overflow > 0) u.scroll_to(scroll, u.scroll_offset(scroll) + overflow);
+    }
+  }
 }
 
 void Editor::draw_sequencer_window(const Recti &r) {
@@ -856,14 +884,27 @@ void Editor::draw_sequencer_window(const Recti &r) {
     u.tooltip("A sequence for this scene: tracks of clips played one after another, with triggers that jump between them in Play.");
     return;
   }
-  const int row_h = u.row_h(), lane_h = row_h + u.px(10), list_w = std::max(u.px(110), r.w / 6);
-  const int trig_h = (int)std::min<size_t>(s->triggers.size() + 2, 6) * (row_h + u.px(2)) + u.px(6), det_h = row_h + u.px(8);
-  const Recti ruler{body.x + list_w, body.y, body.w - list_w - u.px(8), row_h};
-  const Recti lanes{ruler.x, ruler.bottom(), ruler.w, std::max(lane_h, body.h - row_h - det_h - trig_h)};
+  const int row_h = u.row_h(), lane_h = row_h + u.px(10);
+  const int trig_h = ((int)s->triggers.size() + 2) * (row_h + u.px(2)) + u.px(6);
+  const bool selected = seq_selected(*s) != nullptr;
+  const auto details_height = [&](int width) {
+    return row_h + u.px(8) + (width < u.px(580) && selected ? row_h + u.px(2) : 0);
+  };
+  // Allow for the scrollbar before deciding whether the clip settings wrap.
+  const int min_lanes = lane_h * std::max(1, (int)s->tracks.size());
+  const bool overflow = row_h + min_lanes + details_height(body.w) + trig_h > body.h;
+  const int width = body.w - (overflow ? u.px(10) : 0);
+  const int det_h = details_height(width);
+  const int lanes_h = std::max(min_lanes, body.h - row_h - det_h - trig_h);
+  const int content_h = row_h + lanes_h + det_h + trig_h;
+  const int offset = u.begin_scroll(u.id("seq_body"), body, content_h);
+  const int list_w = std::max(u.px(110), width / 6);
+  const Recti ruler{body.x + list_w, body.y - offset, width - list_w - u.px(8), row_h};
+  const Recti lanes{ruler.x, ruler.bottom(), ruler.w, lanes_h};
   const Recti list{body.x, lanes.y, list_w, lanes.h};
-  const Recti details{body.x, lanes.bottom(), body.w, det_h}, triggers{body.x, details.bottom(), body.w, trig_h};
+  const Recti details{body.x, lanes.bottom(), width, det_h}, triggers{body.x, details.bottom(), width, trig_h};
   const float end = std::max(60.0f, s->end_frame()) * 1.15f;
-  u.canvas.fill_rect({body.x, body.y, body.w, row_h}, u.theme.strip);
+  u.canvas.fill_rect({body.x, ruler.y, width, row_h}, u.theme.strip);
   std::string context = "Sequence " + s->name;
   if (const SeqInstance *item = seq_selected(*s)) {
     context += "  Selected " + item->name;
@@ -875,6 +916,7 @@ void Editor::draw_sequencer_window(const Recti &r) {
   draw_anim_ruler(ruler, lanes, end, true);
   draw_seq_lanes(*s, list, lanes, lane_h, end);
   int from = 0, to = 0;
+  if (stack_drag_.list == "tracks" && !in.down[0] && !u.hovered({list.x, list.y, width, list.h})) stack_drag_cancel();
   if (stack_drag_end("tracks", from, to)) seq_move_track(from, to);
   seqr_.lanes = lanes, seqr_.lane_h = lane_h, seqr_.end = end;
   const int px = seq_x_of(lanes, seqr_.frame, end);
@@ -884,6 +926,7 @@ void Editor::draw_sequencer_window(const Recti &r) {
   u.canvas.fill_rect(details, u.theme.strip);
   draw_seq_details(*s, details);
   draw_seq_triggers(*s, triggers);
+  u.end_scroll();
   u.popup(u.id("seq_bar_ctx"), u.px(160), [this] {
     SequencePtr q = seq_sequence();
     SeqInstance *i = q ? seq_selected(*q) : nullptr;

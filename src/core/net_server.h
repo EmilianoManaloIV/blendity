@@ -27,8 +27,12 @@ class Server {
   int port() const;
 
   /* Clients accepted since the last call: the caller sends each one its first messages (send_to) and then calls
-   * ready(id); from then on broadcasts reach it too. */
-  std::vector<int> take_new_clients();
+   * ready(id); from then on broadcasts reach it too. An optional grace keeps a client here until its first
+   * line arrives or the reader has checked for queued input after the deadline measured from accept. */
+  std::vector<int> take_new_clients(int grace_ms = 0);
+  bool has_new_clients() const;
+  // One-shot wake hint only. Reading it leaves the client and message queues intact.
+  bool take_activity();
   void ready(int client);
   std::vector<int> ready_clients() const;
   int client_count() const;  // connected now (a closed one leaves when its thread notices: within 100 ms)
@@ -43,7 +47,8 @@ class Server {
   void broadcast(const std::string &line, const std::string &bin = {}, uint64_t coalesce = 0);
   void send_to(int client, const std::string &line, const std::string &bin = {}, uint64_t coalesce = 0);
   /* To these clients, plus every ready one when `and_ready` (each once). */
-  void send_to(const std::vector<int> &clients, bool and_ready, const std::string &line, const std::string &bin = {},
+  // True if at least one live client accepted the complete frame into its queue.
+  bool send_to(const std::vector<int> &clients, bool and_ready, const std::string &line, const std::string &bin = {},
                uint64_t coalesce = 0);
   /* Many messages at once, in order (each client's queue locked once): what one comparison of the scene sends. */
   struct Out {

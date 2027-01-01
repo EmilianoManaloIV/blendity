@@ -4,6 +4,8 @@
 // (blender/source/blender/blenloader/intern/writefile.cc) and
 // blender/source/blender/io/wavefront_obj.
 #include "scene.h"
+#include "migration_scene.h"
+#include "reference_apply.h"
 #include "vg124/save.h"
 #include "pointcloud.h"  // (round 530, ADR 0147: the point clouds' datablocks)
 #include "spring_bones.h"
@@ -823,13 +825,17 @@ std::string save_scene_text(const Scene &scene, bool with_live_link_ids) {
   os << "environment " << fmt(e.sky.x) << " " << fmt(e.sky.y) << " " << fmt(e.sky.z) << " " << fmt(e.equator.x) << " "
      << fmt(e.equator.y) << " " << fmt(e.equator.z) << " " << fmt(e.ground.x) << " " << fmt(e.ground.y) << " "
      << fmt(e.ground.z) << "\n";
+  for (const auto &record : scene.reference_records) os << "engine_reference " << quote(record) << "\n";
   if (scene.active_camera) os << "active_camera " << scene.active_camera << "\n";
   if (!scene.sequence.empty()) os << "sequence \"" << scene.sequence << "\"\n";  // (task 0070; quoted, as paths are: a rename finds it)
   for (const GuideLine &gl : scene.guides)
     os << "guide " << fmt(gl.p.x) << " " << fmt(gl.p.y) << " " << fmt(gl.p.z) << " " << fmt(gl.d.x) << " " << fmt(gl.d.y) << " " << fmt(gl.d.z)
        << "\n";
   /* The sketch (task 0223): its layers, the perspective guide, and each stroke's corrected points then the pen's own. */
-  if (!scene.sketch.empty()) write_sketch_lines(os, scene.sketch);
+  // A blank page or a camera on the default layer still carries saved authoring data.
+  const Sketch &art = scene.sketch;
+  if (!art.empty() || !art.artboards.empty() || (!art.layers.empty() && art.layers.front().has_view))
+    write_sketch_lines(os, art);
   /* Meshes first (shared between objects, like Blender's ID datablocks). */
   std::unordered_map<const Mesh *, int> mesh_ids;
   std::vector<const Mesh *> order;
@@ -840,6 +846,7 @@ std::string save_scene_text(const Scene &scene, bool with_live_link_ids) {
   scene.for_each_ordered([&](GameObject &g, int) {
     for (auto &c : g.components) {
       struct Collect : Reflector {
+        bool all_fields() const override { return true; }
         std::vector<MeshPtr> found;
         void field(const char *, float &, float, float, float) override {}
         void field(const char *, int &, int, int) override {}
@@ -952,8 +959,9 @@ std::string save_scene_text(const Scene &scene, bool with_live_link_ids) {
   }
   for (size_t i = 0; i < cloud_order.size(); i++) write_pointcloud_binary(os, i, *cloud_order[i]);
   scene.for_each_ordered([&](GameObject &g, int) {
-    os << "object " << g.id << " " << (g.parent ? g.parent->id : 0) << " " << quote(g.name) << " " << (g.active ? 1 : 0)
-       << "\n";
+    os << "object " << g.id << " " << (g.parent ? g.parent->id : 0) << " " << quote(g.name) << " " << (g.active ? 1 : 0);
+    if (g.blockout_peer) os << " " << g.blockout_peer;
+    os << "\n";
     const Transform &t = g.local();
     os << "transform " << fmt(t.position.x) << " " << fmt(t.position.y) << " " << fmt(t.position.z) << " "
        << fmt(t.rotation.x) << " " << fmt(t.rotation.y) << " " << fmt(t.rotation.z) << " " << fmt(t.rotation.w) << " "
@@ -1173,10 +1181,15 @@ bool load_paper_text(const std::string &text, Sketch &sk, float &aspect, uint32_
   while (is.next(line)) {
     const auto t = tokenize(line);
     if (t.empty()) continue;
-    if (t[0] == "paper" && t.size() >= 3) {
-      const float a = std::strtof(t[1].c_str(), nullptr);
-      if (std::isfinite(a) && a > 0.05f && a < 20.0f) aspect = a;
-      color = (uint32_t)std::strtoul(t[2].c_str(), nullptr, 10);
+    if (t[0] == "paper") {
+      if (t.size() < 3) return false;
+      float a = 0;
+      uint64_t rgba = 0;
+      const char *ae = t[1].data() + t[1].size(), *ce = t[2].data() + t[2].size();
+      if (parse_float(t[1].data(), ae, a) != ae || !(a > 0.05f && a < 20.0f) ||
+          parse_uint(t[2].data(), ce, rgba) != ce || rgba > UINT32_MAX) return false;
+      aspect = a;
+      color = (uint32_t)rgba;
       continue;
     }
     read_sketch_line(t, line, fresh);
@@ -1303,6 +1316,10 @@ bool load_scene_text(const std::string &text, Scene &scene, std::string &error) 
       fresh.environment.sky = {f(1), f(2), f(3)};
       fresh.environment.equator = {f(4), f(5), f(6)};
       fresh.environment.ground = {f(7), f(8), f(9)};
+    }
+    else if (k == "engine_reference") {
+      if (t.size() != 2 || t[1].size() > 4096) { error = "Invalid reference checkpoint"; return false; }
+      fresh.reference_records.push_back(t[1]);
     }
     else if (k == "active_camera" && t.size() >= 2) fresh.active_camera = std::strtoull(t[1].c_str(), nullptr, 10);
     else if (k == "sequence" && t.size() >= 2) {  // (a path may hold spaces; quoted since it was first written)
@@ -1630,6 +1647,8 @@ bool load_scene_text(const std::string &text, Scene &scene, std::string &error) 
       auto go = std::make_unique<GameObject>();
       go->name = t[3];
       go->active = t[4] != "0";
+      uint64_t peer = 0;
+      if (t.size() == 6 && vg124::parse_id(t[5], peer)) go->blockout_peer = peer;
       cur = fresh.adopt(std::move(go), id);
       GameObject *parent = pid ? fresh.find(pid) : nullptr;
       cur->parent = parent;
@@ -1672,7 +1691,10 @@ bool load_scene_text(const std::string &text, Scene &scene, std::string &error) 
         error = "Duplicate compound collider at line " + std::to_string(lineno);
         return false;
       }
-      auto c = create_component(name);
+      // Internal metadata is restored here only, never offered by Add Component.
+      std::unique_ptr<Component> c;
+      if (name == reference_apply::Marker::kName) c = std::make_unique<reference_apply::Marker>();
+      else c = create_component(name);
       if (!c) {
         Log::warn("Scene: unknown component '%s' skipped (line %d)", name.c_str(), lineno);
         /* Skip its body. */
@@ -2593,6 +2615,19 @@ static bool read_scene_file(const std::string &path, std::string &text, bool &co
 #endif
   }
   return true;
+}
+
+bool validate_migration_scene(const std::string &file, std::string &error) {
+  std::string text;
+  bool compressed = false;
+  if (!read_scene_file(file, text, compressed, error)) return false;
+  if (text.find("blendity_scene 1\n") != 0 && text.find("blendity_scene 1\r\n") != 0)
+    return error = "Unsupported Blendity scene version.", false;
+  const auto start = text.find("\nscene \"");
+  if (start == text.npos || text.find('"', start + 8) >= text.find('\n', start + 8))
+    return error = "Missing or incomplete scene record.", false;
+  Scene scene;
+  return load_scene_text(text, scene, error);
 }
 
 bool load_scene(const std::string &path, Scene &scene, std::string &error) {

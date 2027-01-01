@@ -286,8 +286,13 @@ void Editor::draw_learn(const Recti &r) {
   y += u.px(12);
   bool is_done = lessons_done_.count(lesson_) > 0;
   int bh = u.row_h() + u.px(8);
-  if (lesson_ > 0 && u.button({x0, y, u.px(110), bh}, "< Previous")) lesson_--;
-  Recti cb{x0 + w - u.px(240), y, u.px(240), bh};
+  const int available = std::max(1, body.w - margin * 2 - u.px(10));
+  const int next_w = std::min(available, u.px(240));
+  if (lesson_ > 0) {
+    if (u.button({x0, y, std::min(available, u.px(110)), bh}, "< Previous")) lesson_--;
+    if (available < u.px(116) + next_w) y += bh + u.px(6);
+  }
+  Recti cb{x0 + available - next_w, y, next_w, bh};
   if (is_done) {
     if (u.button(cb, lesson_ + 1 < n ? "Completed - Next lesson >" : "Completed!", true, Icon::Check) && lesson_ + 1 < n) lesson_++;
   }

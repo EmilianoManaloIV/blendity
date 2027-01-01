@@ -4,6 +4,7 @@
 #include "BlendityProjectSync.h"
 
 #include "Editor.h"
+#include "Framework/Application/SlateApplication.h"
 #include "IPAddress.h"
 #include "Misc/EngineVersion.h"
 #include "SocketSubsystem.h"
@@ -71,6 +72,9 @@ void FBlendityLinkClient::Disconnect(const FString& Why)
 void FBlendityLinkClient::RetireSession()
 {
 	bRetirePending = false;
+	// Keep the last saved level and observe successful saves while disconnected.
+	if (Applier->ProjectSync && Applier->ProjectSync->SavedReferences)
+		SavedReferences = Applier->ProjectSync->SavedReferences;
 	Applier->ResetFeatures();
 	Applier->Session = {};
 	Applier->ClearVolumePreviews();
@@ -87,6 +91,7 @@ void FBlendityLinkClient::Shutdown()
 			Applier->World.Reset();  // destructor must not edit a locked, playing or tearing-down world
 	}
 	Applier.Reset();
+	SavedReferences.Reset();
 	bRetirePending = false;
 }
 
@@ -119,6 +124,8 @@ void FBlendityLinkClient::FinishConnect()
 		bPending = false;
 		Applier = MakeUnique<FBlendityLinkApplier>(GEditor->GetEditorWorldContext().World());
 		const std::string Hello = Applier->Hello(TCHAR_TO_UTF8(*(TEXT("Unreal ") + FEngineVersion::Current().ToString(EVersionComponent::Patch))));
+		if (Applier->ProjectSync) Applier->ProjectSync->SavedReferences = MoveTemp(SavedReferences);
+		else SavedReferences.Reset();
 		int32 Sent = 0;
 		if (Hello.empty() || !Socket->Send((const uint8*)Hello.data(), (int32)Hello.size(), Sent) || Sent != (int32)Hello.size())
 		{
@@ -237,9 +244,15 @@ void FBlendityLinkClient::Tick()
 		}
 	}
 	const double Start = FPlatformTime::Seconds();
+	double Limit = BudgetSeconds;
+	if (Applier->ImportingSnapshot() && FSlateApplication::IsInitialized())
+	{
+		const auto& Slate = FSlateApplication::Get();
+		Limit = Slate.GetCurrentTime() - Slate.GetLastUserInteractionTime() < 0.25 ? 0.004 : 0.028;
+	}
 	blendity_link::Message M;
 	// Apply backpressure rather than dropping receipts or growing the return queue.
-	while (Socket && Applier->Outbound.size() < 65536 && FPlatformTime::Seconds() - Start < BudgetSeconds)
+	while (Socket && Applier->Outbound.size() < 65536 && FPlatformTime::Seconds() - Start < Limit)
 	{
 		if (Stream.next(M))
 		{

@@ -60,8 +60,8 @@ const Mesh *pe_mesh(const GameObject &g) {
 struct PartScene {
   GameObject *bo = nullptr, *room = nullptr, *opening = nullptr;
 };
-PartScene pe_make(Editor &ed, const std::string &words, int method = 0) {
-  ed.init_headless(900, 600);
+PartScene pe_make(Editor &ed, const std::string &words, int method = 0, int width = 900, int height = 600) {
+  ed.init_headless(width, height);
   pe_empty_scene(ed);
   PartScene s;
   s.bo = ed.scene().create("Blockout");
@@ -2263,6 +2263,381 @@ static void tests_round987_surfaces() {
   });
 }
 
+static void tests_round1674_parts() {
+  test("1674 A disabled window keeps every array frame and pane, including one already inactive", [] {
+    Editor ed;
+    const PartScene s = pe_make(ed, "window single");
+    CHECK(s.opening != nullptr);
+    if (!s.opening) return;
+    auto *piece = s.opening->get<BlockoutPiece>();
+    s.opening->add<ArrayModifier>()->count = 2;
+    ed.mark_changed_for_test("Repeat window");
+    pe_built(ed);
+    auto frames = pe_parts(*s.opening, kPartKindFrame);
+    auto panes = pe_parts(*s.opening, kPartKindGlass);
+    CHECK(frames.size() == 2 && panes.size() == 2);
+    if (frames.size() != 2 || panes.size() != 2) return;
+    frames[0]->add<BevelModifier>()->width = 0.003f;
+    ed.mark_changed_for_test("Bevel both frames");
+    pe_built(ed);
+    const uint64_t inactive = panes[1]->id;
+    panes[1]->active = false;
+    std::vector<uint64_t> ids;
+    for (auto *part : pe_parts(*s.opening)) ids.push_back(part->id);
+    for (bool enabled : {false, true}) {
+      piece->enabled = enabled;
+      ed.mark_changed_for_test("Toggle window");
+      pe_built(ed);
+      CHECK(pe_parts(*s.opening).size() == ids.size());
+      for (uint64_t id : ids) {
+        auto *part = ed.scene().find(id);
+        CHECK(part && part->parent == s.opening && part->get<BlockoutLeaf>());
+        if (!part || !part->get<BlockoutLeaf>()) continue;
+        CHECK(part->active == (enabled && id != inactive));
+        CHECK(part->get<BlockoutLeaf>()->hidden == (!enabled && id != inactive));
+        if (part->get<BlockoutLeaf>()->kind == kPartKindFrame)
+          CHECK(part->get<BevelModifier>() && part->get<BevelModifier>()->width == 0.003f);
+      }
+    }
+    piece->glass = false;
+    ed.mark_changed_for_test("Remove glass");
+    pe_built(ed);
+    CHECK(pe_parts(*s.opening, kPartKindGlass).empty());
+    CHECK(pe_parts(*s.opening, kPartKindFrame).size() == 2);
+  });
+}
+
+// 1683. Compare each fitting's world pivot with the original translated by the room width
+// plus the gap. Count the shell's faces separately. Check editing spacing, undo and bake,
+// compose a window repeat with fit length, and rotate a door around the room's Y axis.
+// Oversized repeats and invalid steps must leave the source fittings usable.
+static GameObject *pe_array_part(const GameObject &opening, int kind, int copy) {
+  for (auto *part : pe_parts(opening, kind))
+    if (part->get<BlockoutLeaf>()->copy == copy) return part;
+  return nullptr;
+}
+
+static void tests_round1683_parts() {
+  test("1683 Inspector Array repeats a door and grid window with their cuts and keeps each fitting on undo", [] {
+    Editor ed;
+    const PartScene s = pe_make(ed, "door single", 0, 1500, 2200);
+    CHECK(s.opening && s.bo && pe_mesh(*s.bo));
+    if (!s.opening || !s.bo || !pe_mesh(*s.bo)) return;
+    ed.select_for_test(s.room->id, false);
+    ed.command("blockout add window grid");
+    GameObject *window = ed.active_object_for_test();
+    CHECK(window && window != s.opening && window->get<BlockoutPiece>());
+    if (!window || window == s.opening || !window->get<BlockoutPiece>()) return;
+    s.opening->get<BlockoutPiece>()->open_amount = 0.4f;
+    s.bo->set_local_euler({0, 35, 0});
+    s.bo->set_local_position({3, 1, -2});
+    GameObject *extra = ed.scene().create("Ordinary child", s.bo);
+    const uint64_t extra_id = extra->id, root_id = s.bo->id;
+    const uint64_t door_id = s.opening->id, window_id = window->id;
+    auto *frame = pe_part(*window, kPartKindFrame);
+    CHECK(frame != nullptr);
+    if (!frame) return;
+    frame->add<BevelModifier>()->width = 0.003f;
+    ed.mark_changed_for_test("Arrange room");
+    pe_built(ed);
+    const size_t faces = pe_mesh(*s.bo)->face_count();
+    const AABB bounds = pe_mesh(*s.bo)->bounds();
+    const float width = bounds.max.x - bounds.min.x;
+    CHECK(faces > 0 && width > 0);
+    const Vec3 world_step = s.bo->world_matrix().dir({width, 0, 0});
+    ed.select_for_test(root_id, false);
+    ed.record_buttons_for_test(true);
+    for (const char *label : {"Add Modifier", "menu:Array"}) {
+      pe_settle(ed);
+      Recti r;
+      const bool found = ed.button_rect_for_test(label, r);
+      CHECK(found);
+      if (!found) return;
+      pe_click(ed, r.x + r.w / 2, r.y + r.h / 2);
+    }
+    pe_built(ed);
+    ArrayModifier *array = s.bo->get<ArrayModifier>();
+    CHECK(array && array->count == 3);
+    if (!array) return;
+    CHECK(pe_mesh(*s.bo)->face_count() == faces);
+    const Mesh *shell = s.bo->evaluated_mesh();
+    CHECK(shell && shell->face_count() == 3 * faces);
+    std::vector<std::pair<uint64_t, Vec3>> locations;
+    for (auto *opening : {s.opening, window}) {
+      const int other = opening == window ? kPartKindGlass : kPartKindLeaf;
+      for (int kind : {int(kPartKindFrame), other}) {
+        CHECK(pe_parts(*opening, kind).size() == 3);
+        const auto *original = pe_array_part(*opening, kind, 0);
+        CHECK(original != nullptr);
+        if (!original) continue;
+        for (int copy = 0; copy < 3; ++copy) {
+          const auto *part = pe_array_part(*opening, kind, copy);
+          CHECK(part && part->active_in_hierarchy());
+          if (!part) continue;
+          const Vec3 expected = original->world_position() + world_step * (float)copy;
+          CHECK(length(part->world_position() - expected) < 1e-4f);
+          CHECK(length(part->world_matrix().dir({0, 0, 1}) - original->world_matrix().dir({0, 0, 1})) < 1e-4f);
+          if (opening == window && kind == kPartKindFrame)
+            CHECK(part->get<BevelModifier>() && part->get<BevelModifier>()->width == 0.003f);
+          locations.emplace_back(part->id, expected);
+        }
+      }
+    }
+    CHECK(locations.size() == 12);
+    CHECK(ed.scene().find_by_name("Ordinary child") == extra);
+    array->constant_offset = {0.5f, 0, 0};
+    ed.mark_changed_for_test("Space rooms");
+    pe_built(ed);
+    for (const auto &entry : locations) {
+      const auto *part = ed.scene().find(entry.first);
+      CHECK(part && part->get<BlockoutLeaf>());
+      if (!part || !part->get<BlockoutLeaf>()) continue;
+      const Vec3 gap = s.bo->world_matrix().dir({0.5f * part->get<BlockoutLeaf>()->copy, 0, 0});
+      CHECK(length(part->world_position() - entry.second - gap) < 1e-4f);
+    }
+    ed.command("undo");
+    pe_built(ed);
+    for (const auto &entry : locations) {
+      const auto *part = ed.scene().find(entry.first);
+      CHECK(part && length(part->world_position() - entry.second) < 1e-4f);
+    }
+    const std::string path = pe_scene_path(ed, "r1683_rooms.scene");
+    CHECK(fs::write_file(path, save_scene_text(ed.scene())));
+    ed.command("newscene");
+    CHECK(ed.open_scene_for_test(path));
+    for (int i = 0; i < 400 && !pe_find(ed, "Blockout"); ++i) ed.step_frame_headless();
+    pe_built(ed);
+    GameObject *root = ed.scene().find(root_id);
+    CHECK(root && root->get<ArrayModifier>() && ed.scene().find(extra_id));
+    if (!root) return;
+    for (const auto &entry : locations) {
+      const auto *part = ed.scene().find(entry.first);
+      CHECK(part && part->active_in_hierarchy() && length(part->world_position() - entry.second) < 1e-4f);
+    }
+    ed.select_for_test(root_id, false);
+    ed.command("blockout bake");
+    pe_built(ed);
+    root = ed.scene().find(root_id);
+    CHECK(root && root->get<BlockoutBaked>());
+    if (!root) return;
+    for (const auto &entry : locations) {
+      const auto *part = ed.scene().find(entry.first);
+      CHECK(part && part->parent == root && part->active_in_hierarchy() && length(part->world_position() - entry.second) < 1e-4f);
+    }
+    ed.select_for_test(root_id, false);
+    ed.command("blockout unbake");
+    pe_built(ed);
+    for (uint64_t id : {door_id, window_id}) {
+      auto *opening = ed.scene().find(id);
+      CHECK(opening && pe_parts(*opening).size() == 6);
+    }
+  });
+
+  test("1683 A fitted room Array repeats both windows and their materials, then removes only generated copies", [] {
+    Editor ed;
+    const PartScene s = pe_make(ed, "window grid 1 2 0.9");
+    CHECK(s.opening && s.bo);
+    if (!s.opening || !s.bo) return;
+    auto *inner = s.opening->add<ArrayModifier>();
+    inner->count = 2;
+    inner->relative_offset = {0, 0, 0};
+    inner->constant_offset = {1.5f, 0, 0};
+    const std::string path = ed.resolve_asset_path_for_test("Assets/R1683Glass.mat");
+    create_material_asset(*make_material("R1683Glass", Vec3(0.2f, 0.4f, 0.8f)), path);
+    s.opening->get<BlockoutPiece>()->material[kClassGlass] = path;
+    ed.mark_changed_for_test("Repeat window");
+    pe_built(ed);
+    const auto *base = pe_mesh(*s.bo);
+    CHECK(base && base->face_count() > 0);
+    if (!base) return;
+    const float spacing = base->bounds().max.x - base->bounds().min.x + 0.75f;
+    auto *outer = s.bo->add<ArrayModifier>();
+    outer->fit_type = 1;
+    outer->fit_length = spacing * 3.2f;
+    outer->constant_offset = {0.75f, 0, 0};
+    ed.mark_changed_for_test("Fit rooms");
+    pe_built(ed);
+    auto panes = pe_parts(*s.opening, kPartKindGlass);
+    CHECK(panes.size() == 6 && pe_parts(*s.opening, kPartKindFrame).size() == 6);
+    auto *first = pe_array_part(*s.opening, kPartKindGlass, 0);
+    auto *second = pe_array_part(*s.opening, kPartKindGlass, 1);
+    CHECK(first && second);
+    if (!first || !second) return;
+    const uint64_t first_id = first->id, second_id = second->id;
+    for (int room = 0; room < 3; ++room) {
+      for (int slot = 0; slot < 2; ++slot) {
+        auto *pane = pe_array_part(*s.opening, kPartKindGlass, 2 * room + slot);
+        CHECK(pane != nullptr);
+        if (!pane) continue;
+        const Vec3 expected = (slot ? second : first)->world_position() + Vec3(spacing * room, 0, 0);
+        CHECK(length(pane->world_position() - expected) < 1e-4f);
+        const auto *mr = pane->get<MeshRenderer>();
+        CHECK(mr && mr->materials.size() == 1 && mr->materials[0] && mr->materials[0]->asset_path == path);
+      }
+    }
+    outer->fit_length = spacing * 1.5f;
+    ed.mark_changed_for_test("Shorten room array");
+    pe_built(ed);
+    CHECK(pe_parts(*s.opening, kPartKindGlass).size() == 2);
+    CHECK(ed.scene().find(first_id) == first && ed.scene().find(second_id) == second);
+    outer->fit_length = spacing * 2.5f;
+    ed.mark_changed_for_test("Extend room array");
+    pe_built(ed);
+    CHECK(pe_parts(*s.opening, kPartKindGlass).size() == 4);
+    s.bo->remove_component(outer);
+    ed.mark_changed_for_test("Remove room array");
+    pe_built(ed);
+    CHECK(pe_parts(*s.opening, kPartKindGlass).size() == 2 && pe_parts(*s.opening, kPartKindFrame).size() == 2);
+    CHECK(ed.scene().find(first_id) == first && ed.scene().find(second_id) == second);
+  });
+
+  test("1683 Camera and Eye keep a room Array and its window fittings visible together", [] {
+    Editor ed;
+    const PartScene s = pe_make(ed, "window grid", 0, 1500, 2200);
+    CHECK(s.opening && s.bo);
+    if (!s.opening || !s.bo) return;
+    auto *array = s.bo->add<ArrayModifier>();
+    array->count = 3;
+    ed.mark_changed_for_test("Repeat rooms");
+    ed.select_for_test(s.bo->id, false);
+    ed.record_buttons_for_test(true);
+    pe_built(ed);
+    auto *frame = pe_array_part(*s.opening, kPartKindFrame, 0);
+    CHECK(frame && array->enabled && array->show_in_render);
+    if (!frame) return;
+    const uint64_t original_id = frame->id;
+    const size_t faces = pe_mesh(*s.bo)->face_count();
+    for (const char *button : {"room_array_render", "room_array_view"}) {
+      Recti rect;
+      const bool found = ed.button_rect_for_test(button, rect);
+      CHECK(found);
+      if (!found) return;
+      pe_click(ed, rect.x + rect.w / 2, rect.y + rect.h / 2);
+      pe_built(ed);
+      const bool shown = std::string(button) == "room_array_view";
+      CHECK(array->enabled == shown && array->show_in_render == shown);
+      const size_t copies = shown ? 3 : 1;
+      CHECK(pe_parts(*s.opening, kPartKindFrame).size() == copies);
+      CHECK(pe_parts(*s.opening, kPartKindGlass).size() == copies);
+      CHECK(ed.scene().find(original_id) == frame);
+      for (int view : {0, 1}) {
+        const Mesh *shell = s.bo->evaluated_mesh(view);
+        CHECK(shell && shell->face_count() == faces * copies);
+      }
+    }
+  });
+
+  test("1683 Shrinking a room Array keeps a prop attached to the last window in its world position", [] {
+    Editor ed;
+    const PartScene s = pe_make(ed, "window grid");
+    CHECK(s.opening && s.bo);
+    if (!s.opening || !s.bo) return;
+    s.bo->set_local_euler({0, 25, 0});
+    s.bo->set_local_position({5, 1, -3});
+    auto *array = s.bo->add<ArrayModifier>();
+    array->count = 3;
+    ed.mark_changed_for_test("Repeat rooms");
+    pe_built(ed);
+    auto *frame = pe_array_part(*s.opening, kPartKindFrame, 2);
+    CHECK(frame != nullptr);
+    if (!frame) return;
+    const uint64_t frame_id = frame->id;
+    auto *prop = ed.scene().create("Window sign", frame);
+    prop->set_local_position({0.1f, 0.4f, 0.2f});
+    prop->set_local_euler({0, 15, 0});
+    auto *label = ed.scene().create("Lettering", prop);
+    label->set_local_position({0.2f, 0.1f, 0});
+    ed.mark_changed_for_test("Attach sign");
+    pe_built(ed);
+    const uint64_t prop_id = prop->id, label_id = label->id;
+    const Mat4 world = prop->world_matrix();
+    const Vec3 label_world = label->world_position();
+    array->count = 2;
+    ed.mark_changed_for_test("Remove last room");
+    pe_built(ed);
+    CHECK(pe_parts(*s.opening, kPartKindFrame).size() == 2 && !ed.scene().find(frame_id));
+    auto *kept = ed.scene().find(prop_id);
+    auto *child = ed.scene().find(label_id);
+    CHECK(kept && child && child->parent == kept);
+    if (!kept || !child) return;
+    CHECK(kept->active_in_hierarchy() && child->active_in_hierarchy());
+    CHECK(length(kept->world_position() - world.translation()) < 1e-4f);
+    CHECK(length(kept->world_matrix().dir({0, 0, 1}) - world.dir({0, 0, 1})) < 1e-4f);
+    CHECK(length(child->world_position() - label_world) < 1e-4f);
+  });
+
+  test("1683 Radial copies leave a stretched or tilted opening intact until it can be rotated rigidly", [] {
+    Editor ed;
+    const PartScene s = pe_make(ed, "door single");
+    CHECK(s.opening && s.bo);
+    if (!s.opening || !s.bo) return;
+    auto *original = pe_array_part(*s.opening, kPartKindLeaf, 0);
+    CHECK(original != nullptr);
+    if (!original) return;
+    const uint64_t id = original->id;
+    auto *array = s.bo->add<ArrayModifier>();
+    array->mode = 1;
+    array->radial_axis = 1;
+    array->radial_angle = 360;
+    array->count = 4;
+    // Check the placement pass directly, before the normal editor walk can apply the scale.
+    s.opening->set_local_scale({2, 1, 1});
+    ed.blockout_sync_leaves_for_test();
+    CHECK(pe_parts(*s.opening, kPartKindLeaf).size() == 1 && pe_parts(*s.opening, kPartKindFrame).size() == 1);
+    CHECK(ed.scene().find(id) == original);
+    s.opening->set_local_scale({1, 1, 1});
+    const auto upright = s.opening->local().rotation;
+    s.opening->set_local_euler({20, 0, 0});
+    ed.blockout_sync_leaves_for_test();
+    CHECK(pe_parts(*s.opening, kPartKindLeaf).size() == 1 && pe_parts(*s.opening, kPartKindFrame).size() == 1);
+    CHECK(ed.scene().find(id) == original);
+    s.opening->set_local_rotation(upright);
+    ed.blockout_sync_leaves_for_test();
+    CHECK(pe_parts(*s.opening, kPartKindLeaf).size() == 4 && pe_parts(*s.opening, kPartKindFrame).size() == 4);
+    CHECK(ed.scene().find(id) == original);
+  });
+
+  test("1683 Radial rooms rotate door pivots and open leaves together and reject invalid or excessive repeats", [] {
+    Editor ed;
+    const PartScene s = pe_make(ed, "door single");
+    CHECK(s.opening && s.bo);
+    if (!s.opening || !s.bo) return;
+    s.opening->get<BlockoutPiece>()->open_amount = 0.6f;
+    auto *array = s.bo->add<ArrayModifier>();
+    array->mode = 1;
+    array->radial_axis = 1;
+    array->radial_angle = 360;
+    array->count = 4;
+    ed.mark_changed_for_test("Rotate rooms");
+    pe_built(ed);
+    auto *original = pe_array_part(*s.opening, kPartKindLeaf, 0);
+    CHECK(original && pe_parts(*s.opening, kPartKindLeaf).size() == 4);
+    if (!original) return;
+    const uint64_t original_id = original->id;
+    for (int i = 1; i < 4; ++i) {
+      const auto *leaf = pe_array_part(*s.opening, kPartKindLeaf, i);
+      CHECK(leaf != nullptr);
+      if (!leaf) continue;
+      const auto q = Quat::axis_angle({0, 1, 0}, i * 90.0f * kDeg2Rad);
+      CHECK(length(leaf->world_position() - q.rotate(original->world_position())) < 1e-4f);
+      CHECK(length(leaf->world_matrix().dir({0, 0, 1}) - q.rotate(original->world_matrix().dir({0, 0, 1}))) < 1e-4f);
+    }
+    array->mode = 0;
+    array->count = 257;
+    ed.mark_changed_for_test("Limit room copies");
+    pe_built(ed);
+    CHECK(pe_parts(*s.opening, kPartKindLeaf).size() == 1 && ed.scene().find(original_id) == original);
+    array->count = 3;
+    array->constant_offset.x = std::numeric_limits<float>::quiet_NaN();
+    ed.blockout_sync_leaves_for_test();
+    CHECK(pe_parts(*s.opening, kPartKindLeaf).size() == 1 && ed.scene().find(original_id) == original);
+    array->constant_offset.x = 0;
+    array->enabled = false;
+    ed.mark_changed_for_test("Hide room array");
+    pe_built(ed);
+    CHECK(pe_parts(*s.opening, kPartKindLeaf).size() == 1 && ed.scene().find(original_id) == original);
+  });
+}
 void tests_round992();
 
 void tests_round547() {
@@ -2276,5 +2651,7 @@ void tests_round547() {
   tests_round547_te();  // (the test engineer's block)
   tests_round547_review();
   tests_round571();
+  tests_round1674_parts();
+  tests_round1683_parts();
 }
 // r547-end

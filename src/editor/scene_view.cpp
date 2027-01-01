@@ -12,6 +12,10 @@
 #include "../scene/face_heal.h"
 #include "../scene/mesh_tools_loop.h"
 #include "editor.h"
+#include "raster_display.inl"
+#include "../scene/edge_path.h"
+#include "blockout_pick.h"
+#include "blockout_snap.h"
 #include "scene_splats.h"
 #include "ac123/overlay.h"
 #include "vg124/overlay.h"
@@ -169,6 +173,7 @@ void Editor::draw_scene_view(const Recti &r) {
   const bool piloting = piloted_camera() != nullptr;
   if (!piloting) {
     draw_scene_icons(view);
+  decal_preview(view);
     if (collaboration_ && collab_follow_) draw_collaboration_annotations(view);
     if (show_origins_) draw_origins(view);
     if (show_footprints_) draw_footprint_frames(view);
@@ -194,10 +199,6 @@ void Editor::draw_scene_view(const Recti &r) {
   draw_pilot_frame(view);
   knife_draw(view);
   draw_preview(view);
-  if (sketch_in_world()) {  // (round 324: not while the Draw tab draws on Paper)
-    sketch_bind_scene(view, scene_hovered_);  // (task 0233: the camera may have moved since the update)
-    sketch_draw(view);  // (task 0223: the sketch over the picture, under the gizmos)
-  }
   if (show_gizmos_ && !piloting) draw_gizmo(view);
   wp_draw(view);
   vp_draw(view);  // (task 0525)
@@ -234,10 +235,14 @@ void Editor::draw_scene_view(const Recti &r) {
       lines.push_back(strprintf("Objects   %zu / %zu", selection_.size(), scene_->object_count()));
       if (!selection_.empty()) lines.push_back(strprintf("Selected  %zu verts, %zu faces", verts, faces));
     }
-    lines.push_back(strprintf("Triangles %zu (%zu drawn)", scene_stats_.tris_submitted, scene_stats_.tris_rasterized));
-    lines.push_back(strprintf("Render    %.2f ms  (%d culled)", scene_stats_.ms_total, scene_stats_.objects_culled));
+    const bool measured = raster_display::measured(scene_stats_);
+    lines.push_back(raster_display::triangles(scene_stats_));
+    if (measured)
+      lines.push_back(strprintf("Render    %.2f ms  (%d culled)", scene_stats_.ms_total, scene_stats_.objects_culled));
+    else
+      lines.push_back(raster_display::objects(scene_stats_));
     lines.push_back(strprintf("Editor    %.0f fps (cap %s), frame %.1f ms", measured_fps_, max_fps_ ? std::to_string(max_fps_).c_str() : "none", frame_ms_));
-    if (shading_ == Shading::Shaded) lines.push_back(strprintf("Shading   %.2f ms (deferred PBR)", scene_stats_.ms_shade));
+    if (measured && shading_ == Shading::Shaded) lines.push_back(strprintf("Shading   %.2f ms (deferred PBR)", scene_stats_.ms_shade));
     int y = view.y + u.px(8);
     for (auto &l : lines) {
       u.canvas.text(u.font, view.x + u.px(11), y + 1, l, Color::hex(0x000000, 160));
@@ -289,8 +294,8 @@ std::pair<Editor::Drag, int> Editor::nav_drag_for_press() const {
   return {Drag::None, 0};
 }
 
-/* The Scene view's tools, in their order of precedence (the sketch tool first: while sketching the pen draws, over
- * gizmos and tools, task 0223; a pressed bone handle before the gizmo, task 0066; the Weight Paint brush, a running
+/* The Scene view's tools, in their order of precedence (a pressed bone handle before the gizmo, task 0066;
+ * the Weight Paint brush, a running
  * Push/Pull, the modal and transform operators, the focus pick, the auto-rig, the Knife, the Draw tools). True when one
  * of them owns the mouse this frame. */
 /* Round 472 (ADR 0126): the frame's solve ran before the windows were drawn; a tool of this view that moved an IK
@@ -306,8 +311,7 @@ void Editor::solve_after_tools(uint64_t transforms_before) {
 }
 
 bool Editor::scene_tool_updates(const Recti &view, bool busy) {
-  if (sketch_in_world()) sketch_bind_scene(view, scene_hovered_);  // (task 0233: the tool works in this view)
-  if (sketch_in_world() && sketch_update(view)) busy = true;
+  if (!busy && decal_pick(view)) return true;
   if (bone_handles_update(view)) busy = true;
   if (blockout_handles_update(view)) busy = true;  // (round 479: a Blockout piece's handle before the gizmo, as a bone's)
   if (trail_update(view)) busy = true;          // (task 0282: a trail's key dot, before the handles it hands over to)
@@ -1119,6 +1123,10 @@ bool Editor::gizmo_update(const Recti &view, bool before_play_solve) {
     GameObject *a = active_object();
     pivot = (a ? a : objs.back())->world_position();
   }
+  const bool blockout_selection = !eo && !co && !origin_edit_ && (drag_ == Drag::Gizmo || in.pressed[0]) &&
+                                  blockout_snap::selected(*scene_, selection_);
+  if (blockout_selection && !playing_ && drag_ != Drag::Gizmo && in.pressed[0] &&
+      u.hovered(blockout_snap::placement_bar(u, view, !last_op_hidden_ && obj_last_valid()))) return true;
   if (drag_ == Drag::Gizmo) pivot = gizmo_pivot_;
   Quat orient;
   GameObject *ref = eo ? eo : active_object();
@@ -1368,7 +1376,9 @@ bool Editor::gizmo_update(const Recti &view, bool before_play_solve) {
       }
       Vec3 delta = hit - gizmo_start_hit_;
       const bool surface = !eo && ctrl && (mods & platform::MOD_SHIFT) && !origin_edit_;
-      if (snap && !surface && !gizmo_vsnap_) {
+      const bool move_grid = blockout_selection ?
+          blockout_snap::movement(blockout_snap::mode(artist_project_), snap_, ctrl) == blockout_snap::MoveSnap::Grid : snap;
+      if (move_grid && !surface && !gizmo_vsnap_ && finite_bits(snap_move_) && snap_move_ > 0.0f) {
         /* Snap the delta in gizmo space (Unity increment snapping). */
         Vec3 local{dot(delta, axis[0]), dot(delta, axis[1]), dot(delta, axis[2])};
         for (int k = 0; k < 3; k++) local[k] = std::round(local[k] / snap_move_) * snap_move_;
@@ -1675,7 +1685,11 @@ void Editor::draw_gizmo(const Recti &view) {
     if (gizmo_axis_ <= H_MOVE_FREE) t = strprintf("Move  %.3f, %.3f, %.3f", gizmo_live_delta_.x, gizmo_live_delta_.y, gizmo_live_delta_.z);
     else if (gizmo_axis_ <= H_ROT_VIEW) t = strprintf("Rotate  %.1f deg", gizmo_live_angle_ * kRad2Deg);
     else t = strprintf("Scale  %.3f, %.3f, %.3f", gizmo_live_scale_.x, gizmo_live_scale_.y, gizmo_live_scale_.z);
-    if (snap_ || u.in.ctrl()) t += "  (snap)";
+    bool show_snap = snap_ || u.in.ctrl();
+    if (gizmo_axis_ <= H_MOVE_FREE && !edit_mode_ && !origin_edit_ && blockout_snap::selected(*scene_, selection_))
+      show_snap = gizmo_typed_.empty() && (gizmo_snap_shown_ ||
+          blockout_snap::movement(blockout_snap::mode(artist_project_), snap_, u.in.ctrl()) == blockout_snap::MoveSnap::Grid);
+    if (show_snap) t += "  (snap)";
     Recti tr{u.in.mx + u.px(16), u.in.my + u.px(16), u.font.text_width(t) + u.px(12), u.row_h()};
     u.frame(tr, Color::hex(0x1E1E1E, 220), 0, u.px(3));
     u.canvas.text(u.font, tr.x + u.px(6), tr.y + u.px(3), t, u.theme.text_bright);
@@ -2113,7 +2127,6 @@ void Editor::fill_last_op_settings(LastOp &L, const std::string &op) const {
   else if (op == "grid") { L.segments = grid_cols_; L.count = grid_rows_; }
   else if (op == "pipe") { L.amount = pipe_radius_; L.segments = pipe_sides_; }
   else if (op == "array") { L.count = array_count_; L.amount = array_spacing_; L.axis = array_axis_; }
-  else if (op == "sketch_box" || op == "sketch_cylinder") { L.size = last_op_size_; L.segments = 24; }  // (task 0225)
   else if (op == "taper") { L.amount = taper_distance_; L.amount2 = taper_scale_; }
   else if (op == "recess") { L.amount = recess_depth_; L.amount2 = recess_border_; }
   else if (op == "shell" || op == "thicken") L.amount = shell_thickness_;
@@ -2671,7 +2684,7 @@ int edit_op_group(const std::string &op) {
     if (op == o) return 4;
   for (const char *o : shading)
     if (op == o) return 5;
-  for (const char *o : {"grid", "pipe", "array", "taper", "recess"})
+  for (const char *o : {"grid", "pipe", "array", "taper", "recess", "edge_curve", "edge_copy"})
     if (op == o) return 6;
   return 7;
 }
@@ -2759,6 +2772,8 @@ const std::vector<EditOpInfo> &edit_op_table() {
        "Modeling Tools > Check: Z-Fighting lists them and removes the ones that can go.", ALL},
       {"grid", "Grid", "", "Cut each selected quad into a grid of Grid Columns x Grid Rows (neighbours are split to match).\n"
        "Click it for the helper: the wheel sets columns, Shift+wheel rows (Adjust Last Operation afterwards).", F},
+      {"edge_curve", "Edges to Curve", "", "Link a Poly curve to each selected edge chain or loop. Use it for Curve and Array modifiers.", E},
+      {"edge_copy", "Independent Curve", "", "Copy each selected edge chain or loop into a free-standing Poly curve.", E},
       {"pipe", "Pipe", "", "A round tube of Pipe Radius along the selected edges (a chain), or along wire edges drawn with the\n"
        "Polyline tool; capped at both ends. Helper: the mouse sets the radius, the wheel the sides.", V | E},
       {"array", "Array", "", "Repeat the selected faces Array Count times, Array Spacing apart along the selection's X / Y / Z\n"
@@ -2832,6 +2847,25 @@ void Editor::edit_tool(const std::string &op) {
     const char *mode = (i->elements & 4) ? "a face" : (i->elements & 2) ? "an edge" : "a vertex";
     const char *key = (i->elements & 4) ? "3" : (i->elements & 2) ? "2" : "1";
     Log::warn("%s is %s operation: press %s to switch modes", i->label, mode, key);
+    return;
+  }
+  if (op == "edge_curve" || op == "edge_copy") {
+    auto *source = edit_object();
+    if (!source || !source->mesh_filter() || !source->mesh_filter()->mesh) return;
+    const auto runs = edge_path::paths(**edit_mesh_ptr(), edge_sel_);
+    if (runs.empty()) {
+      Log::warn("Select unbranched, nonzero edge chains or loops of up to 4096 points each.");
+      return;
+    }
+    exit_edit_mode();
+    bool first = true;
+    for (const auto &run : runs) {
+      auto *path = edge_path::create(*scene_, *source, run, unique_object_name(source->name + " Path"), op == "edge_curve");
+      if (!path) continue;
+      select(path->id, first ? SEL_REPLACE : SEL_ADD);
+      first = false;
+    }
+    if (!first) mark_changed("Edges to Curve");
     return;
   }
   if (op == "push_pull") pushpull_begin();
@@ -3181,23 +3215,18 @@ void Editor::draw_game_view(const Recti &r) {
     game_guides_frame_ = frame;
     draw_camera_guides(*cam, frame);
   }
-  /* Task 0233: the sketch tool in the Game view - the pen draws in the game camera's perspective (Play stopped or
-   * paused: a running game takes the keys and the clicks). */
-  if (sketch_.active && !playing_ && sketch_in_world()) {
-    sketch_bind_game(img, *cam, *owner, v, p, u.hovered(img) && !u.any_popup_open());
-    sketch_update(img);
-    sketch_draw(img);
-  }
   if (game_stats_overlay_) {
     Recti box{view.right() - u.px(250), view.y + u.px(8), u.px(240), u.row_h() * 6 + u.px(10)};
     u.frame(box, Color::hex(0x101010, 200), 0, u.px(4));
     float ms = (float)t.ms();
     std::string lines[] = {"Statistics",
-                           strprintf("CPU: render %.2f ms  (%.0f FPS)", ms, ms > 0 ? 1000.0f / ms : 0.0f),
-                           strprintf("Tris: %zu  drawn: %zu", game_stats_.tris_submitted, game_stats_.tris_rasterized),
-                           strprintf("Objects: %d  culled: %d", game_stats_.objects_submitted, game_stats_.objects_culled),
+                           strprintf("CPU: view %.2f ms  (%.0f FPS)", ms, ms > 0 ? 1000.0f / ms : 0.0f),
+                           raster_display::triangles(game_stats_),
+                           raster_display::objects(game_stats_),
                            strprintf("Screen: %dx%d", view.w, view.h),
-                           strprintf("Threads: %s", raster_opt_.multithreaded ? "all cores" : "1")};
+                           raster_display::measured(game_stats_)
+                               ? strprintf("Threads: %s", raster_opt_.multithreaded ? "all cores" : "1")
+                               : "Raster timings unavailable"};
     for (int i = 0; i < 6; i++) u.canvas.text(u.font, box.x + u.px(8), box.y + u.px(5) + i * u.row_h(), lines[i], i == 0 ? u.theme.text_bright : u.theme.text);
   }
   if (playing_ && focused_ != WindowKind::Game) {
@@ -3403,7 +3432,7 @@ bool Editor::edit_op_redoable(const std::string &op) const {
   return op == "dimensions" || op == "extrude" || op == "inset" || op == "bevel" || op == "bridge" || op == "push_through" || op == "subdivide_edges" || op == "merge_distance" ||
          op == "loopcut" || op == "smooth" || op == "push_pull" || op == "poke" || op == "extrude_individual" ||
          op == "shrink_fatten" || op == "to_sphere" || op == "randomize" || op == "grid" || op == "pipe" || op == "array" || op == "taper" ||
-         op == "recess" || op == "shell" || op == "thicken" || op == "draft" || op == "sketch_box" || op == "sketch_cylinder" || op == "solve_mesh" ||
+         op == "recess" || op == "shell" || op == "thicken" || op == "draft" || op == "solve_mesh" ||
          is_looptools_op(op);
 }
 
@@ -3589,11 +3618,6 @@ void Editor::run_last_op(bool first) {
     vert_sel_.assign(m.vert_count(), 0);
     if (L.elem == EditElement::Edge) edge_sel_.clear();
   }
-  else if (op == "sketch_box" || op == "sketch_cylinder") {  // (task 0225: the whole mesh from its numbers)
-    sketch_build_mesh(op, m, L.size, L.segments);
-    vert_sel_.assign(m.vert_count(), 0);
-    face_sel_.assign(m.face_count(), 0);
-  }
   else if (op == "array") {
     Quat frame;
     if (!edit_selection_frame(frame)) frame = Quat();
@@ -3728,7 +3752,6 @@ void Editor::draw_last_op_panel(const Recti &view) {
       {"to_sphere", "To Sphere"},      {"randomize", "Randomize"},
       {"grid", "Grid"},                {"pipe", "Pipe"},
       {"array", "Array"},              {"taper", "Taper Extrude"},
-      {"sketch_box", "Box from Sketch"}, {"sketch_cylinder", "Cylinder / Cone from Sketch"},
       {"recess", "Recess / Plate"},   {"shell", "Shell"},
       {"thicken", "Thicken"},          {"draft", "Draft"},
       {"solve_mesh", "Solve Mesh"},
@@ -3739,7 +3762,7 @@ void Editor::draw_last_op_panel(const Recti &view) {
   std::string title = it == titles.end() ? L.op : it->second;
   const int rh = u.row_h(), pad = u.px(6), w = std::min(u.px(270), view.w - u.px(20));
   /* Rows: the operator's own fields, then Move, Along Normal, Orientation. */
-  int fields = is_looptools_op(L.op) ? looptools_f9_rows(L.op) : L.op == "bevel" || L.op == "sketch_cylinder" ? 4 : L.op == "push_pull" || L.op == "array" || L.op == "sketch_box" || L.op == "dimensions" ? 3 :
+  int fields = is_looptools_op(L.op) ? looptools_f9_rows(L.op) : L.op == "bevel" ? 4 : L.op == "push_pull" || L.op == "array" || L.op == "dimensions" ? 3 :
                L.op == "grid" || L.op == "pipe" || L.op == "taper" || L.op == "recess" || L.op == "solve_mesh" ? 2 : L.op == "randomize" ? 2 : L.op == "extrude" || L.op == "loopcut" || L.op == "smooth" ? 2 : L.op == "bridge" ? 4 : 1;
   int rows = last_op_open_ ? fields + (L.op == "offset_face" ? 0 : 3) + (L.message.empty() ? 0 : 1) : 0;
   const int body_h = rows * (rh + u.px(2)) + (rows ? pad : 0);
@@ -3870,17 +3893,6 @@ void Editor::draw_last_op_panel(const Recti &view) {
     fl("Distance", L.amount, 0.01f, -10000.0f, 10000.0f);
     fl("End Scale", L.amount2, 0.01f, 0.0f, 100.0f);
   }
-  else if (L.op == "sketch_box") {
-    fl("Length X", L.size.x, 0.01f, -10000.0f, 10000.0f);
-    fl("Length Y", L.size.y, 0.01f, -10000.0f, 10000.0f);
-    fl("Length Z", L.size.z, 0.01f, -10000.0f, 10000.0f);
-  }
-  else if (L.op == "sketch_cylinder") {
-    fl("Base Radius", L.size.x, 0.005f, 0.0001f, 10000.0f);
-    fl("Top Radius", L.size.z, 0.005f, 0.0f, 10000.0f);
-    fl("Height", L.size.y, 0.01f, 0.001f, 10000.0f);
-    ifield("Sides", L.segments, 3, 128);
-  }
   else if (L.op == "recess") {
     fl("Depth", L.amount, 0.005f, -10000.0f, 10000.0f);
     u.tooltip("Positive: pushed in (a recess). Negative: pulled out (a raised plate).");
@@ -3993,7 +4005,6 @@ void Editor::remember_last_op_settings() {
   else if (op == "grid") grid_cols_ = L.segments, grid_rows_ = L.count;
   else if (op == "pipe") pipe_radius_ = L.amount, pipe_sides_ = L.segments;
   else if (op == "array") array_count_ = L.count, array_spacing_ = L.amount, array_axis_ = L.axis;
-  else if (op == "sketch_box" || op == "sketch_cylinder") last_op_size_ = L.size;
   else if (op == "taper") taper_distance_ = L.amount, taper_scale_ = L.amount2;
   else if (op == "recess") recess_depth_ = L.amount, recess_border_ = L.amount2;
   else if (op == "shell" || op == "thicken") shell_thickness_ = L.amount;

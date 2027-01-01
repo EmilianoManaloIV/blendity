@@ -1,9 +1,9 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
-"""The Unity bridge's replay test (Tests/Editor/ReplayTests.cs) in two scratch projects, built-in and URP (rounds 376-381).
+"""The Unity bridge's replay test (Tests/Editor/ReplayTests.cs) in three scratch projects, built-in and URP (rounds 376-381).
 
     py run_replay_tests.py <Unity.exe> <a work folder> [<a project's Packages/manifest.json to take its packages from>]
 
-The built-in project is an avatar project - stand-ins of VRChat's avatar SDK types (VrcStandIns/Avatar: their documented
+The first project has no SDK. The second is an avatar project - stand-ins of VRChat's avatar SDK types (VrcStandIns/Avatar: their documented
 full names and fields) - and checks the Avatar Descriptor and PhysBone the bridge sets; the URP project is a world
 project (VrcStandIns/World) and checks its one Scene Descriptor, and that nothing of an avatar's is set. Each project's results go to <work>/<project>_results.xml and its log to <work>/<project>_test.log."""
 import json
@@ -39,6 +39,7 @@ REQUIRED_CASES = {
     'ColliderSetRejectsMalformedReplacementWithoutInstallingItsValidPrefix',
     'ColliderSetReplacesOneOwnerAndPreservesManualChildrenAcrossReplay',
     'ColliderSetRetiresMovedPartsAndPreservesManualContents',
+    'CompleteAtlasClearRejectsCorruptionAndReplaysOnce',
     'CompoundDoorwayReplaysAndRetiresOnlyOwnedCollision',
     'CopiedLinksCannotCompeteForAnIdOrMeshOnReconnect',
     'EnvironmentEditsValidateBeforeWritingAndRestoreTheLocalLook',
@@ -60,6 +61,10 @@ REQUIRED_CASES = {
     'RebindAfterInterruptedImportKeepsMeshComponentsAndLocalMaterials',
     'ReconnectPreservesBothUvChannelsMeshColliderAndLocalComponents',
     'RecordedSessionLeavesTheScene',
+    'ExplicitRequestsPreserveManualSdkComponentsOnTheSameObject',
+    'SavedPrefabReferencesKeepPlacementAndExcludeLinkedChildren',
+    'ReloadKeepsAtlasAlignedWithBothUvChannels',
+    'ManagedMeshesKeepIdentityAndOnlyUpdateExplicitFollowers',
     'RenderedMeshUsesNewLightmapChannelAfterInPlaceUpdate',
     'ReopenedProbeGroupAcceptsUpdatesOnlyWhenStillUnedited(False)',
     'ReopenedProbeGroupAcceptsUpdatesOnlyWhenStillUnedited(True)',
@@ -126,7 +131,7 @@ def run(unity, work, base_manifest):
     base = json.load(open(base_manifest))["dependencies"] if base_manifest else {}
     base.pop("com.blendity.livelink", None)
     results = {}
-    for name, urp in (("u376b", False), ("u376u", True)):
+    for name, urp in (("u1490plain", False), ("u376b", False), ("u376u", True)):
         proj = os.path.join(work, name)
         marker = os.path.join(proj, ".blendity-smoke-project")
         if os.path.exists(proj) and not os.path.isfile(marker):
@@ -139,8 +144,9 @@ def run(unity, work, base_manifest):
         shutil.rmtree(stubs, ignore_errors=True)
         if os.path.exists(stubs + ".meta"):
             os.remove(stubs + ".meta")
-        shutil.copytree(os.path.join(HERE, "VrcStandIns", "World" if urp else "Avatar"), stubs)
-        deps = dict(base)
+        if name != "u1490plain":
+            shutil.copytree(os.path.join(HERE, "VrcStandIns", "World" if urp else "Avatar"), stubs)
+        deps = {} if name == "u1490plain" else dict(base)
         deps["com.blendity.livelink"] = "file:" + PACKAGE
         with open(os.path.join(proj, "ProjectSettings", "ProjectVersion.txt"), encoding="utf-8-sig") as version:
             unity_2022 = version.readline().startswith("m_EditorVersion: 2022.3.")
@@ -157,7 +163,8 @@ def run(unity, work, base_manifest):
             subprocess.run([unity, "-batchmode", "-nographics", "-projectPath", proj,
                             "-executeMethod", "Blendity.Replay.ConfigureUrp.Run", "-quit",
                             "-logFile", os.path.join(work, name + "_pipeline.log")], check=True)
-        r = subprocess.run([unity, "-batchmode", "-nographics", "-projectPath", proj, "-runTests", "-testPlatform", "EditMode",
+        sdk = "none" if name == "u1490plain" else "world" if urp else "avatar"
+        r = subprocess.run([unity, "-blendityReplaySdk", sdk, "-batchmode", "-nographics", "-projectPath", proj, "-runTests", "-testPlatform", "EditMode",
                             "-testFilter", "Blendity.LiveLink.Tests.ReplayTests", "-testResults", out, "-logFile", os.path.join(work, name + "_test.log")], check=False)
         text = open(out, encoding="utf-8").read() if os.path.exists(out) else ""
         i = text.find("<test-run")

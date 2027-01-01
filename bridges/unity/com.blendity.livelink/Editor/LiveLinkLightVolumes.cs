@@ -80,6 +80,325 @@ namespace Blendity.LiveLink
             }
         }
 
+        // The scene stores exact component and texture references. Avoid editor instance IDs
+        // and transient render targets in the settings fingerprint across scene reloads.
+        [Serializable]
+        struct ReflectionSettings
+        {
+            public bool enabled, projection, hdr, dynamicObjects;
+            public Vector3 center, size;
+            public Color background;
+            public float intensity, blend, near, far, shadowDistance;
+            public int mode, refresh, slicing, clearFlags, importance, resolution, mask;
+
+            public ReflectionSettings(ReflectionProbe probe)
+            {
+                enabled = probe.enabled;
+                projection = probe.boxProjection;
+                hdr = probe.hdr;
+                dynamicObjects = probe.renderDynamicObjects;
+                center = probe.center;
+                size = probe.size;
+                background = probe.backgroundColor;
+                intensity = probe.intensity;
+                blend = probe.blendDistance;
+                near = probe.nearClipPlane;
+                far = probe.farClipPlane;
+                shadowDistance = probe.shadowDistance;
+                mode = (int)probe.mode;
+                refresh = (int)probe.refreshMode;
+                slicing = (int)probe.timeSlicingMode;
+                clearFlags = (int)probe.clearFlags;
+                importance = probe.importance;
+                resolution = probe.resolution;
+                mask = probe.cullingMask;
+            }
+        }
+
+        // Preserve the original signature for Unity captures and older scenes.
+        // Only an explicit source receipt can authorize replacing a delivered cube.
+        static bool ReceivedReflection(BlendityLink link) =>
+            link.LinkedReflectionStamp?.StartsWith("cube1:", StringComparison.Ordinal) == true;
+
+        static string ReflectionStamp(BlendityLink link, ReflectionProbe probe, bool received)
+        {
+            string settings = LightStamp(link.Id, JsonUtility.ToJson(new ReflectionSettings(probe)));
+            if (!received) return settings;
+            var cube = probe.customBakedTexture as Cubemap;
+            if (!cube || !cube.isReadable || cube.width > 128 || cube.format != TextureFormat.RGBAFloat)
+                return null;
+            string path = AssetDatabase.GetAssetPath(cube);
+            if (!path.StartsWith(ReflectionFolder, StringComparison.Ordinal) ||
+                AssetDatabase.LoadMainAssetAtPath(path) != cube) return null;
+            // A reference alone misses in-place edits, including unsaved mip edits.
+            using var bytes = new System.IO.MemoryStream();
+            using var writer = new System.IO.BinaryWriter(bytes);
+            for (int mip = 0; mip < cube.mipmapCount; ++mip)
+                for (int face = 0; face < 6; ++face)
+                    foreach (var c in cube.GetPixels((CubemapFace)face, mip))
+                    {
+                        writer.Write(c.r);
+                        writer.Write(c.g);
+                        writer.Write(c.b);
+                        writer.Write(c.a);
+                    }
+            using var hash = System.Security.Cryptography.SHA256.Create();
+            string pixels = Convert.ToBase64String(hash.ComputeHash(bytes.GetBuffer(), 0, (int)bytes.Length));
+            return "cube1:" + LightStamp(link.Id, settings + ":" + link.ProjectScope + ":" +
+                AssetDatabase.AssetPathToGUID(path) + ":" + cube.name + ":" + cube.width + ":" +
+                cube.filterMode + ":" + cube.wrapModeU + ":" + cube.wrapModeV + ":" + cube.wrapModeW +
+                ":" + cube.anisoLevel + ":" + cube.mipMapBias.ToString("R", System.Globalization.CultureInfo.InvariantCulture) +
+                ":" + pixels);
+        }
+
+        static bool ReflectionUnchanged(long id, BlendityLink link, ReflectionProbe probe)
+        {
+            if (!link || link.Id != id) return false;
+            if (!probe) return !link.LinkedReflectionProbe && string.IsNullOrEmpty(link.LinkedReflectionStamp);
+            return link.LinkedReflectionProbe == probe && link.LinkedReflectionBake == probe.bakedTexture &&
+                link.LinkedReflectionCustom == probe.customBakedTexture &&
+                link.LinkedReflectionStamp == ReflectionStamp(link, probe, ReceivedReflection(link));
+        }
+
+        bool CurrentReflectionOwner(GameObject go, out BlendityLink link)
+        {
+            link = go ? go.GetComponent<BlendityLink>() : null;
+            if (!link || !root || link.ArchivedByLink || link.HiddenHelper ||
+                link.gameObject.scene != UnityEngine.SceneManagement.SceneManager.GetActiveScene() ||
+                !link.transform.IsChildOf(root) || !Objects.TryGetValue(link.Id, out var owner) ||
+                owner != link.gameObject) return false;
+            if (scope != null && (!scope.Ready || link.ProjectScope != journal ||
+                !participants.Contains(link.Id) || omittedOwners.Contains(link.Id) ||
+                retired.Contains(link.Id) || Deleted(link.Id) || Unlinked(link.Id))) return false;
+            return true;
+        }
+
+        bool CurrentReflection(ReflectionProbe probe, out BlendityLink link)
+        {
+            link = null;
+            return probe && CurrentReflectionOwner(probe.gameObject, out link) &&
+                link.GetComponent<ReflectionProbe>() == probe;
+        }
+
+        bool CanLinkReflection(ReflectionProbe probe, out BlendityLink link)
+        {
+            return CurrentReflection(probe, out link) && !link.LinkedReflectionProbe &&
+                string.IsNullOrEmpty(link.LinkedReflectionStamp) &&
+                !link.LinkedReflectionBake && !link.LinkedReflectionCustom;
+        }
+
+        const string ReflectionFolder = "Assets/Blendity Live Link/Reflections/";
+
+        static bool CapturedReflection(ReflectionProbe probe)
+        {
+            return probe.mode == ReflectionProbeMode.Custom && probe.customBakedTexture is Cubemap &&
+                AssetDatabase.GetAssetPath(probe.customBakedTexture).StartsWith(ReflectionFolder, StringComparison.Ordinal);
+        }
+
+        // Blendity records +X, -X, +Y, -Y, +Z, -Z, top row first. The native
+        // Unity cubemap reader in unity_lighting_ui.cpp uses these same rows.
+        static Color[] CaptureFace(List<object> data, int size, int face)
+        {
+            var pixels = new Color[size * size];
+            int index = 3 * face * pixels.Length;
+            for (int i = 0; i < pixels.Length; ++i)
+                pixels[i] = new Color((float)(double)data[index++], (float)(double)data[index++],
+                                      (float)(double)data[index++], 1);
+            return pixels;
+        }
+
+        static bool MatchesCapture(Cubemap cube, List<object> data, int size)
+        {
+            if (!cube || cube.width != size || !cube.isReadable) return false;
+            for (int face = 0; face < 6; ++face)
+                if (!cube.GetPixels((CubemapFace)face).SequenceEqual(CaptureFace(data, size, face))) return false;
+            return true;
+        }
+
+        bool ReceiveReflectionCapture(long id, Dictionary<string, object> settings,
+                                      Dictionary<string, object> body)
+        {
+            if (scope == null || !receiver.Features.ContainsKey("lighting126") ||
+                !receiver.Features.ContainsKey("probes") || !LiveLinkStream.ValidReflectionCapture(body) ||
+                body.GetNumber("mode") != 0 || body.GetNumber("mask") != -1)
+                throw new FormatException("Unpaired or invalid reflection capture.");
+            var go = Objects[id];
+            if (!CurrentReflectionOwner(go, out var link) || !go.activeInHierarchy ||
+                EditorApplication.isPlayingOrWillChangePlaymode || EditorApplication.isCompiling ||
+                EditorApplication.isUpdating || Lightmapping.isRunning || previewOwner != null)
+                throw new FormatException("Reflection owner or lighting jobs changed.");
+            var probe = go.GetComponent<ReflectionProbe>();
+            if (!ReflectionUnchanged(id, link, probe) ||
+                (probe && (probe.bakedTexture || (probe.customBakedTexture && !ReceivedReflection(link)))))
+            {
+                LightingNotice = "Keeping local reflection settings or cubemap.";
+                return false;
+            }
+            int size = (int)body.GetNumber("resolution");
+            var data = body.GetDict("capture").GetList("data");
+            var previous = probe ? probe.customBakedTexture as Cubemap : null;
+            bool reuse = MatchesCapture(previous, data, size);
+            var cube = previous;
+            string path = null;
+            int undo = -1;
+            bool committed = false;
+            try
+            {
+                if (!reuse)
+                {
+                    cube = new Cubemap(size, TextureFormat.RGBAFloat, true) {
+                        name = "Blendity reflection " + id, wrapMode = TextureWrapMode.Clamp,
+                        filterMode = FilterMode.Trilinear
+                    };
+                    for (int face = 0; face < 6; ++face)
+                        cube.SetPixels(CaptureFace(data, size, face), (CubemapFace)face);
+                    cube.Apply(true, false);
+                    EnsureAssetFolder("Assets", "Blendity Live Link");
+                    EnsureAssetFolder("Assets/Blendity Live Link", "Reflections");
+                    path = AssetDatabase.GenerateUniqueAssetPath(ReflectionFolder + cube.name + ".asset");
+                    if (System.IO.File.Exists(path) || System.IO.File.Exists(path + ".meta") ||
+                        System.IO.Directory.Exists(path)) throw new FormatException("Reflection path already exists.");
+                    AssetDatabase.CreateAsset(cube, path);
+                    if (AssetDatabase.LoadMainAssetAtPath(path) != cube || !MatchesCapture(cube, data, size))
+                        throw new FormatException("Reflection asset did not retain its pixels.");
+                }
+                // Asset callbacks may have changed the active scene or the component.
+                if (!CurrentReflectionOwner(go, out var current) || current != link ||
+                    go.GetComponent<ReflectionProbe>() != probe || !ReflectionUnchanged(id, link, probe))
+                    throw new FormatException("Reflection owner changed during import.");
+                if (reuse && ReflectionSettingsMatch(probe, settings))
+                {
+                    LightingNotice = "Blendity reflection unchanged.";
+                    committed = true;
+                    return true;
+                }
+                Undo.IncrementCurrentGroup();
+                undo = Undo.GetCurrentGroup();
+                Undo.SetCurrentGroupName("Import Blendity reflection");
+                Undo.RegisterCompleteObjectUndo(link, "Import Blendity reflection");
+                if (probe) Undo.RegisterCompleteObjectUndo(probe, "Import Blendity reflection");
+                else Undo.AddComponent<ReflectionProbe>(go);
+                if (!OnReflectionProbe(settings, cube)) throw new FormatException("Could not bind reflection.");
+                Undo.CollapseUndoOperations(undo);
+                Undo.IncrementCurrentGroup();
+                committed = true;
+                LightingNotice = "Blendity reflection imported. Save the scene.";
+                return true;
+            }
+            catch (Exception error)
+            {
+                if (undo >= 0) Undo.RevertAllDownToGroup(undo);
+                LightingNotice = "Reflection import failed. " + error.Message;
+                return false;
+            }
+            finally
+            {
+                // The previous cube may have other users. Only discard this attempt's
+                // unique, uncommitted asset after reversing the component assignment.
+                if (!committed && !reuse && cube)
+                {
+                    if (!EditorUtility.IsPersistent(cube)) UnityEngine.Object.DestroyImmediate(cube);
+                    else if (path != null && AssetDatabase.LoadMainAssetAtPath(path) == cube &&
+                             (!go || !go.TryGetComponent<ReflectionProbe>(out var current) || current.customBakedTexture != cube))
+                        AssetDatabase.DeleteAsset(path);
+                }
+            }
+        }
+
+        bool CanCaptureReflection(ReflectionProbe probe, out BlendityLink link)
+        {
+            return CurrentReflection(probe, out link) && probe.isActiveAndEnabled &&
+                (probe.mode == ReflectionProbeMode.Baked || CapturedReflection(probe)) &&
+                ReflectionUnchanged(link.Id, link, probe) &&
+                !EditorApplication.isPlayingOrWillChangePlaymode && !EditorApplication.isCompiling &&
+                !EditorApplication.isUpdating && !Lightmapping.isRunning && previewOwner == null &&
+                SystemInfo.graphicsDeviceType != GraphicsDeviceType.Null;
+        }
+
+        public bool TryCaptureReflection(ReflectionProbe probe)
+        {
+            LightingNotice = "Select an unchanged linked baked probe and wait for lighting jobs to finish.";
+            if (!CanCaptureReflection(probe, out var link)) return false;
+            var previous = probe.bakedTexture;
+            var mode = probe.mode;
+            var custom = probe.customBakedTexture;
+            bool captured = false;
+            string createdPath = null;
+            try
+            {
+                EnsureAssetFolder("Assets", "Blendity Live Link");
+                EnsureAssetFolder("Assets/Blendity Live Link", "Reflections");
+                string path = AssetDatabase.GenerateUniqueAssetPath(ReflectionFolder + "Probe " +
+                    link.Id + (probe.hdr ? ".exr" : ".png"));
+                if (System.IO.File.Exists(path) || System.IO.File.Exists(path + ".meta")) return false;
+                Undo.RecordObjects(new UnityEngine.Object[] { probe, link }, "Capture linked reflection probe");
+                LightingNotice = "Capture failed. Check the reflection asset and Unity Console.";
+                if (!Lightmapping.BakeReflectionProbe(probe, path)) return false;
+                createdPath = path;
+                AssetDatabase.ImportAsset(path, ImportAssetOptions.ForceSynchronousImport);
+                var cube = AssetDatabase.LoadAssetAtPath<Cubemap>(path);
+                if (!cube || cube.width != probe.resolution) return false;
+                // Unity rebuilds bakedTexture from its lighting data on load. Custom mode
+                // serializes the standalone cubemap directly on the scene component.
+                // The capture API may also fill a transient baked slot that disappears on reload.
+                probe.bakedTexture = previous;
+                probe.mode = ReflectionProbeMode.Custom;
+                probe.customBakedTexture = cube;
+                if (probe.customBakedTexture != cube) return false;
+                EditorUtility.SetDirty(probe);
+                PrefabUtility.RecordPrefabInstancePropertyModifications(probe);
+                RecordReflection(link, probe);
+                captured = true;
+                LightingNotice = "Captured " + path + ". Save the scene.";
+                return true;
+            }
+            catch (Exception error)
+            {
+                LightingNotice = "Reflection capture failed. " + error.Message;
+                return false;
+            }
+            finally
+            {
+                if (!captured && probe)
+                {
+                    if (probe.mode != mode) probe.mode = mode;
+                    if (probe.customBakedTexture != custom) probe.customBakedTexture = custom;
+                    if (probe.bakedTexture != previous) probe.bakedTexture = previous;
+                }
+                // Only discard a newly created, successfully written but unusable capture.
+                if (!captured && createdPath != null && !AssetDatabase.DeleteAsset(createdPath))
+                    LightingNotice += " Check " + createdPath + " for an unused capture.";
+            }
+        }
+
+        public bool TryLinkReflection(ReflectionProbe probe)
+        {
+            if (!CanLinkReflection(probe, out var link)) return false;
+            // Keep the artist's current settings until the next source update. A local
+            // edit in the meantime still invalidates the saved fingerprint.
+            Undo.RecordObject(link, "Link reflection probe to Blendity");
+            RecordReflection(link, probe);
+            LightingNotice = "Probe linked. Reconnect to apply saved settings from Blendity.";
+            return true;
+        }
+
+        static void RecordReflection(BlendityLink link, ReflectionProbe probe, bool received = false)
+        {
+            string stamp = probe ? ReflectionStamp(link, probe, received) : null;
+            if (received && stamp == null) throw new FormatException("Missing received reflection asset.");
+            var bake = probe ? probe.bakedTexture : null;
+            var custom = probe ? probe.customBakedTexture : null;
+            if (link.LinkedReflectionProbe == probe && link.LinkedReflectionStamp == stamp &&
+                link.LinkedReflectionBake == bake && link.LinkedReflectionCustom == custom) return;
+            link.LinkedReflectionProbe = probe;
+            link.LinkedReflectionStamp = stamp;
+            link.LinkedReflectionBake = bake;
+            link.LinkedReflectionCustom = custom;
+            EditorUtility.SetDirty(link);
+            PrefabUtility.RecordPrefabInstancePropertyModifications(link);
+            EditorSceneManager.MarkSceneDirty(link.gameObject.scene);
+        }
+
         void ReceiveProbe(long id, ulong revision, Dictionary<string, object> body)
         {
             if (probeRevisions.TryGetValue(id, out ulong last) && revision <= last) return;
@@ -87,15 +406,12 @@ namespace Blendity.LiveLink
                 !ulong.TryParse(body.GetString("revision"), out ulong sourceRevision) || sourceRevision != revision)
                 throw new FormatException("probe identity");
             int kind = Photometry.Code(body, "kind", 1);
-            if (kind == 1 && Objects[id].TryGetComponent<ReflectionProbe>(out var local) && !StillLinked(id, local))
-            {
-                LightingNotice = "Keeping local reflection probe.";
-                return;
-            }
             if (body.GetBool("retire"))
             {
+                if (body.Get("capture") != null) throw new FormatException("Retired probe carries a capture.");
                 if (kind == 0) ForgetProbe(id);
-                else OnReflectionProbe(new Dictionary<string, object> { {"id", (double)id}, {"none", true} });
+                else if (!OnReflectionProbe(new Dictionary<string, object> { {"id", (double)id}, {"none", true} }))
+                    return;
                 probeRevisions[id] = revision;
                 return;
             }
@@ -104,7 +420,9 @@ namespace Blendity.LiveLink
             LightingRotation(body);
             Vector3 eye = LightingVector(body, "position");
             if (kind == 1)
-                ImportReflection(id, body, center, size, eye);
+            {
+                if (!ImportReflection(id, body, center, size, eye)) return;
+            }
             else
             {
                 DecodeSH(body, out var positions, out var sh);
@@ -478,7 +796,7 @@ namespace Blendity.LiveLink
             if (type == null)
             {
                 LastBakeRefusal = "VRC Light Volumes isn't in this project";
-                Debug.LogWarning("Blendity Live Link: a Light Volume bake came, and VRC Light Volumes isn't in this project - nothing written");
+                WarnVolumeBake(LastBakeRefusal);
                 return;
             }
             if (!SupportsVolumePackage())
@@ -499,8 +817,11 @@ namespace Blendity.LiveLink
                     : CheckBake(j, bin, v);
             if (why == null && string.IsNullOrEmpty(go.scene.path))
                 why = "save the Unity scene first (the package writes its bake beside the scene)";
-            if (why == null && Member(v, "LightVolumeManager") == null)
+            var manager = Member(v, "LightVolumeManager") as Component;
+            if (why == null && manager == null)
                 why = "the volume has no Light Volume Manager yet (the package's setup makes one: save the scene and send again)";
+            if (why == null && !CanPackScene(v, manager))
+                why = "open the saved scene with its own Light Volume Manager outside Play mode and reconnect";
             uint crc = (uint)(long)j.GetNumber("crc");
             // The CRC covers only the voxel bytes. Rotation is independent metadata
             // and can differ from the object's current pose (ADR 0097).
@@ -509,23 +830,221 @@ namespace Blendity.LiveLink
             {
                 BakesLanded[j.GetId("id")] = crc;  // (review 398: already there - a reconnect's resend writes nothing)
                 LastBakeRefusal = "";
+                lastVolumeBakeWarning = null;
+                if (!AtlasPacked(v, manager))
+                    QueueVolumeAtlas(v, manager);
                 return;
             }
             if (why != null)
             {
                 LastBakeRefusal = why;
-                Debug.LogWarning("Blendity Live Link: the Light Volume bake for " + go.name + " was refused: " + why);
+                WarnVolumeBake(why);
                 return;
             }
             try
             {
                 SaveBake(go, v, j, bin);
+                QueueVolumeAtlas(v, manager);
             }
             catch (Exception e)
             {
                 LastBakeRefusal = (e.InnerException ?? e).Message;
-                Debug.LogWarning("Blendity Live Link: the Light Volume bake for " + go.name + " wasn't saved (" + LastBakeRefusal + ")");
+                WarnVolumeBake(LastBakeRefusal);
             }
+        }
+
+        // SaveCustomProbesBaked writes one volume's textures. The package packs the
+        // manager's complete registry separately, as it does for Pack Light Volumes.
+        static readonly Dictionary<Component, Component> pendingVolumeAtlases = new Dictionary<Component, Component>();
+        static string lastAtlasWarning;
+        string lastVolumeBakeWarning;
+
+        void WarnVolumeBake(string reason)
+        {
+            if (lastVolumeBakeWarning == reason) return;
+            lastVolumeBakeWarning = reason;
+            Debug.LogWarning("Blendity Live Link: Light Volume bake refused (" + reason + "). Check the scene and reconnect.");
+        }
+
+        static bool CanPackScene(Component volume, Component manager)
+        {
+            if (volume == null || manager == null || EditorApplication.isPlayingOrWillChangePlaymode ||
+                BuildPipeline.isBuildingPlayer || Lightmapping.isRunning || PrefabStageUtility.GetCurrentPrefabStage() != null)
+                return false;
+            var scene = volume.gameObject.scene;
+            return scene.IsValid() && scene.isLoaded && scene.path.StartsWith("Assets/", StringComparison.Ordinal) &&
+                scene == manager.gameObject.scene && scene == UnityEngine.SceneManagement.SceneManager.GetActiveScene() &&
+                UnityEngine.SceneManagement.SceneManager.sceneCount == 1 && (Member(volume, "LightVolumeManager") as Component) == manager;
+        }
+
+        static bool HasVolumeAtlas(Component manager)
+        {
+            var atlas = Member(manager, "LightVolumeAtlasBase") as Texture;
+            return atlas != null && AssetDatabase.Contains(atlas);
+        }
+
+        // Earlier bridges only recorded the three input textures. A manager can
+        // still point to a previous atlas after a successful texture delivery.
+        static string AtlasReceipt(Component manager, string textureReceipt)
+        {
+            var atlas = Member(manager, "LightVolumeAtlasBase") as Texture;
+            string asset = AssetDatabase.GetAssetPath(atlas);
+            return "1\n" + GlobalObjectId.GetGlobalObjectIdSlow(manager) + "\n" +
+                AssetDatabase.AssetPathToGUID(asset) + "\n" + textureReceipt;
+        }
+
+        static bool AtlasPacked(Component volume, Component manager)
+        {
+            string path = LandedPath(volume);
+            return path.Length != 0 && !AtlasPending(volume) && HasVolumeAtlas(manager) &&
+                System.IO.File.Exists(path + ".packed") &&
+                System.IO.File.ReadAllText(path + ".packed") == AtlasReceipt(manager, System.IO.File.ReadAllText(path));
+        }
+
+        // A texture receipt and a packed atlas are separate commitments. Keep the
+        // CRC for backup deduplication even when packing fails or Unity reloads.
+        static bool AtlasPending(Component volume)
+        {
+            string path = LandedPath(volume);
+            return path.Length != 0 && System.IO.File.Exists(path + ".pending");
+        }
+
+        static void MarkAtlasPending(Component volume)
+        {
+            string path = LandedPath(volume);
+            if (path.Length == 0) return;
+            System.IO.Directory.CreateDirectory(System.IO.Path.GetDirectoryName(path));
+            System.IO.File.WriteAllText(path + ".pending", Guid.NewGuid().ToString("N"));
+        }
+
+        static void QueueVolumeAtlas(Component volume, Component manager)
+        {
+            if (!AtlasPending(volume)) MarkAtlasPending(volume);
+            if (pendingVolumeAtlases.Count == 0)
+                EditorApplication.delayCall += PackVolumeAtlases;
+            pendingVolumeAtlases[manager] = volume;
+        }
+
+        static void PackVolumeAtlases()
+        {
+            EditorApplication.delayCall -= PackVolumeAtlases;
+            var batch = pendingVolumeAtlases.ToArray();
+            pendingVolumeAtlases.Clear();
+            foreach (var entry in batch)
+            {
+                var manager = entry.Key;
+                var volume = entry.Value;
+                try
+                {
+                    if (!CanPackScene(volume, manager)) continue;
+                    PackVolumeAtlas(manager, volume);
+                }
+                catch (Exception e)
+                {
+                    WarnAtlas((e.InnerException ?? e).Message);
+                }
+            }
+        }
+
+        static void WarnAtlas(string reason)
+        {
+            if (lastAtlasWarning == reason) return;
+            lastAtlasWarning = reason;
+            Debug.LogWarning("Blendity Live Link: could not pack Light Volumes (" + reason +
+                "). Check the Light Volume Manager and reconnect.");
+        }
+
+        static void PackVolumeAtlas(Component manager, Component volume)
+        {
+            var backend = FindAnyType("VRCLightVolumes.LightVolumeManagerEditorBackend");
+            var signature = new[] { manager.GetType() };
+            var generate = backend?.GetMethod("GenerateAtlas", AnyStatic, null, signature, null);
+            var ready = backend?.GetMethod("CanGenerateAtlas", AnyStatic, null, signature, null);
+            var primary = backend?.GetMethod("GetPrimaryManager", AnyStatic, null, new[] { typeof(int).MakeByRefType() }, null);
+            if (!SupportsVolumePackage() || generate == null || ready == null || primary == null)
+                throw new InvalidOperationException("VRC Light Volumes 3.0.1 atlas API unavailable");
+            var count = new object[] { 0 };
+            if (primary.Invoke(null, count) as Component != manager || (int)count[0] != 1)
+                throw new InvalidOperationException("the scene needs exactly one Light Volume Manager");
+            var registered = Member(manager, "LightVolumeInstances") as Component[];
+            if (registered == null || !registered.Contains(volume) ||
+                registered.Any(v => v != null && v.gameObject.scene != manager.gameObject.scene))
+                throw new InvalidOperationException("check which volumes are registered with this scene's manager");
+            var args = new object[] { manager };
+            if (!Equals(ready.Invoke(null, args), true))
+                throw new InvalidOperationException("a registered volume is missing baked textures");
+            var generation = backend.GetField("_atlasGenerationVersion", AnyStatic);
+            var routine = backend.GetField("_atlasRoutine", AnyStatic);
+            if (generation == null || routine == null)
+                throw new InvalidOperationException("VRC Light Volumes 3.0.1 atlas status unavailable");
+            var receipts = new Dictionary<string, string>();
+            foreach (var item in registered)
+            {
+                if (item == null || !AtlasPending(item)) continue;
+                string path = LandedPath(item) + ".pending";
+                receipts[path] = System.IO.File.ReadAllText(path);
+            }
+            var previous = Member(manager, "LightVolumeAtlasBase") as Texture;
+            string previousFile = TextureFingerprint(previous);
+            generate.Invoke(null, args);
+            int started = (int)generation.GetValue(null);
+            // 3.0.1 saves the new base atlas on the update after the coroutine
+            // completes. An old atlas may still be assigned on a failed pack.
+            int persistenceUpdates = 0;
+            double deadline = 0;
+            double nextCheck = 0;
+            void Observe()
+            {
+                try
+                {
+                    if (!CanPackScene(volume, manager) || (int)generation.GetValue(null) != started)
+                    {
+                        EditorApplication.update -= Observe;
+                        return;
+                    }
+                    if (routine.GetValue(null) != null) return;
+                    double now = EditorApplication.timeSinceStartup;
+                    if (persistenceUpdates == 0) deadline = now + 30;
+                    if (++persistenceUpdates < 2 || now < nextCheck) return;
+                    nextCheck = now + 0.25;
+                    if (FinishedAtlasObservation(manager, previous, previousFile, receipts, now, deadline))
+                        EditorApplication.update -= Observe;
+                }
+                catch (Exception e)
+                {
+                    EditorApplication.update -= Observe;
+                    WarnAtlas((e.InnerException ?? e).Message);
+                }
+            }
+            EditorApplication.update += Observe;
+        }
+
+        // Unity may import the file several updates after the package finishes.
+        static bool FinishedAtlasObservation(Component manager, Texture previous, string previousFile,
+            Dictionary<string, string> receipts, double now, double deadline)
+        {
+            if (ConfirmAtlas(manager, previous, previousFile, receipts)) return true;
+            if (now < deadline) return false;
+            WarnAtlas("the new atlas was not saved");
+            return true;
+        }
+
+        static bool ConfirmAtlas(Component manager, Texture previous, string previousFile, Dictionary<string, string> receipts)
+        {
+            var atlas = Member(manager, "LightVolumeAtlasBase") as Texture;
+            if (!HasVolumeAtlas(manager) || (ReferenceEquals(atlas, previous) && TextureFingerprint(atlas) == previousFile))
+                return false;
+            foreach (var receipt in receipts)
+            {
+                if (!System.IO.File.Exists(receipt.Key) || System.IO.File.ReadAllText(receipt.Key) != receipt.Value)
+                    continue;
+                string path = receipt.Key.Substring(0, receipt.Key.Length - ".pending".Length);
+                if (!System.IO.File.Exists(path)) continue;
+                System.IO.File.WriteAllText(path + ".packed", AtlasReceipt(manager, System.IO.File.ReadAllText(path)));
+                System.IO.File.Delete(receipt.Key);
+            }
+            lastAtlasWarning = null;
+            return true;
         }
 
         /// <summary>Tests: why a bake would be refused, or null.</summary>
@@ -570,8 +1089,10 @@ namespace Blendity.LiveLink
             SetMember(v, "InvBakedRotation", Quaternion.Inverse(Rotation(j.GetFloats("rotation", 0, 0, 0, 1))));
             Refresh(v);
             LastBakeRefusal = "";
+            lastVolumeBakeWarning = null;
             uint crc = (uint)(long)j.GetNumber("crc");
             BakesLanded[j.GetId("id")] = crc;
+            MarkAtlasPending(v);
             RecordLanded(v, crc);
             Debug.Log("Blendity Live Link: " + go.name + "'s Light Volume baked in Blendity (" + r[0] + " x " + r[1] + " x " + r[2] + " voxels)");
         }
@@ -601,15 +1122,20 @@ namespace Blendity.LiveLink
 
         /* The textures as they are on disk: their sizes and times (re-check 398: Unity's own bake writes the same files under
          * the same GUID - a record of Blendity's bake only counts while the textures are the ones it wrote). */
+        static string TextureFingerprint(UnityEngine.Object tex)
+        {
+            string file = tex != null ? AssetDatabase.GetAssetPath(tex) : "";
+            var info = file.Length > 0 ? new System.IO.FileInfo(file) : null;
+            return info != null && info.Exists ? info.Length + "@" + info.LastWriteTimeUtc.Ticks : "-";
+        }
+
         static string Fingerprint(Component v)
         {
             var parts = new List<string>();
             for (int k = 0; k < 3; k++)
             {
                 var tex = Member(v, "Texture" + k) as UnityEngine.Object;
-                string file = tex != null ? AssetDatabase.GetAssetPath(tex) : "";
-                var info = file.Length > 0 ? new System.IO.FileInfo(file) : null;
-                parts.Add(info != null && info.Exists ? info.Length + "@" + info.LastWriteTimeUtc.Ticks : "-");
+                parts.Add(TextureFingerprint(tex));
             }
             return string.Join(",", parts);
         }

@@ -1,0 +1,16 @@
+# 1661 Refresh decal material previews
+- **Status:** in review
+- **Authorization:** Owner requested fidelity fixes and desktop testing.
+## Scope and acceptance
+GalleryMouse1653 UVFloor1660. On an already rendered Plane, GameObject > Decal > place > Project to UV > Bake shows a white floor until Open Recent reload. Fix stale resolved texture cache on generated and restored materials. Do not invalidate unrelated caches. Pin immediate texture samples after pre-resolution, changes and restoration including artist edits. Only src/editor/decal_editor.cpp, tests/test_decal_editor.cpp, changelog.d/1661-decal.md. Use 1661 filter. Scratch only, Hub tests desktop and Unity.
+
+## Outcome
+Material::textures in src/scene/material.cpp caches by version. In src/editor/decal_editor.cpp, composite and reconcile now call touch on the copied material after changing map paths. The 1661 case in tests/test_decal_editor.cpp resolves the original before clicking Project to UV and Bake, checks two image samples, edits roughness and checks removal. Hub owns builds, test execution and desktop verification.
+
+## Combined checks
+Full and Lite passed 154 assertions each across six filters in local-build/verification/audit1650. Independent source review approved with a possible slowdown resolving disconnected paths in Open Recent. The earlier test checked the bottom UV row against the top PNG colors. The correction verifies all four quadrants. Full was rebuilt with test_editor.cpp after the earlier filter selected zero tests. Linux evidence is split between linux1661-before-sampler-correction.log and linux1662.log. This is local verification. No PR.
+
+## Installed desktop verification
+Full B1B7A658 and Lite B7C9C600 passed installed smoke launches. Rollback 20261231-120124. Full > Hub > GalleryMouse1653 > UVFloor1660. Live Link stopped. Selected floor decal, switched to Wrapped Mesh and then Project to UV and Bake. Cleared selection. Both graphics visible immediately in Shaded without reopening. Save > Open Recent showed one DomeBaked and separate folder hints for same-name scenes. Unity correctly refused pairing over FreshAtlas1658. File > New Scene > Empty > Save UVFloor1661 > Connect > Review pairing with UVFloor1660. Eight objects, four meshes, zero retained. Top view showed both graphics and Plane had one Ground Decal material, no separate floor decal renderer. Atlas took 4092 ms including 3794 ms dependency scan. Saved and disconnected. Only wrapped dome tested in the VRChat client. No public uploads.
+## VRChat client follow-up
+Scratch VRCDecal1649 > UVFloor1661. Placed VRCWorld, saved and switched SDK tabs to refresh stale missing-descriptor warning. The SDK logged one ShowBuilders exception on tab detach (gallery1649.log line 6460). Zero Builder alerts. Windows Build & Test with one desktop client showed wrapped dome and UV floor simultaneously at spawn. Thin gold border indistinct at 512. No traversal claim or public upload. In Full > GalleryMouse1653 > UVFloor1660, doubled floor resolution twice to 2048 and saved while paired. Saved Unity renderer 1017490337 references Ground Decal 1052649180, whose main texture 586166448 is 2048 square. Another Ground Decal material also exists in the serialized scene. No deletion attempted.

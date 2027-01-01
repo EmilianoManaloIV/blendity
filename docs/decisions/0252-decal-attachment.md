@@ -1,0 +1,2 @@
+# 0252 Decal attachment and partial projection
+Retain the original authoring intent and save per-decal compatibility policy and surface anchor alongside it. Project all eligible surfaces before deciding which visible fragments can be composited. A wrapped fallback uses ordinary overlay geometry and requires preview approval. Uncertain reconstruction must not redirect the mark. Freeze stays independent. Save is the publication boundary.

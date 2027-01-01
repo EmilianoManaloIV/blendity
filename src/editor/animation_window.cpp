@@ -257,7 +257,8 @@ void Editor::anim_apply() {
   if (anim_.preview && root && clip) {
     anim_apply_held(*clip, *root, anim_.frame);  // (round 340: Preview holds as Play does - on 2s, 3s)
     solve_constraints(*scene_);
-    scene_dirty_ = true;
+    // Preview is temporary. Real edits, including recorded keys, go through mark_changed.
+    ui_.redraw = true;
   }
   /* What's shown, remembered for Record to tell an edit from the clip. Task 0206: only while Record is on - looking up
    * every animated number of a thousand objects each frame of playback cost more than playing them; Record turned on
@@ -317,8 +318,8 @@ void Editor::anim_set_preview(bool on) {
   anim_.saved_pose.clear();
   anim_.saved_values.clear();
   solve_constraints(*scene_);
-  stable_ = scene_->clone();  // (the next step's "before" is the scene's own pose, not the previewed one)
-  scene_dirty_ = true;
+  refresh_stable_scene();  // (the next step's "before" is the scene's own pose, not the previewed one)
+  ui_.redraw = true;
 }
 
 /* Another scene (New, Open): the objects the state names are gone; nothing to put back. */
@@ -787,7 +788,8 @@ void Editor::draw_anim_toolbar(const Recti &bar, GameObject *root) {
     return hit;
   };
   group(u.px(64 + 28 + 26 * 4 + 46 + 56 + 60) + u.px(3) * 7);  // (Preview, Record, the transport and the frame)
-  if (button(u.px(64), "Preview", anim_.preview, "Shows the clip at the playhead on the scene; turning it off puts the scene back.")) anim_set_preview(!anim_.preview);
+  if (button(u.px(64), "Preview", anim_.preview, "Shows the clip at the playhead on the scene; turning it off puts the scene back.",
+             "anim:Preview")) anim_set_preview(!anim_.preview);
   const Recti rec{x, y, u.px(28), bh};
   if (button(u.px(28), "", anim_.record, "Record (Unity's red button): changes to the animated objects become keys at the playhead.")) anim_toggle_record();
   u.canvas.fill_circle((float)(rec.x + rec.w / 2), (float)(rec.y + rec.h / 2), (float)u.px(5), anim_.record ? Color::hex(0xFF3B3B) : Color::hex(0x884444));
@@ -1431,7 +1433,7 @@ void Editor::draw_anim_ruler(const Recti &ruler, const Recti &sheet, float end, 
   u.canvas.pop_clip();
 }
 
-/* The rows: names on the left (missing objects in yellow; a group's ▸ unfolds its axes); in the Dopesheet their keys
+/* The rows: names on the left (missing objects in yellow; a group's Ã¢â€“Â¸ unfolds its axes); in the Dopesheet their keys
  * on the right - while a box is dragged, the keys it would take light up, and selected keys being dragged show where
  * they will land; in the Curves view a click on a name picks it to show (Ctrl+click adds). The wheel over them scrolls. */
 void Editor::draw_anim_rows(const AnimationClip &clip, GameObject *root, const Recti &list, const Recti &body, const Recti &sheet, int row_h, float end) {
@@ -1612,7 +1614,11 @@ void Editor::draw_animation_window(const Recti &r) {
     if (ui_.menu_item("Linear")) anim_set_interp(AnimLinear);
     if (ui_.menu_item("Constant")) anim_set_interp(AnimConstant);
     ui_.menu_separator();
-    if (ui_.menu_item("Delete Keys", "Del")) anim_delete_selected();
+    // Preserve the height and the position of the tangent fields on repeat edits.
+    if (ui_.button(ui_.popup_row(), "Delete Keys")) {
+      ui_.close_popups();
+      anim_delete_selected();
+    }
   });
   if (!u.hovered(r) || u.wants_keyboard()) return;
   if (in.key_pressed[platform::KEY_DELETE] || in.key_pressed[platform::KEY_BACKSPACE]) {

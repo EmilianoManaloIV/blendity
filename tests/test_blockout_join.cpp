@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
+// 1544: the old operation that absorbs pieces and merges shared faces is now explicit (--merge).
+// These tests cover that operation, including removal of the former owners. Editable joins use test_blockout_sections.
 // Snapping between Blockouts and joining Blockouts that touch (round 501, task 0485, ADR 0129's amendment): a moved Blockout, a moved
 // piece and a dragged face handle land on the other Blockouts' faces and corners; a Blockout whose result touches another's shows
 // "touches 'Name'" and a Join Blockouts button; `blockout join` moves the other Blockouts' pieces under one, each in its place in the world.
@@ -205,12 +207,12 @@ void tests_round501() {
     ed.select_for_test(left->id, false);
     r501_settle(ed, 3);
     Recti r;
-    CHECK(!ed.button_rect_for_test("Join Blockouts", r));  // (a 2.2 m slab and a 2 m slab with their faces 2.2 m apart)
+    CHECK(!ed.button_rect_for_test("Merge Touching", r));  // (a 2.2 m slab and a 2 m slab with their faces 2.2 m apart)
     CHECK(!ed.blockout_touches(*left, *right));
     right->set_world_position({2.1f, 0.0f, 0.0f});  // (Right's -X face at 1.1: the walls meet)
     r501_settle(ed, 3);
     CHECK(ed.blockout_touches(*left, *right) && ed.blockout_touches(*right, *left));
-    CHECK(ed.button_rect_for_test("Join Blockouts", r));
+    CHECK(ed.button_rect_for_test("Merge Touching", r));
     CHECK(ed.button_rect_for_test("shown:touches 'Right'", r));
     right->set_world_position({2.0f, 0.0f, 0.0f});  // (overlapping)
     r501_settle(ed, 3);
@@ -233,7 +235,7 @@ void tests_round501() {
     ed.mark_changed_for_test("test scene");
     r501_settle(ed, 3);
     const size_t steps = ed.undo_depth_for_test();
-    CHECK(r501_click_key(ed, "Join Blockouts"));
+    CHECK(r501_click_key(ed, "Merge Touching"));
     r501_settle(ed, 3);
     CHECK(r501_blockouts(ed) == 1);
     CHECK(ed.scene().find_by_name("Right") == nullptr);
@@ -274,7 +276,7 @@ void tests_round501() {
     ed.mark_changed_for_test("test scene");
     r501_settle(ed, 3);
     const size_t mark = r501_mark();
-    ed.command("blockout join Alpha Beta Gamma");
+    ed.command("blockout join --merge Alpha Beta Gamma");
     r501_settle(ed, 3);
     CHECK(r501_blockouts(ed) == 1 && r501_pieces(ed, *a) == 4);
     for (size_t i = 0; i < pieces.size(); i++) CHECK(r501_worst(before[i], r501_corners(*pieces[i])) < 1e-4f);
@@ -302,7 +304,7 @@ void tests_round501() {
     ed.mark_changed_for_test("test scene");
     r501_settle(ed, 3);
     const size_t mark = r501_mark();
-    ed.command("blockout join Alpha Beta");
+    ed.command("blockout join --merge Alpha Beta");
     r501_settle(ed, 3);
     CHECK(r501_blockouts(ed) == 1);
     CHECK(pb->get<BlockoutPiece>()->material[kClassSolid] == "Brick");
@@ -329,16 +331,16 @@ void tests_round501() {
     ed.mark_changed_for_test("test scene");
     r501_settle(ed, 3);
     size_t mark = r501_mark();
-    ed.command("blockout join Alpha Baked");
+    ed.command("blockout join --merge Alpha Baked");
     CHECK(r501_log_since(mark).find("Unbake first") != std::string::npos);
     CHECK(r501_blockouts(ed) == 3);
     mark = r501_mark();
     ed.select_for_test(far->id, false);
-    ed.command("blockout join");
+    ed.command("blockout join --merge");
     CHECK(r501_log_since(mark).find("touches no other") != std::string::npos);
     CHECK(r501_blockouts(ed) == 3);
     mark = r501_mark();
-    ed.command("blockout join Far");  // (a Blockout alone)
+    ed.command("blockout join --merge Far");  // (a Blockout alone)
     CHECK(r501_log_since(mark).find("two or more") != std::string::npos);
     CHECK(r501_blockouts(ed) == 3);
     /* A Blockout under the one it is joined with: the outer one's pieces cannot go under the inner one. */
@@ -347,7 +349,7 @@ void tests_round501() {
     r501_settle(ed, 3);
     mark = r501_mark();
     ed.select_for_test(b->id, false);
-    ed.command("blockout join Alpha");
+    ed.command("blockout join --merge Alpha");
     CHECK(r501_log_since(mark).find("Hierarchy") != std::string::npos);
     CHECK(r501_blockouts(ed) == 3);
     /* Named Blockouts that do not touch still join, and the log says they do not. */
@@ -355,7 +357,7 @@ void tests_round501() {
     r501_settle(ed, 3);
     mark = r501_mark();
     ed.select_for_test(a->id, false);
-    ed.command("blockout join Alpha Far");
+    ed.command("blockout join --merge Alpha Far");
     CHECK(r501_log_since(mark).find("did not touch") != std::string::npos);
     CHECK(r501_blockouts(ed) == 2 && ed.scene().find_by_name("Far") == nullptr);
   });
@@ -379,7 +381,7 @@ void tests_round501() {
     ed.select_for_test(a->id, false);
     r501_settle(ed, 3);
     CHECK(ed.blockout_join_available());
-    ed.command("blockout join");
+    ed.command("blockout join --merge");
     r501_settle(ed, 3);
     CHECK(r501_blockouts(ed) == 2 && r501_pieces(ed, *a) == 3 && ed.scene().find_by_name("Far") != nullptr);
   });
@@ -1210,7 +1212,7 @@ static void tests_round501_join() {
     ed.select_for_test(a.bo->id, false);
     r501_settle(ed, 2);
     const size_t steps = ed.undo_depth_for_test();
-    ed.command("blockout join Beta");
+    ed.command("blockout join --merge Beta");
     r501e_wait(ed);
     GameObject *alpha = ed.scene().find(alpha_id);
     CHECK(alpha && r501_blockouts(ed) == 1 && ed.scene().find_by_name("Beta") == nullptr);
@@ -1301,7 +1303,7 @@ static void tests_round501_join() {
       CHECK(ed.blockout_touches(*a.bo, *b.bo));
       ed.select_for_test(a.bo->id, false);
       r501_settle(ed, 2);
-      ed.command("blockout join Beta");
+      ed.command("blockout join --merge Beta");
       r501e_wait(ed);
       CHECK(r501_blockouts(ed) == 1 && r501e_pieces(*a.bo).size() == 4);
       const float moved = r501e_worst_boxes(before, pieces);
@@ -1340,7 +1342,7 @@ static void tests_round501_join() {
     const Vec3 centre_before = pt->world_position();
     ed.select_for_test(a->id, false);
     const size_t mark = r501_mark();
-    ed.command("blockout join Beta");
+    ed.command("blockout join --merge Beta");
     r501e_wait(ed);
     const std::string said = r501_log_since(mark);
     std::printf("    log: %s", said.c_str());
@@ -1374,7 +1376,7 @@ static void tests_round501_join() {
     const std::vector<std::vector<Vec3>> before = r501e_all_corners(straight);
     ed.select_for_test(a->id, false);
     const size_t mark = r501_mark();
-    ed.command("blockout join Beta");
+    ed.command("blockout join --merge Beta");
     r501e_wait(ed);
     const std::string said = r501_log_since(mark);
     std::printf("    log: %s", said.c_str());
@@ -1428,7 +1430,7 @@ static void tests_round501_join() {
     for (const R501Sample &s : samples) used.insert(s.material);
     CHECK(used.size() >= 5);  // (the check below has something to tell apart)
     const size_t mark = r501_mark();
-    ed.command("blockout join Beta");
+    ed.command("blockout join --merge Beta");
     r501e_wait(ed);
     const std::string said = r501_log_since(mark);
     std::printf("    log: %s", said.c_str());
@@ -1479,7 +1481,7 @@ static void tests_round501_join() {
       std::vector<R501Sample> samples = r501e_samples(*a), sb = r501e_samples(*b);
       samples.insert(samples.end(), sb.begin(), sb.end());
       const size_t mark = r501_mark();
-      ed.command("blockout join Beta");
+      ed.command("blockout join --merge Beta");
       r501e_wait(ed);
       const std::string said = r501_log_since(mark);
       const R501Found f = r501e_find(samples, *a);
@@ -1511,7 +1513,7 @@ static void tests_round501_join() {
     const std::vector<uint64_t> ids = r501e_ids(pieces), bos{a.bo->id, b.bo->id, c.bo->id};
     const std::vector<std::vector<Vec3>> before = r501e_all_corners(pieces);
     ed.select_for_test(a.bo->id, false);
-    ed.command("blockout join Beta Gamma");
+    ed.command("blockout join --merge Beta Gamma");
     r501e_wait(ed);
     GameObject *alpha = ed.scene().find(bos[0]);
     CHECK(alpha && r501_blockouts(ed) == 1 && r501e_pieces(*alpha).size() == 6);
@@ -1553,7 +1555,7 @@ static void tests_round501_join() {
     const std::vector<std::vector<Vec3>> before = r501e_all_corners(moving);
     const uint64_t deep_id = deep->id;
     ed.select_for_test(a->id, false);
-    ed.command("blockout join Beta Inner");
+    ed.command("blockout join --merge Beta Inner");
     r501e_wait(ed);
     CHECK(r501_blockouts(ed) == 1);
     CHECK(folder->parent == a && sub->parent == folder && deep->parent == sub && flat->parent == a && pi->parent == a);
@@ -1591,18 +1593,18 @@ static void tests_round501_join() {
     ed.select_for_test(a.bo->id, false);
     ed.select_for_test(c.bo->id, true);
     size_t mark = r501_mark();
-    ed.command("blockout join");
+    ed.command("blockout join --merge");
     CHECK(r501_log_since(mark).find("Unbake first") != std::string::npos);
     unchanged("baked in the selection");
     /* ... and by name. */
     ed.select_for_test(a.bo->id, false);
     mark = r501_mark();
-    ed.command("blockout join Beta Gamma");
+    ed.command("blockout join --merge Beta Gamma");
     CHECK(r501_log_since(mark).find("Unbake first") != std::string::npos);
     unchanged("baked by name");
     CHECK(ed.undo_depth_for_test() == depth);
     /* Names that are not Blockouts: nothing is joined, the scene is as it was. */
-    for (const char *line : {"blockout join Beta Nowhere", "blockout join Beta Cube"}) {
+    for (const char *line : {"blockout join --merge Beta Nowhere", "blockout join --merge Beta Cube"}) {
       mark = r501_mark();
       ed.command(line);
       const std::string said = r501_log_since(mark);
@@ -1613,11 +1615,11 @@ static void tests_round501_join() {
     /* Nothing selected, or a plain mesh: asks for Blockouts. */
     ed.clear_selection_for_test();
     mark = r501_mark();
-    ed.command("blockout join");
+    ed.command("blockout join --merge");
     CHECK(r501_log_since(mark).find("select the Blockouts to join") != std::string::npos);
     ed.select_for_test(cube->id, false);
     mark = r501_mark();
-    ed.command("blockout join");
+    ed.command("blockout join --merge");
     CHECK(r501_log_since(mark).find("select the Blockouts to join") != std::string::npos);
     unchanged("nothing selected");
     CHECK(ed.undo_depth_for_test() == depth);
@@ -1627,7 +1629,7 @@ static void tests_round501_join() {
     r501_settle(ed, 3);
     CHECK(ed.playing_for_test());
     mark = r501_mark();
-    ed.command("blockout join Beta");
+    ed.command("blockout join --merge Beta");
     CHECK(r501_log_since(mark).find("leave Play mode first") != std::string::npos);
     CHECK(r501_blockouts(ed) == 2);
     CHECK(!ed.blockout_join_available());
@@ -1649,7 +1651,7 @@ static void tests_round501_join() {
       r501e_wait(ed);
       ed.select_for_test(cube->id, false);
       const size_t depth = ed.undo_depth_for_test();
-      ed.command("blockout join Alpha Beta");
+      ed.command("blockout join --merge Alpha Beta");
       r501e_wait(ed);
       CHECK(r501_blockouts(ed) == 1 && ed.scene().find_by_name("Alpha") && ed.scene().find_by_name("Beta") == nullptr && ed.scene().find_by_name("Cube"));
       CHECK(ed.undo_depth_for_test() == depth + 1);
@@ -1662,7 +1664,7 @@ static void tests_round501_join() {
       ed.mark_changed_for_test("test scene");
       r501e_wait(ed);
       ed.select_for_test(a.bo->id, false);
-      ed.command("blockout join Beta_Shell");  // (Beta's piece named: its Blockout)
+      ed.command("blockout join --merge Beta_Shell");  // (Beta's piece named: its Blockout)
       r501e_wait(ed);
       CHECK(r501_blockouts(ed) == 1 && ed.scene().find_by_name("Beta") == nullptr);
     }
@@ -1675,7 +1677,7 @@ static void tests_round501_join() {
       r501e_wait(ed);
       ed.select_for_test(a.shell->id, false);
       ed.select_for_test(b.shell->id, true);  // (Beta's piece last: Beta is the active, Alpha joins it)
-      ed.command("blockout join");
+      ed.command("blockout join --merge");
       r501e_wait(ed);
       CHECK(r501_blockouts(ed) == 1 && ed.scene().find_by_name("Beta") != nullptr && ed.scene().find_by_name("Alpha") == nullptr);
       CHECK(ed.scene().find_by_name("Beta") && r501e_pieces(*ed.scene().find_by_name("Beta")).size() == 4);
@@ -1690,7 +1692,7 @@ static void tests_round501_join() {
       r501e_wait(ed);
       ed.select_for_test(a.bo->id, false);
       const size_t mark = r501_mark();
-      ed.command("blockout join Beta Beta Alpha");
+      ed.command("blockout join --merge Beta Beta Alpha");
       r501e_wait(ed);
       CHECK(r501_blockouts(ed) == 1 && r501e_pieces(*ed.scene().find_by_name("Alpha")).size() == 4);
       CHECK(r501_log_since(mark).find("Joined 1 Blockout into 'Alpha'") != std::string::npos);
@@ -1757,7 +1759,7 @@ static void tests_round501_ui_and_edges() {
       ed.mark_changed_for_test("move");
       ed.select_for_test(left->id, false);
       const bool touches = ed.blockout_touches(*left, *right), back = ed.blockout_touches(*right, *left);
-      const bool button = r501e_has_button(ed, "Join Blockouts"), text = r501e_has_button(ed, "shown:touches 'Right'");
+      const bool button = r501e_has_button(ed, "Merge Touching"), text = r501e_has_button(ed, "shown:touches 'Right'");
       std::printf("    %-22s touches %d / %d, button %d, text %d\n", g.what, (int)touches, (int)back, (int)button, (int)text);
       CHECK(touches == g.touches && back == g.touches && button == g.touches && text == g.touches);
       ed.select_for_test(right->id, false);
@@ -1831,36 +1833,36 @@ static void tests_round501_ui_and_edges() {
     CHECK(r501e_has_button(ed, "shown:touches 'Right'"));
   });
 
-  test("blockout join (te): clicking the Join Blockouts button joins the selected Blockout with what touches it as one undo step, the row is gone after, and a selected piece shows no button but joins by the command", [] {
+  test("blockout join (te): clicking the Merge Touching button joins the selected Blockout with what touches it as one undo step, the row is gone after, and a selected piece shows no button but joins by the command", [] {
     Editor ed;
     GameObject *left, *right, *sa, *sb;
     r501_pair(ed, left, right, sa, sb, 1500, 2200);
     right->set_world_position({2.1f, 0, 0});
     ed.mark_changed_for_test("test scene");
     ed.select_for_test(sa->id, false);  // (a piece: the Blockout's Inspector is not showing)
-    CHECK(!r501e_has_button(ed, "Join Blockouts"));
+    CHECK(!r501e_has_button(ed, "Merge Touching"));
     CHECK(ed.blockout_join_available());
     ed.select_for_test(right->id, false);
     r501_settle(ed, 3);
     const size_t steps = ed.undo_depth_for_test();
-    CHECK(r501_click_key(ed, "Join Blockouts"));
+    CHECK(r501_click_key(ed, "Merge Touching"));
     r501e_wait(ed);
     GameObject *now = ed.scene().find_by_name("Right");
     CHECK(now && r501_blockouts(ed) == 1 && ed.scene().find_by_name("Left") == nullptr && r501e_pieces(*now).size() == 2);  // (the selected one takes the other)
     CHECK(ed.undo_depth_for_test() == steps + 1);
-    CHECK(!r501e_has_button(ed, "Join Blockouts") && !r501e_has_button(ed, "shown:touches 'Left'"));
+    CHECK(!r501e_has_button(ed, "Merge Touching") && !r501e_has_button(ed, "shown:touches 'Left'"));
     CHECK(now && r501e_mesh(*now) && r501e_problem(*r501e_mesh(*now)).empty());
     ed.command("undo");
     r501e_wait(ed);
     CHECK(r501_blockouts(ed) == 2 && ed.scene().find_by_name("Left") && ed.scene().find_by_name("Right"));
     /* A piece selected: the command joins its Blockout with what touches it. */
     ed.select_for_test(ed.scene().find_by_name("SlabA")->id, false);
-    ed.command("blockout join");
+    ed.command("blockout join --merge");
     r501e_wait(ed);
     CHECK(r501_blockouts(ed) == 1);
   });
 
-  test("blockout join (te): the Mesh menu's Join Blockouts is on for two Blockouts or one that touches another, off for one alone and in Play, says why, and a click joins", [] {
+  test("blockout join (te): the Mesh menu's Merge Touching is on for two Blockouts or one that touches another, off for one alone and in Play, says why, and a click joins", [] {
     Editor ed;
     GameObject *left, *right, *sa, *sb;
     r501_pair(ed, left, right, sa, sb, 1600, 1000);
@@ -1873,9 +1875,9 @@ static void tests_round501_ui_and_edges() {
     size_t depth = ed.undo_depth_for_test();
     CHECK(r501e_menu(ed, {"menubar:Mesh"}));
     r501_settle(ed, 2);
-    const std::string off = r501e_tooltip(ed, "menu:Join Blockouts");
+    const std::string off = r501e_tooltip(ed, "menu:Merge Touching");
     Recti row;
-    CHECK(ed.button_rect_for_test("menu:Join Blockouts", row));
+    CHECK(ed.button_rect_for_test("menu:Merge Touching", row));
     std::printf("    off, tooltip: '%.60s'\n", off.c_str());
     CHECK(off.rfind("Off: select two or more Blockouts", 0) == 0);  // (the Draw submenu's tooltip is filed under the previous row's rect: see test_blockout.cpp's finding for Unbake)
     r501e_click(ed, row.x + row.w / 2, row.y + row.h / 2);
@@ -1888,11 +1890,11 @@ static void tests_round501_ui_and_edges() {
     CHECK(ed.blockout_join_available());
     CHECK(r501e_menu(ed, {"menubar:Mesh"}));
     r501_settle(ed, 2);
-    const std::string on = r501e_tooltip(ed, "menu:Join Blockouts");
+    const std::string on = r501e_tooltip(ed, "menu:Merge Touching");
     std::printf("    on, tooltip: '%.60s'\n", on.c_str());
     CHECK(on.rfind("The selected Blockouts", 0) == 0);
     const size_t mark = r501_mark();
-    CHECK(ed.button_rect_for_test("menu:Join Blockouts", row));
+    CHECK(ed.button_rect_for_test("menu:Merge Touching", row));
     r501e_click(ed, row.x + row.w / 2, row.y + row.h / 2);
     r501e_wait(ed);
     CHECK(r501_blockouts(ed) == 1 && ed.undo_depth_for_test() == depth + 1);
@@ -1906,7 +1908,7 @@ static void tests_round501_ui_and_edges() {
     r501_settle(ed, 3);
     CHECK(ed.blockout_join_available());
     depth = ed.undo_depth_for_test();
-    CHECK(r501e_menu(ed, {"menubar:Mesh", "menu:Join Blockouts"}));
+    CHECK(r501e_menu(ed, {"menubar:Mesh", "menu:Merge Touching"}));
     r501e_wait(ed);
     CHECK(r501_blockouts(ed) == 1 && ed.undo_depth_for_test() == depth + 1);
     /* Play: off. */
@@ -1935,7 +1937,7 @@ static void tests_round501_ui_and_edges() {
       const Mesh before = *r501e_mesh(*a.bo);
       ed.select_for_test(a.bo->id, false);
       const size_t mark = r501_mark();
-      ed.command("blockout join Empty");
+      ed.command("blockout join --merge Empty");
       r501e_wait(ed);
       CHECK(r501_blockouts(ed) == 1 && ed.scene().find_by_name("Empty") == nullptr && r501e_pieces(*a.bo).size() == 3);
       CHECK(r501e_mesh(*a.bo) && r501e_same_mesh(before, *r501e_mesh(*a.bo)));
@@ -1952,7 +1954,7 @@ static void tests_round501_ui_and_edges() {
       ed.mark_changed_for_test("test scene");
       r501e_wait(ed);
       ed.select_for_test(empty->id, false);
-      ed.command("blockout join Beta");
+      ed.command("blockout join --merge Beta");
       r501e_wait(ed);
       GameObject *alpha = ed.scene().find_by_name("Alpha");
       CHECK(alpha && r501_blockouts(ed) == 1 && r501e_pieces(*alpha).size() == 2);
@@ -1976,7 +1978,7 @@ static void tests_round501_ui_and_edges() {
     for (GameObject *p : r501e_pieces(*b.bo)) pieces.push_back(p);
     const std::vector<std::vector<Vec3>> before = r501e_all_corners(pieces);
     ed.select_for_test(a.bo->id, false);
-    ed.command("blockout join Beta");
+    ed.command("blockout join --merge Beta");
     r501e_wait(ed);
     CHECK(r501_blockouts(ed) == 1 && r501e_pieces(*a.bo).size() == 6);
     CHECK(off->parent == a.bo && hidden->parent == a.bo && !off->get<BlockoutPiece>()->enabled && !hidden->active);
@@ -2019,7 +2021,7 @@ static void tests_round501_ui_and_edges() {
           expect.push_back(r501e_solid(*b, p));
         }
     ed.select_for_test(a->id, false);
-    ed.command("blockout join Beta");
+    ed.command("blockout join --merge Beta");
     r501e_wait(ed);
     CHECK(r501_blockouts(ed) == 1 && mp->parent == a && source->parent == nullptr && source->world_position().y == 40.0f);
     size_t wrong = 0;
@@ -2042,7 +2044,7 @@ static void tests_round501_ui_and_edges() {
       const std::vector<std::vector<Vec3>> before = r501e_all_corners(pieces);
       CHECK(ed.blockout_touches(*a, *b));
       ed.select_for_test(a->id, false);
-      ed.command("blockout join Beta");
+      ed.command("blockout join --merge Beta");
       r501e_wait(ed);
       const float moved = r501e_worst_boxes(before, pieces);
       const Mesh *m = r501e_mesh(*a);
@@ -2071,7 +2073,7 @@ static void tests_round501_ui_and_edges() {
       r501_settle(ed, 3);
       ed.select_for_test(a.bo->id, false);
       const size_t mark = r501_mark();
-      ed.command("blockout join Beta");
+      ed.command("blockout join --merge Beta");
       r501e_wait(ed);
       const std::string said = r501_log_since(mark);
       GameObject *alpha = ed.scene().find(alpha_id);
@@ -2106,7 +2108,7 @@ static void tests_round501_ui_and_edges() {
     const uint64_t alpha_id = a.bo->id, beta_id = b.bo->id;
     ed.select_for_test(a.bo->id, false);
     const size_t mark = r501_mark();
-    ed.command("blockout join Beta");
+    ed.command("blockout join --merge Beta");
     r501e_wait(ed);
     r501_settle(ed, 3);
     GameObject *alpha = ed.scene().find(alpha_id);
@@ -2143,7 +2145,7 @@ static void tests_round501_ui_and_edges() {
     const std::vector<uint64_t> ids = r501e_ids(pieces);
     const std::vector<std::vector<Vec3>> before = r501e_all_corners(pieces);
     ed.select_for_test(a.bo->id, false);
-    ed.command("blockout join Beta");
+    ed.command("blockout join --merge Beta");
     ed.command("undo");  // (no wait: the build the join started is running or has landed)
     r501e_wait(ed);
     GameObject *alpha = ed.scene().find(alpha_id), *beta = ed.scene().find(beta_id);
@@ -2212,7 +2214,7 @@ static void tests_round501_second() {
         r501_settle(ed, 3);
         const Mat4 before = w->world_matrix();
         const std::vector<Vec3> corners = r501_corners(*w);
-        ed.command("blockout join Alpha, Beta");
+        ed.command("blockout join --merge Alpha, Beta");
         r501_settle(ed, 3);
         CHECK(r501_blockouts(ed) == 1 && w->parent == a);
         CHECK(r501_matrix_diff(before, w->world_matrix()) < 1e-4f);  // (the same solid: the same matrix, so every probe point inside it is inside it still)
@@ -2246,7 +2248,7 @@ static void tests_round501_second() {
       std::vector<GameObject *> ps{pb, room, ball};
       std::vector<std::vector<Vec3>> before;
       for (GameObject *p : ps) before.push_back(r501_corners(*p));
-      ed.command("blockout join Alpha, Beta");
+      ed.command("blockout join --merge Alpha, Beta");
       r501_settle(ed, 3);
       CHECK(r501_blockouts(ed) == 1);
       for (size_t i = 0; i < ps.size(); i++) CHECK(r501_worst(before[i], r501_corners(*ps[i])) < 1e-4f * std::max(1.0f, c.parent));
@@ -2276,7 +2278,7 @@ static void tests_round501_second() {
     r501_settle(ed, 3);
     const std::vector<Vec3> before = r501_corners(*square);
     const size_t mark = r501_mark();
-    ed.command("blockout join Alpha, Beta");
+    ed.command("blockout join --merge Alpha, Beta");
     r501_settle(ed, 3);
     CHECK(r501_blockouts(ed) == 1);
     CHECK(r501_worst(before, r501_corners(*square)) < 1e-4f && r501_scale_is(*square, Vec3(1.0f)));
@@ -2298,14 +2300,14 @@ static void tests_round501_second() {
     r501_settle(ed, 3);
     a->set_local_scale(Vec3(0.0f, 1.0f, 1.0f));
     size_t mark = r501_mark();
-    ed.command("blockout join Alpha, Beta");
+    ed.command("blockout join --merge Alpha, Beta");
     CHECK(r501_log_since(mark).find("zero or not finite") != std::string::npos);
     CHECK(r501_blockouts(ed) == 2);
     a->set_local_scale(Vec3(1.0f));
     const std::vector<Vec3> before = r501_corners(*good);
     bad->set_local_position(Vec3(std::nanf(""), 0.0f, 0.0f));
     mark = r501_mark();
-    ed.command("blockout join Alpha, Beta");
+    ed.command("blockout join --merge Alpha, Beta");
     r501_settle(ed, 3);
     CHECK(r501_blockouts(ed) == 1 && good->parent == a && bad->parent == a);
     CHECK(r501_worst(before, r501_corners(*good)) < 1e-4f);
@@ -2327,12 +2329,12 @@ static void tests_round501_second() {
     ed.command("create Cube");
     ed.command("edit face");
     size_t mark = r501_mark();
-    ed.command("blockout join Alpha, Beta");
+    ed.command("blockout join --merge Alpha, Beta");
     CHECK(r501_log_since(mark).find("Edit Mode") != std::string::npos);
     CHECK(r501_blockouts(ed) == 2);
     ed.command("edit off");
     mark = r501_mark();
-    ed.command("blockout join Alpha, Beta");
+    ed.command("blockout join --merge Alpha, Beta");
     r501_settle(ed, 3);
     CHECK(r501_blockouts(ed) == 1);
     CHECK(r501_log_since(mark).find("Collider") != std::string::npos);
@@ -2352,10 +2354,10 @@ static void tests_round501_second() {
     r501_box(ed, *c, "PC", {0, 0, 0}, {2, 2, 2});
     ed.mark_changed_for_test("test scene");
     r501_settle(ed, 3);
-    ed.command("blockout join Blockout, Blockout (1)");
+    ed.command("blockout join --merge Blockout, Blockout (1)");
     r501_settle(ed, 3);
     CHECK(r501_blockouts(ed) == 2 && ed.scene().find_by_name("Blockout (1)") == nullptr);
-    ed.command("blockout join Blockout Gamma");  // (the old, space-separated form)
+    ed.command("blockout join --merge Blockout Gamma");  // (the old, space-separated form)
     r501_settle(ed, 3);
     CHECK(r501_blockouts(ed) == 1);
   });
@@ -2391,7 +2393,7 @@ static void tests_round501_second() {
     r501_settle(ed, 2);
     ed.select_for_test(room->id, false);
     const size_t mark = r501_mark();
-    ed.command("blockout join");
+    ed.command("blockout join --merge");
     CHECK(r501_log_since(mark).find("touches no other") != std::string::npos);  // (the one-selected join does not swallow what stands inside)
     CHECK(r501_blockouts(ed) == 3);
   });
@@ -2470,7 +2472,7 @@ static void tests_round501_second() {
     CHECK(cmds.size() == 4);
     bool touching_before_join = false;
     for (const std::string &cmd : cmds) {
-      if (cmd == "blockout join") {
+      if (cmd == "blockout join --merge") {
         std::vector<GameObject *> all;
         ed.scene().for_each([&](GameObject &g) {
           if (g.get<Blockout>()) all.push_back(&g);

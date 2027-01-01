@@ -86,9 +86,10 @@ void test_a126_probes_1201() {
     CHECK(LightVolumeSH::from_bytes(raw, unity.res, decoded, why));
     CHECK(raw.size() == 2 * 13 * sizeof(float));
     if (decoded.count() != 2 || decoded.l0.size() != 2) return;
-    CHECK(decoded.l0[0] == Vec3(4, 5, 6) && decoded.l0[1] == Vec3(1, 2, 3));
-    CHECK(decoded.l1r[0] == Vec3(-0.25f, 0.5f, 0.75f));
-    CHECK(decoded.validity[0] == 1 && decoded.validity[1] == 0);
+    // The package consumes these arrays directly, without the glTF transform's X reflection.
+    CHECK(decoded.l0[0] == Vec3(1, 2, 3) && decoded.l0[1] == Vec3(4, 5, 6));
+    CHECK(decoded.l1r[0] == Vec3(0.25f, 0.5f, 0.75f));
+    CHECK(decoded.validity[0] == 0 && decoded.validity[1] == 1);
     CHECK(decoded.checksum() == crc32(raw));
   });
 

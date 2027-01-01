@@ -88,12 +88,20 @@ static bool has_arg(int argc, char **argv, const char *a) {
   return false;
 }
 
+static constexpr char kOrigin[] = "--blendity-launcher-dir=";
+
+std::string take_launcher_dir(int &argc, char **argv) {
+  if (argc < 2 || !starts_with(argv[argc - 1], kOrigin)) return {};
+  return argv[--argc] + (sizeof(kOrigin) - 1);
+}
+
 /* Runs the full build in `dir` with these arguments in place of this program: its exit code (Windows: started and
  * waited for, so a script or a file association sees it finish; elsewhere exec, the same process). */
 static int start_full(const std::string &dir, int argc, char **argv) {
   std::vector<std::string> args = {fs::join(dir, full_program_name())};
   for (int i = 1; i < argc; i++)
     if (std::strcmp(argv[i], "--libs") != 0) args.push_back(argv[i]);
+  args.push_back(kOrigin + fs::executable_dir());
 #ifdef _WIN32
   const int code = sys::run_program(args);
   return code == -1 ? -1 : std::max(code, 0);  // (-1: it didn't start: run this one)
@@ -106,7 +114,8 @@ static int start_full(const std::string &dir, int argc, char **argv) {
 #endif
 }
 
-int hand_over(int argc, char **argv) {
+int hand_over(int argc, char **argv, const std::string &launcher_dir) {
+  if (kFull) g_status.launcher_dir = launcher_dir;
   for (int i = 0; i < argc; i++) g_status.args.push_back(argv[i]);
   g_status.full = kFull;
   if (has_arg(argc, argv, "--probe")) return 0;  // (the libraries loaded, or this would never have started)

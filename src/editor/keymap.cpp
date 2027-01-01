@@ -101,7 +101,7 @@ KeyChord parse_chord(const std::string &text_in) {
 
 /* ------------------------------------------------------------ actions */
 
-enum ActCtx { CTX_GLOBAL = 0, CTX_EDIT = 1, CTX_SCENE = 2, CTX_SCENE_EDIT = 3, CTX_DRAW = 4, CTX_BOARD = 5 };  // (CTX_BOARD: the pointer over the reference board, task 0299)  // (CTX_DRAW: the pointer over the Draw tab's pad, round 319)
+enum ActCtx { CTX_GLOBAL = 0, CTX_EDIT = 1, CTX_SCENE = 2, CTX_SCENE_EDIT = 3, CTX_BOARD = 5 };  // CTX_BOARD: the pointer over the reference board
 
 const std::vector<ShortcutAction> &shortcut_actions() {
   static const std::vector<ShortcutAction> acts = {
@@ -215,22 +215,6 @@ const std::vector<ShortcutAction> &shortcut_actions() {
       {"draw.circle", "Draw Circle", "Draw", CTX_SCENE},
       {"draw.arc", "Draw Arc", "Draw", CTX_SCENE},
       {"draw.polygon", "Draw Polygon", "Draw", CTX_SCENE},
-      {"draw.sketch", "Open Draw Tab", "Draw", CTX_SCENE},
-      {"draw.hide_ui", "Draw Tab: Hide the Tools", "Draw", CTX_DRAW},  // (round 319: SketchBook's Tab)
-      {"draw.fit", "Draw Tab: Fit to the Tab", "Draw", CTX_DRAW},
-      {"draw.flip", "Draw Tab: Flip Canvas", "Draw", CTX_DRAW},
-      {"draw.brush", "Draw Tab: the Last Brush", "Draw", CTX_DRAW},  // (round 320: SketchBook's B, E, [ ])
-      {"draw.eraser", "Draw Tab: Eraser", "Draw", CTX_DRAW},
-      {"draw.smaller", "Draw Tab: Brush Smaller", "Draw", CTX_DRAW},
-      {"draw.larger", "Draw Tab: Brush Larger", "Draw", CTX_DRAW},
-      {"draw.fainter", "Draw Tab: Brush Fainter", "Draw", CTX_DRAW},
-      {"draw.stronger", "Draw Tab: Brush Stronger", "Draw", CTX_DRAW},
-      {"draw.zoom_in", "Draw Tab: Zoom In", "Draw", CTX_DRAW},  // (task 0303: a pen display's dial and keys - Photoshop's view keys)
-      {"draw.zoom_out", "Draw Tab: Zoom Out", "Draw", CTX_DRAW},
-      {"draw.zoom_actual", "Draw Tab: Zoom 100%", "Draw", CTX_DRAW},
-      {"draw.turn_left", "Draw Tab: Turn Left", "Draw", CTX_DRAW},
-      {"draw.turn_right", "Draw Tab: Turn Right", "Draw", CTX_DRAW},
-      {"draw.turn_reset", "Draw Tab: Upright", "Draw", CTX_DRAW},
       {"board.zoom_in", "Board: Zoom In", "Board", CTX_BOARD},
       {"board.zoom_out", "Board: Zoom Out", "Board", CTX_BOARD},
       {"board.delete", "Board: Delete", "Board", CTX_BOARD},  // (task 0299: PureRef's keys over the board)
@@ -311,8 +295,6 @@ static void common_bindings(Keymap &k) {
   b("object.move_to_view", {"Ctrl+Alt+F"});
   b("edit.rename", {"F2"});
   b("tool.room", {"Shift+R"});  // (round 479: no other action has it in any preset)
-  b("draw.hide_ui", {"Tab"});  // (round 319: over the Draw tab's pad only - its context comes first there)
-  b("draw.fit", {"Home", "Ctrl+0"});  // (Ctrl+0: Photoshop's Fit on Screen)
   b("board.delete", {"Delete", "Backspace"});  // (over the reference board only: its context comes first there)
   b("board.duplicate", {"Ctrl+D"});
   b("board.select_all", {"Ctrl+A"});
@@ -321,20 +303,8 @@ static void common_bindings(Keymap &k) {
   b("board.frame", {"F"});
   b("board.front", {"Ctrl+]"});
   b("board.back", {"Ctrl+["});
-  b("draw.zoom_in", {"Ctrl+=", "Ctrl+Shift+="});  // (task 0303: Ctrl++ on a US keyboard is Ctrl+Shift+=; the dial's default pair)
-  b("draw.zoom_out", {"Ctrl+-"});
-  b("draw.zoom_actual", {"Ctrl+1"});
-  b("draw.turn_left", {"4"});  // (Krita's canvas keys: a dial or an express key can send them)
-  b("draw.turn_right", {"6"});
-  b("draw.turn_reset", {"5"});
   b("board.zoom_in", {"Ctrl+=", "Ctrl+Shift+="});
   b("board.zoom_out", {"Ctrl+-"});
-  b("draw.brush", {"B"});
-  b("draw.eraser", {"E"});
-  b("draw.smaller", {"["});
-  b("draw.larger", {"]"});
-  b("draw.fainter", {"Shift+["});
-  b("draw.stronger", {"Shift+]"});
   b("brush.smaller", {"["});  // (task 0261: Photoshop's, Substance's and Blender's size keys, in every preset)
   b("brush.larger", {"]"});
   const char *wins[] = {"window.scene", "window.game", "window.inspector", "window.hierarchy", "window.project",
@@ -587,9 +557,9 @@ Keymap keymap_preset(const std::string &name, bool blender_transform_keys) {
 
 /* Two actions clash when a chord is bound to both and their contexts can be active together. */
 static bool contexts_overlap(int a, int b) {
-  /* A window's own keys (the Draw tab's pad, the reference board) are looked at first while the pointer is over it:
+  /* The reference board's keys come first while the pointer is over it:
    * they shadow the rest there by design, and clash only among themselves. */
-  if (a == CTX_DRAW || b == CTX_DRAW || a == CTX_BOARD || b == CTX_BOARD) return a == b;
+  if (a == CTX_BOARD || b == CTX_BOARD) return a == b;
   if (a == CTX_GLOBAL || b == CTX_GLOBAL) return true;
   if (a == b) return true;
   /* Edit (anywhere in Edit Mode) overlaps Scene-Edit; Scene overlaps Scene-Edit. */
@@ -652,7 +622,15 @@ std::string Editor::shortcut_text(const std::string &id) const {
   return chord_text(it->second[0]);
 }
 
+static bool retired_draw_binding(const std::string &id) {
+  if (!starts_with(id, "draw.")) return false;
+  for (const auto &action : shortcut_actions())
+    if (id == action.id) return false;
+  return true;
+}
+
 void Editor::set_binding(const std::string &id, const std::vector<KeyChord> &chords) {
+  if (retired_draw_binding(id)) return Log::warn("Keymap: no such action '%s'", id.c_str());
   keymap_overrides_[id] = chords;
   rebuild_keymap();
 }
@@ -772,7 +750,8 @@ void Editor::parse_keymap_overrides(const std::string &text) {
     if (b == std::string::npos) b = text.size();
     const std::string item = text.substr(a, b - a);
     const size_t eq = item.find('=');
-    if (eq != std::string::npos) {
+    const std::string id = item.substr(0, eq);
+    if (eq != std::string::npos && id != "edit.ai_prompt" && !retired_draw_binding(id)) {
       std::vector<KeyChord> chords;
       size_t p = eq + 1;
       while (p <= item.size()) {
@@ -782,32 +761,21 @@ void Editor::parse_keymap_overrides(const std::string &text) {
         if (c.key) chords.push_back(c);
         p = q + 1;
       }
-      keymap_overrides_[item.substr(0, eq)] = chords;
+      keymap_overrides_[id] = chords;
     }
     a = b + 1;
   }
   rebuild_keymap();
 }
 
-/* The Draw tab's and the reference board's own actions (rounds 319-323): -1 when `id` isn't one of theirs, else whether
- * it was taken (a stroke or a drag under way takes it and does nothing, so it never reaches the views behind). Undo and Redo over the
- * board are the board's own. */
+/* Undo and Redo over the reference board are the board's own. */
 Editor::UndoTarget Editor::undo_target() {
   if (board_has_mouse()) return UndoTarget::Board;
-  if (draw_source_ == 2) {
-    const WindowKind under = wheel_window_at(ui_.in.mx, ui_.in.my);
-    if (under == WindowKind::Draw || under == WindowKind::Layers) return UndoTarget::Paper;
-  }
   return edit_window_has_mouse() ? UndoTarget::Image : UndoTarget::Scene;
 }
 
 int Editor::window_action(const std::string &id) {
   static const std::map<std::string, std::string> kCommands = {
-      {"draw.hide_ui", "draw tools toggle"}, {"draw.fit", "draw view fit"}, {"draw.flip", "draw view flip"},
-      {"draw.zoom_in", "draw view in"}, {"draw.zoom_out", "draw view out"}, {"draw.zoom_actual", "draw view actual"},
-      {"draw.turn_left", "draw view turn -15"}, {"draw.turn_right", "draw view turn 15"}, {"draw.turn_reset", "draw view upright"},
-      {"draw.brush", "sketch brush last"}, {"draw.eraser", "sketch brush Eraser"}, {"draw.smaller", "sketch brush smaller"},
-      {"draw.larger", "sketch brush larger"}, {"draw.fainter", "sketch brush fainter"}, {"draw.stronger", "sketch brush stronger"},
       {"board.delete", "board delete"}, {"board.duplicate", "board duplicate"}, {"board.select_all", "board select all"},
       {"board.paste", "board paste"}, {"board.fit", "board fit"}, {"board.frame", "board frame"}, {"board.front", "board front"},
       {"board.back", "board back"}, {"board.zoom_in", "board in"}, {"board.zoom_out", "board out"}};
@@ -822,11 +790,8 @@ int Editor::window_action(const std::string &id) {
   }
   const auto it = kCommands.find(id);
   if (it == kCommands.end()) return -1;
-  const bool board = id.compare(0, 6, "board.") == 0;
-  if (board && board_drag_) return 1;  // (a drag holds the items: the key is held, doing nothing - review 322)
-  if (!board && id != "draw.hide_ui" && pad_busy()) return 1;  // (a stroke under way: its view and brush stay; the key is held)
-  if (id == "draw.brush" || id == "draw.eraser") draw_pad_pick(id == "draw.eraser");
-  else run_console_command(it->second);
+  if (board_drag_) return 1;  // A drag holds the items until release.
+  run_console_command(it->second);
   return 1;
 }
 
@@ -854,7 +819,6 @@ bool Editor::run_action(const std::string &id) {
   else if (id == "menu.wheel" && (drag_ == Drag::Fly || in.down[1] || (playing_ && !paused_ && focused_ == WindowKind::Game)))
     return false;  // (flying, or a game taking Space)
   else if (id == "menu.wheel" && qm_.open) qm_.open = false;
-  else if (id == "menu.wheel" && pad_takes_space() && !((action_mods_ >= 0 ? action_mods_ : in.mods) & platform::MOD_SHIFT)) pad_space_begin();  // (round 319: Space+drag pans the pad; a tap is the Wheel; round 548: Shift as Space went down)
   else if (id == "menu.wheel") quick_menu_open(in.mx, in.my, false);  // (task 0230)
   else if (id == "edit.undo") undo();
   else if (id == "edit.redo") redo();
@@ -985,14 +949,14 @@ bool Editor::run_action(const std::string &id) {
   else if (id == "select.invert") edit_tool("select_invert");
   else if (id == "select.more") edit_tool("select_more");
   else if (id == "select.less") edit_tool("select_less");
-  else if (id == "draw.sketch") {
-    if (sketch_.active && !sketch_pad_only_) sketch_end();  // Explicit legacy overlay.
-    else dock_open(WindowKind::Draw);
-  }
   else if (starts_with(id, "draw.")) {
     const std::string shape = id.substr(5);
-    for (int k = 0; k < kDrawShapeCount; k++)
-      if (to_lower(kDrawShapes[k]) == shape) draw_begin(k);
+    for (int k = 0; k < kDrawShapeCount; k++) {
+      if (to_lower(kDrawShapes[k]) != shape) continue;
+      draw_begin(k);
+      return true;
+    }
+    return false;
   }
   else if (id == "render.image") start_final_render();
   else if (id == "render.screenshot") screenshot_dialog();
@@ -1058,12 +1022,10 @@ void Editor::handle_shortcuts() {
   if (!capturing_binding_.empty()) return;  // Preferences is waiting for a key to bind
   const bool scene_ctx = focused_ == WindowKind::Scene || focused_ == WindowKind::Hierarchy || scene_hovered_;
   const bool scene_ok = scene_ctx && drag_ != Drag::Fly && !in.down[1];
-  const bool draw_ok = pad_takes_space();  // (the pointer over the Draw tab's pad, drawn just now)
   const bool board_ok = board_has_mouse();
   auto active = [&](int ctx) {
     switch (ctx) {
       case CTX_GLOBAL: return true;
-      case CTX_DRAW: return draw_ok;
       case CTX_BOARD: return board_ok;
       case CTX_EDIT: return edit_mode_;
       case CTX_SCENE: return scene_ok;
@@ -1087,7 +1049,7 @@ void Editor::handle_shortcuts() {
         }
       }
     if (done) continue;
-    for (int ctx : {CTX_BOARD, CTX_DRAW, CTX_SCENE_EDIT, CTX_EDIT, CTX_SCENE, CTX_GLOBAL}) {
+    for (int ctx : {CTX_BOARD, CTX_SCENE_EDIT, CTX_EDIT, CTX_SCENE, CTX_GLOBAL}) {
       if (!active(ctx)) continue;
       for (const ShortcutAction &a : shortcut_actions()) {
         if (a.context != ctx) continue;
@@ -1217,7 +1179,6 @@ void Editor::drop_to_floor() {
  * press the new key (Esc cancels, Backspace clears it); clashes are listed. */
 void Editor::draw_keymap_settings() {
   auto &u = ui_;
-  auto &in = u.in;
   auto row = [&](int h = -1) {
     Recti r = u.popup_row(h);
     return Recti{r.x + u.px(12), r.y, r.w - u.px(24), r.h};

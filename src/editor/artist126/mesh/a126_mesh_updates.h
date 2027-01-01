@@ -6,7 +6,7 @@
 
 namespace bl::artist126::mesh {
 
-enum class Event { Edit, Release, Cancel, Undo, Redo, Reconnect };
+enum class Event { Edit, Release, Cancel, Undo, Redo, Reconnect, Saved };
 enum class Update { Invalid, None, Positions, Full };
 
 /* One state per sent object. Reset it when the object is removed or the sender
@@ -29,7 +29,7 @@ void invalidate(State &state);
 bool matches_revision(const State &state, uint64_t object, const Mesh &mesh, const Mat4 &world);
 
 /* Compare actual input, including same-size edits. Invalid input leaves the
- * last valid baseline intact. Non-edit events observe the committed or restored
+ * last valid baseline intact. Except for Saved, non-edit events observe the committed or restored
  * mesh and require a full snapshot, even when its stamps agree. */
 Update update(State &state, uint64_t object, const Mesh &mesh, const Mat4 &world, Event event,
               const std::vector<Vec2> *uv1 = nullptr);

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "core.h"
+#include "diagnostic_events.h"
 
 #include <algorithm>
 #include <cctype>
@@ -67,6 +68,12 @@ static std::string vformat(const char *fmt, va_list ap) {
 }
 
 Log::Position Log::add(LogLevel level, const std::string &text) {
+  if (level != LogLevel::Info) {
+    if (starts_with(text, "Smart Combine:") || starts_with(text, "Cannot start Smart Combine:"))
+      diagnostics::event("Smart Combine failed");
+    else
+      diagnostics::event(level == LogLevel::Warning ? "Warning" : "Error");
+  }
   std::lock_guard<std::mutex> lock(g_log_mutex);
   g_log.push_back({level, text, now_seconds()});
   if (echo_stdout) {

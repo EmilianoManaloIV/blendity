@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #pragma once
 
+#include "../../image/export_preferences.h"
 #include <cstdint>
 #include <functional>
 #include <string>
@@ -21,6 +22,7 @@ struct BakeRequest {
     bool direction = false, mask = false, origin_echo = false;
     bool native = false, source = false;
     uint32_t width = 0, height = 0, flags = 0; // Existing or proposed BAP1 page.
+    export_preferences::Fields lightmap;
     uint64_t source_ms = 0, native_ms = 0; // Worker estimates. Zero means unknown.
 };
 

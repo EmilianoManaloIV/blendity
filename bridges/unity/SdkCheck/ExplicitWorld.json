@@ -1,0 +1,6 @@
+[
+  {"t":"vrccomponents","id":7,"components":[
+    {"kind":"scenedescriptor","spawns":[7],"referenceCamera":0,"respawnHeight":-100,
+     "interactThruLayers":-1,"gravity":[0,-9.81,0],"capacity":16,"drawDistance":1000},
+    {"kind":"pipeline","contentType":"world"}]}
+]

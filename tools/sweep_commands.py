@@ -45,6 +45,7 @@ component Outline
 create Cube
 curve select Path 0
 customnormals clear
+decal cancel
 delete Cube
 deletemat Orange
 develop undo
@@ -110,7 +111,6 @@ overlay all
 paint on
 palette run create cube
 panel new Favs
-paper new
 perf clip
 pickfocus
 pilot
@@ -152,16 +152,6 @@ settex Fresh Width 128
 shading solid
 shape filter
 shortcut clear stats
-sketch on
-sketchbuild box
-sketchcanvas 1
-sketchcircle -2 0 0 0.5
-sketchguide off
-sketchlift
-sketchline 0 0 0 0 0 1
-sketchproject
-sketchstroke 300 300 400 320
-sketchtrace edge
 skin bind
 smat apply MyMetal
 smooth

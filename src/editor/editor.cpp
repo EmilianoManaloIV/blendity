@@ -1,13 +1,26 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
+#include "../core/diagnostic_events.h"
+#include "report_views.h"
 #include "../scene/curve.h"
+#include "../scene/reference_exclusion.h"
+#include "../scene/blockout_pair.h"
+#include "../scene/reference_apply.h"
 #include "../scene/unity_scene.h"
 #include "../scene/budget.h"
 #include "../core/edit_epoch.h"
 #include "editor.h"
+#include "retired_windows.h"
+#include "../scene/edge_path.h"
+#include "saved_link.h"
+#include "livelink.h"
 #include "artist126/components/a126_components_picker.h"
 #include "../scene/vg124/runtime.h"
 #include "vg124/volume_audio_output.h"
 #include "../core/project_files.h"
+#include "../core/project_settings.h"
+#include "project_export_controls.h"
+#include "blockout_history.h"
+#include "../scene/blockout_diagnostics.h"
 #include "editor_collaboration.h"
 #include "../core/collab_project.h"
 #include "../scene/blockout_piece_stack.h"  // (round 514)
@@ -39,6 +52,8 @@
 #include <thread>
 
 namespace bl {
+
+ActionAvailability modifier_backend_requirement(const Component &modifier);
 
 using namespace platform;
 using ui::Icon;
@@ -246,20 +261,23 @@ bool Editor::init(int argc, char **argv) {
     frame(none);
   });
   const auto startup = project_startup(argc, argv, scene_arg);
-  project_home_pending_ = startup.show_hub;
+  // Interactive launches already passed through Projects or the file resolver.
+  // open_startup_scene can still request recovery for an unavailable entry.
+  project_home_pending_ = false;
   if (startup.remember) remember_project(project_root_);
   if (!layout_arg.empty()) dock_reset(layout_arg);
   if (!dock_) dock_reset("Default");
   if (layout_arg.empty()) restore_windows(windows_pref_);  // (the windows of the last session, task 0187)
   scene_ = std::make_unique<Scene>();
   open_startup_scene(scene_arg);
-  stable_ = scene_->clone();
+  refresh_stable_scene();
   Log::info("Welcome to Blendity %s - Blender's modeling core inside a Unity-style editor.", kVersion);
   livelink_autostart();  // (task 0274: the bridges connect by themselves)
   if (update_check_ && std::time(nullptr) - update_last_check_ > 86400.0) start_update_check(false);  // (once a day, task 0079)
   check_libraries_at_start();  // (the dependency-free build: offer Blender's libraries, task 0080)
   /* MoonRay (task 0112): offered on the first run, and a day after Not now; looking for it (WSL on Windows) only then. */
   if (!headless_ && !mr_never_ask_ && !mr_installed_ && std::time(nullptr) - mr_last_ask_ >= 86400.0) mr_offer_pending_ = true;
+  if (!headless_ && reports::pending()) reports::open();
   Log::info("New here? Open the Learn tab (F1).");
   Log::info("UI font: %s | worker threads: %d", ui_.font.source().c_str(), JobSystem::global().thread_count());
   return true;
@@ -281,6 +299,13 @@ void Editor::open_startup_scene(std::string scene_arg) {
   else if (fs::exists(sample)) open_scene(sample);
   else {
     build_starter_scene(*scene_);
+    // Seed only the new sample. Existing scenes own their F12 engine.
+    project_settings::Store settings;
+    if (settings.read(project_root_)) {
+      const auto renderer = settings.get("renderer");
+      if (renderer == "path_tracer") scene_->render.engine = 1;
+      else if (renderer == "raster") scene_->render.engine = 0;
+    }
     scene_->path = sample;
     if (save_scene(*scene_, sample) && fs::exists(fs::join(project_root_, "Blendity.project"))) {
       std::string error;
@@ -302,7 +327,7 @@ void Editor::init_headless(int width, int height) {
   dock_reset("Default");
   scene_ = std::make_unique<Scene>();
   build_default_scene(*scene_);
-  stable_ = scene_->clone();
+  refresh_stable_scene();
   rebuild_keymap();  // headless runs don't read the preferences: the default (Unity) keymap
 }
 
@@ -450,12 +475,17 @@ int Editor::run() {
     if (!windows_.empty()) timeout = std::min(timeout, 50);  // (X11 and Cocoa wake for the main window's events only)
     if (collaboration_) timeout = std::min(timeout, 40);
     if (scene_dirty_) timeout = std::min(timeout, 1000);
+    // The socket threads cannot post window events. Check their hint after each
+    // bounded wait, leaving a quiet connection free to sleep between polls.
+    if (livelink_ && livelink_->running()) timeout = std::min(timeout, 250);
     poll_events(window_, events, timeout);
     gather_window_events();
     now = now_seconds();
     project_recovery_tick(now);
     bool need = first || !events.empty() || ui_.redraw || continuous || (ui_.next_wakeup > 0 && now >= ui_.next_wakeup);
     if (collaboration_ && collaboration_->changed()) need = true;
+    const bool link_activity = livelink_ && livelink_->take_activity();
+    if (link_activity) need = true;
     for (auto &w : windows_) need = need || !w->pending.empty() || w->ui.redraw || (w->ui.next_wakeup > 0 && now >= w->ui.next_wakeup);
     /* Pick up log lines written from other threads/systems. */
     if (!need && Log::changed(log_gen_, log_seen_ + log_.size())) need = true;
@@ -478,6 +508,8 @@ int Editor::run() {
     first = false;
     last_frame = now;
     frame(events);
+    // Live Link consumes replies after drawing the panel. Paint the result once.
+    if (link_activity) ui_.redraw = true;
   }
   save_prefs();
   return 0;
@@ -509,7 +541,10 @@ void Editor::request_close() {
     /* Unity asks; we auto-save to avoid data loss (and keep a backup). */
     if (fs::exists(path)) fs::copy_file(path, path + ".bak");
     fold_edit_shape();  // (round 406)
-    save_scene(*scene_, path);
+    if (!saved_link::save_exit(project_root_,path,*scene_)) {
+      Log::error("Could not save the scene and its Live Link state. Save manually before closing.");
+      return;
+    }
     Log::info("Auto-saved %s on exit", path.c_str());
     if (scene_->path == path) save_lighting_data();
   }
@@ -721,6 +756,7 @@ void Editor::frame_body(std::vector<Event> &events) {
   mesh_bytes_frame_ = 0, mesh_queue_ = 0, mesh_ms_frame_ = 0;  // (round 458: this frame's mesh uploads and what its views leave waiting)
   texture_stream_poll();  // (round 447: what the views found missing, loading on a worker)
   update_procedural_shapes();
+  decal_refresh();
   update_blockouts();  // (round 477: a Blockout's mesh follows its pieces: asked for when the snapshot changed)
   /* A texture drag ended outside the Textures window (or the window closed during it): the set size again. */
   if (texture_touch_pending_ && !any_button_down()) {
@@ -801,7 +837,17 @@ void Editor::frame_body(std::vector<Event> &events) {
   jobs_poll();     // (task 0253: the jobs seen, their start and their end)
   hci_log_poll();  // (the study's log, when asked for)
 
+  const bool reporting = reports::visible();
   ui_.begin_frame(&fb_, now);
+  if (reporting) {
+    // The IMGUI context must see the original button state at begin_frame
+    // and must not dispatch the same press to an underlying tool.
+    save_job_poll();
+    reports::draw(ui_, {0, 0, fb_.width, fb_.height});
+    ui_.end_frame();
+    if (!reports::visible()) ui_.redraw = present_all_ = true;
+    return;
+  }
   if (volume_auditioning()) {
     if (now_seconds() >= volume_audio_->deadline) volume_audio_.reset();
     else if (ui_.next_wakeup <= 0 || volume_audio_->deadline < ui_.next_wakeup)
@@ -871,6 +917,7 @@ void Editor::frame_body(std::vector<Event> &events) {
   texbake_poll();   // (round 412: a Bake Textures lands as a material and the UVs)
   mesh_job_poll();  // (round 413: a Subdivide or DynaMesh lands as one step)
   eval_jobs_poll();  // (a slow modifier stack's result adopted)
+  blockout_union_poll(false);
   blockout_jobs_poll();  // (round 477: a Blockout's finished build adopted)
   settle_evaluated_step();  // (round 470: posed meshes made exact at rest; after the jobs that land this frame)
   save_job_poll();
@@ -914,6 +961,11 @@ void Editor::frame_body(std::vector<Event> &events) {
   seq_tick();
   seq_audio_tick();  // (round 365)
   ui_.end_frame();
+  if (reports::visible()) {
+    ui_.close_popups();
+    ui_.stop_editing();
+    ui_.redraw = true;
+  }
   source_picker_poll();  // A Cancel click in the popup wins before staged files can publish.
   update_probes_live();  // after the views drew: they built this frame's voxel grid
   update_realtime_lightmaps();
@@ -1181,6 +1233,26 @@ std::string Editor::scene_display_name() const { return scene_ ? scene_->name : 
 /* Menus                                                                  */
 /* ===================================================================== */
 
+static std::string recent_scene_label(const std::string &path, const std::vector<std::string> &recent) {
+  const std::string name = fs::filename(path);
+  std::string folder;
+  for (const std::string &other : recent) {
+    if (other == path || fs::filename(other) != name) continue;
+    // Projects often share the last two folders, Assets/Scenes. Find the first difference.
+    std::string a = fs::parent(path), b = fs::parent(other);
+    while (!a.empty() && fs::filename(a) == fs::filename(b)) {
+      const std::string parent = fs::parent(a);
+      if (parent == a) break;
+      a = parent;
+      b = fs::parent(b);
+    }
+    const std::string hint = fs::filename(a);
+    if (hint.empty() || (!folder.empty() && folder != hint)) return name + "  (" + fs::parent(path) + ")";
+    folder = hint;
+  }
+  return folder.empty() ? name : name + "  (" + folder + ")";
+}
+
 void Editor::draw_menubar(const Recti &r) {
   auto &u = ui_;
   u.canvas.fill_rect(r, u.theme.menubar);
@@ -1231,8 +1303,19 @@ void Editor::draw_menubar(const Recti &r) {
     if (u.menu_item("Collaboration...")) dialog_ = Dialog::Collaboration;
     if (!recent_scenes_.empty())
       u.submenu("Open Recent", u.px(320), [this] {
-        for (const std::string &p : std::vector<std::string>(recent_scenes_))
-          if (ui_.menu_item(fs::filename(p), nullptr, false, fs::exists(p))) defer([this, p] { open_scene_asked(p); });  // (after the frame: windows hold pointers into this scene)
+        const auto recent = recent_scenes_;
+        // Compare folders after resolving alternate spellings such as Scenes/./Dome.scene.
+        auto normalized = recent;
+        for (std::string &path : normalized) path = fs::normalize(path);
+        const int room = ui_.px(320) - ui_.font.line_height() - ui_.px(18);
+        for (size_t i = 0; i < recent.size(); ++i) {
+          const std::string &p = recent[i];
+          std::string label = recent_scene_label(normalized[i], normalized);
+          if (ui_.font.text_width(label) > room)
+            label = ui_.elide(std::to_string(i + 1) + ". " + label, room);
+          if (ui_.menu_item(label, nullptr, false, fs::exists(p))) defer([this, p] { open_scene_asked(p); });
+          ui_.tooltip(p);
+        }
         ui_.menu_separator();
         if (ui_.menu_item("Clear Recent")) recent_scenes_.clear();
       });
@@ -1254,6 +1337,20 @@ void Editor::draw_menubar(const Recti &r) {
     if (u.menu_item("Export Godot Scene")) export_godot_scene();  // (round 373)
     u.tooltip("The selected object's Godot scene (.tscn) to Exports: your transforms and visibility in its nodes' lines, scripts and every other line as they were.");
     u.submenu("Export", u.px(290), [this] {
+      project_settings::Store project;
+      if (artist_ready_[0] && project.load(artist_raw_[0])) {
+        for (bool animated : {false, true}) {
+          const auto chosen = project.get(animated ? "animation_format" : "mesh_format");
+          if (chosen.empty()) continue;
+          for (int f = 0; f < (int)ExportFormat::Count; ++f) {
+            if (export_format_extension(f) != "." + chosen) continue;
+            if (ui_.menu_item(std::string(animated ? "Project animation / " : "Project mesh / ") + chosen + "...")) {
+              open_export_dialog(f);
+              if (animated) export_opts_.skins = true;
+            }
+          }
+        }
+      }
       /* Blender's File > Export list (the mesh formats). */
       for (int f = 0; f < (int)ExportFormat::Count; f++)
         if (ui_.menu_item(std::string(export_format_name(f)) + "...")) open_export_dialog(f);
@@ -1342,6 +1439,8 @@ void Editor::draw_menubar(const Recti &r) {
     u.submenu("Blockout", u.px(190), [this] { blockout_menu_items(false); });  // (round 477)
     u.tooltip("Pieces that build one mesh: boxes, cylinders and spheres that add or cut (Subtract). Move, turn or resize a piece and the\n"
               "mesh follows. A piece goes under the selected Blockout.");
+    if (ui_.menu_item("Decal...")) defer([this] { decal_browse(); });
+    ui_.tooltip("Choose an image, then click a surface. Escape cancels placement.");
     if (shows(FocusReference)) {
       u.submenu("Reference Image", u.px(160), [this] {  // (task 0287: the side and top views too, the project's images listed)
         static const char *const kSides[][2] = {{"Front", "front"}, {"Side", "side"}, {"Top", "top"}};
@@ -1550,10 +1649,13 @@ void Editor::draw_menubar(const Recti &r) {
                         "Inspector. Console: blockout unbake [force]."
                       : "Off: select an object that was baked with Bake to Mesh first (this entry, or the Unbake button in its Inspector, then brings the Blockout back). Console: blockout unbake [force].");
       const bool joinable = blockout_join_available();  // (round 501)
-      if (u.menu_item("Join Blockouts", nullptr, false, joinable)) run_console_command("blockout join");
+      if (u.menu_item("Join Blockouts...", nullptr, false, !playing_ && !edit_mode_ && !selection_.empty()))
+        defer([this] { open_blockout_review(false); });
+      u.tooltip("Preview one editable Blockout with the current surfaces, UVs and materials.");
+      if (u.menu_item("Merge Touching", nullptr, false, joinable)) run_console_command("blockout join --merge");
       u.tooltip(joinable ? "The selected Blockouts (or the one selected and those that touch it) become one: the other Blockouts' pieces move under the active one, each in its place in the\n"
-                           "world, and the emptied objects go. One Undo step. Console: blockout join [name, name ...]."
-                         : "Off: select two or more Blockouts, or one whose result touches another's. Console: blockout join [name, name ...].");
+                           "world, and the emptied objects go. One Undo step. Console: blockout join --merge [name, name ...]."
+                         : "Off: select two or more Blockouts, or one whose result touches another's. Console: blockout join --merge [name, name ...].");
     }
     u.submenu("Draw", u.px(200), [this] {
       for (int k = 0; k < kDrawShapeCount; k++)
@@ -1631,9 +1733,10 @@ void Editor::draw_menubar(const Recti &r) {
   });
   u.popup(u.id("Window"), u.px(250), [this] {
     auto &u = ui_;
+    if (u.menu_item("Crash Reports")) reports::open();
     if (u.menu_item("Volume Groups", nullptr, volumes_.open)) vg124::open_editor(*this);
     for (int k = 0; k < (int)WindowKind::Count; k++)
-      if ((WindowKind)k != WindowKind::Research &&  // retired (task 0034): papers are cited in Learn > References
+      if (!retired_window((WindowKind)k) &&
           u.menu_item(window_title((WindowKind)k), key(module_of((WindowKind)k).shortcut).c_str(), dock_find_anywhere((WindowKind)k) != nullptr, true, window_icon((WindowKind)k)))
         dock_open((WindowKind)k);
     if (!windows_.empty() && u.menu_item(strprintf("Bring Back %zu Window%s", windows_.size(), windows_.size() == 1 ? "" : "s")))
@@ -1689,6 +1792,7 @@ void Editor::draw_menubar(const Recti &r) {
     if (u.menu_item("Version History...")) update_command({"update", "history"});
     u.tooltip("Every build for this system with its notes: install a newer one, or go back to an older one.");
     u.menu_separator();
+    if (u.menu_item("Crash Reports")) reports::open();
     if (u.menu_item("About Blendity")) dialog_ = Dialog::About;
   });
 }
@@ -1984,6 +2088,11 @@ std::unique_ptr<DockNode> Editor::dock_parse(const std::string &s, size_t &pos) 
     pos += end;
     node->a = dock_parse(s, pos);
     node->b = dock_parse(s, pos);
+    // Collapse empty branches after parsing both children, including in floating windows.
+    std::unique_ptr<DockNode> survivor;
+    if (!node->a->split && node->a->tabs.empty()) survivor = std::move(node->b);
+    else if (!node->b->split && node->b->tabs.empty()) survivor = std::move(node->a);
+    if (survivor) node = std::move(survivor);
   }
   else {
     while (pos < s.size() && s[pos] != ')' && s[pos] != ':') {
@@ -1999,6 +2108,12 @@ std::unique_ptr<DockNode> Editor::dock_parse(const std::string &s, size_t &pos) 
       pos++;
       node->active = 0;
       while (pos < s.size() && std::isdigit((unsigned char)s[pos])) node->active = node->active * 10 + (s[pos++] - '0');
+    }
+    // Keep the selected surviving tab, or the nearest preceding one when it retired.
+    for (int i = (int)node->tabs.size() - 1; i >= 0; --i) {
+      if (!retired_window(node->tabs[(size_t)i])) continue;
+      node->tabs.erase(node->tabs.begin() + i);
+      if (i <= node->active) node->active = std::max(0, node->active - 1);
     }
   }
   while (pos < s.size() && s[pos] != ')') pos++;
@@ -2039,21 +2154,16 @@ void Editor::dock_reset(const std::string &preset) {
   else if (preset.size() > 2 && (preset[0] == 'H' || preset[0] == 'V' || preset[0] == 'L') && preset[1] == '(') s = preset;
   size_t pos = 0;
   dock_ = dock_parse(s, pos);
+  if (!dock_->split && dock_->tabs.empty()) {
+    dock_reset("Default");
+    return;
+  }
   dock_fix_parents(dock_.get(), nullptr);
   for (auto &w : windows_) {  // (a tab another window holds stays there, not twice)
     std::vector<WindowKind> held;
     collect_dock_tabs(w->dock.get(), held);
     for (WindowKind k : held)
       if (!can_duplicate(k) && dock_find(k) && (dock_->split || dock_->tabs.size() > 1)) dock_remove(k);  // (task 0232: a Scene view may be in both)
-  }
-  /* A layout saved before the Research window was retired (task 0034): its tab goes, and an area that held only it
-   * closes. */
-  while (DockNode *leaf = dock_find(WindowKind::Research)) {
-    if (!leaf->parent && leaf->tabs.size() == 1) {  // the whole layout was that one tab
-      dock_reset("Default");
-      return;
-    }
-    dock_remove(WindowKind::Research);
   }
 }
 
@@ -2150,7 +2260,7 @@ void Editor::dock_draw(DockNode *n) {
   if (u.hovered(content) && (u.in.pressed[0] || u.in.pressed[1] || u.in.pressed[2])) focused_ = n->tabs[n->active];
   window_rects_[n->tabs[n->active]] = content;
   /* The Scene and Game views paint every pixel of their content themselves. */
-  if (n->tabs[n->active] != WindowKind::Scene && n->tabs[n->active] != WindowKind::Game && n->tabs[n->active] != WindowKind::Draw &&
+  if (n->tabs[n->active] != WindowKind::Scene && n->tabs[n->active] != WindowKind::Game &&
       n->tabs[n->active] != WindowKind::Board)
     u.canvas.fill_rect(content, u.theme.panel);
   u.canvas.push_clip(content);
@@ -2189,8 +2299,8 @@ void Editor::draw_window_kind(WindowKind k, const Recti &r) {
     case WindowKind::LiveLink: draw_livelink_window(r); break;
     case WindowKind::Editing: draw_editing_window(r); break;
     case WindowKind::MyTools: draw_my_tools_window(r); break;  // (task 0231)
-    case WindowKind::Draw: draw_draw_window(r); break;  // (task 0233)
-    case WindowKind::Layers: draw_layers_window(r); break;  // (task 0234)
+    case WindowKind::Draw:
+    case WindowKind::Layers: break;  // retired, ADR 0255
     case WindowKind::Network: draw_network(r); break;
     case WindowKind::VersionControl: draw_version_control(r); break;
     case WindowKind::History: draw_history_window(r); break;  // (task 0254)
@@ -2260,6 +2370,7 @@ void Editor::open_references() {
 }
 
 void Editor::dock_open(WindowKind k, bool focus) {
+  if (k == WindowKind::Draw || k == WindowKind::Layers) return;
   if (k == WindowKind::Research) {  // retired (task 0034): the papers are in Learn > References
     open_references();
     return;
@@ -2432,6 +2543,8 @@ void Editor::mark_changed(const std::string &label) {
    * during a drag: it marks a change every frame, and its own mouse events bring the frames. */
   if (drag_ == Drag::None) ui_.redraw = true;
   if (playing_) return;  // play-mode edits are discarded on Stop
+  if (save_job_ && save_job_->save_as && stable_ && scene_->name != stable_->name)
+    save_job_->renamed.insert(scene_->serial);
   anim_record_changes();  // (Record: the edit becomes keys at the playhead)
   if (!pending_change_) selection_before_.clear();  // discard any cancelled interaction
   pending_change_ = true;
@@ -2446,6 +2559,7 @@ void Editor::settle_meshes() {
   scene_->for_each([&](GameObject &g) {
     const MeshFilter *mf = g.mesh_filter();
     if (mf && mf->mesh && mf->mesh->settle()) any = true;
+    if (g.curve()) edge_path::refresh(g);
   });
   if (any) ui_.redraw = true;
 }
@@ -2517,9 +2631,17 @@ void Editor::trim_undo() {
   if (drop) undo_.erase(undo_.begin(), undo_.begin() + (std::ptrdiff_t)drop);
 }
 
+// Preview, F9 and ordinary edits all replace the next undo step's before-state.
+// A title changed during Save As must follow that state even without a new step.
+void Editor::refresh_stable_scene() {
+  stable_ = scene_->clone();
+  if (save_job_) save_job_->inherit_name(*scene_, *stable_);
+}
+
 void Editor::commit_undo() {
   if (!pending_change_) return;
   BL_ZONE("commit undo");
+  diagnostics::event("Edit");
   ProfileScope commit_scope{prof_.ms_commit, {}};  // (round 468: the step's whole time, its parts below inside it)
   prof_.undo_steps++;
   {
@@ -2560,6 +2682,7 @@ void Editor::commit_undo() {
     /* What this step alone holds: the meshes no other state or the scene shares (copy-on-write, ADR 0003), its
      * objects and its texture texts. */
     s.scene->for_each([&](GameObject &g) {
+      if (g.blockout_peer && g.mesh_filter() && !playing_) blockout_history::before_edit(project_root_, *s.scene, g, *scene_);
       if (g.get<CompoundColliderComponent>()) auto_colliders_.remember_replaced(g, scene_->find(g.id));
       s.bytes += 600;  // an object and its components, about (stress `memory`)
       const MeshFilter *mf = g.mesh_filter();
@@ -2577,7 +2700,7 @@ void Editor::commit_undo() {
   redo_.clear();
   {
     ProfileScope clone_scope{prof_.ms_commit_clone, {}};
-    stable_ = scene_->clone();
+    refresh_stable_scene();
   }
   pending_change_ = false;
   if (collab_follow_) ++collab_edit_serial_;
@@ -2722,6 +2845,7 @@ void Editor::undo() {
   sculpt_abort_stroke();
   commit_undo();
   if (undo_.empty()) return;
+  diagnostics::event("Undo");
   link_history_ = artist126::mesh::Event::Undo;
   UndoState s = std::move(undo_.back());
   undo_.pop_back();
@@ -2791,7 +2915,7 @@ void Editor::restore_state(UndoState s, std::vector<UndoState> &into, const char
   save_dirty_sequence_assets();
   anim_clip_changed();
   seq_drag_cancel();
-  stable_ = scene_->clone();
+  refresh_stable_scene();
   restore_edit_selection(s.edit_sel);
   if (weight_paint_) wp_scene_ = scene_.get(), wp_mh_.forget(), wp_version_++;  // the same objects, restored: keep painting
   if (vertex_paint_) vp_scene_ = scene_.get(), vp_mh_.forget(), vp_version_++;  // (task 0525: likewise)
@@ -2807,6 +2931,7 @@ void Editor::redo() {
   if (sketch_xf_valid()) return sketch_xf_cancel();  // (re-check 389)
   sketch_xf_drop();
   if (playing_ || redo_.empty()) return;
+  diagnostics::event("Redo");
   obj_last_end();  // (task 0266: the Adjust Last panel is the newest step's)
   stack_drag_cancel();
   sketch_layers_reset();  // (task 0234)
@@ -2838,7 +2963,7 @@ void Editor::reset_scene_history() {
   vg124::cancel_generate(volumes_.generate);
   volumes_ = {};
   spring_ = SpringView{};  // New and Open can reuse the previous scene's bone IDs.
-  stable_ = scene_->clone();
+  refresh_stable_scene();
   undo_.clear();
   redo_.clear();
   pending_change_ = false;
@@ -2892,6 +3017,7 @@ void Editor::new_scene() {
 }
 
 bool Editor::open_scene(const std::string &path) {
+  diagnostics::event("Open scene");
   if (version_control_mutating()) {
     refuse("Wait for Version Control before opening a scene.", {}, {});
     return false;
@@ -3002,12 +3128,15 @@ void Editor::prepare_scene_save() {
   eye_test_off();  // (round 360: the eye test's pose isn't written)
   anim_set_preview(false);  // (the scene is saved in its own pose, not the one previewed)
   seq_set_preview(false);
+  decal_refresh(true);  // Attach to the saved pose after preview transforms have settled.
   save_dirty_clip_assets();
   save_dirty_sequence_assets();
   commit_undo();
 }
 
-void Editor::save_scene_cmd(bool save_as) {
+void Editor::save_scene_cmd(bool save_as) { save_scene_target(save_as, {}, {}); }
+
+void Editor::save_scene_target(bool save_as, std::string target, std::string name) {
   if (version_control_save_blocked()) { after_save_ = nullptr; return; }
   if (collaboration_view_only()) {
     after_save_ = nullptr;
@@ -3025,7 +3154,13 @@ void Editor::save_scene_cmd(bool save_as) {
     collaboration_tick();
     return;
   }
-  if (save_as || scene_->path.empty()) {
+  // A second Save needs the result of the first before deciding whether to ask for a file.
+  if (save_job_ && target.empty()) {
+    const auto ident = scene_ident_;
+    save_job_wait();
+    if (ident != scene_ident_) return;
+  }
+  if (save_as || (target.empty() && scene_->path.empty())) {
     defer([this, shared, ident = scene_ident_] {
       if (ident != scene_ident_ || playing_ || version_control_save_blocked()) { after_save_ = nullptr; return; }
       const std::string dir = scene_->path.empty() ? fs::join(assets_dir_, "Scenes") : fs::parent(scene_->path);
@@ -3045,38 +3180,59 @@ void Editor::save_scene_cmd(bool save_as) {
       if (shared) {
         prepare_scene_save();
         const auto snapshot = scene_->clone();
-        if (save_scene(*snapshot, path)) run_after_save();
+        diagnostics::event("Save started");
+        diagnostics::before_save_write();
+        const bool saved = save_scene(*snapshot, path);
+        diagnostics::event(saved ? "Save completed" : "Save failed");
+        if (saved) run_after_save();
         else {
           after_save_ = nullptr;
           Log::error("Could not write %s", path.c_str());
         }
         return;
       }
-      scene_->name = fs::stem(path);
-      scene_->path = path;
-      save_scene_cmd(false);
+      save_scene_target(false, path, fs::stem(path));
     });
     return;
   }
   prepare_scene_save();
-  save_job_start();  // (round 413: a clone of the scene serialized and written on a worker; what follows a save runs when it lands)
+  save_job_start(std::move(target), std::move(name));  // (round 413: a clone of the scene serialized and written on a worker; what follows a save runs when it lands)
 }
 
 /* Round 413 (ADR 0107): the scene saved from a clone (copy-on-write: the meshes shared, the materials copied) on a
  * worker. The scene counts as clean from here - an edit meanwhile marks it again; a failed write marks it back. */
-void Editor::save_job_start() {
+void Editor::save_job_start(std::string target, std::string name) {
   save_job_wait();  // (one at a time)
+  diagnostics::event("Save started");
   sculpt_end_stroke();  // (a stroke writes the mesh in place: ended, so the clone shares a mesh nobody writes)
   auto job = std::make_unique<SaveJob>();
-  job->path = scene_->path;
   job->clone = scene_->clone();
+  if (!target.empty()) {
+    // Until the write succeeds, Undo and Redo still belong to the original file and its Live Link journal.
+    job->save_as = true;
+    job->previous_path = scene_->path;
+    job->previous_name = scene_->name;
+    job->clone->path = std::move(target);
+    job->clone->name = std::move(name);
+  }
+  job->path = job->clone->path;
+  job->identity = scene_ident_;
+  if (livelink_ && livelink_->running()) {
+    if (scene_->lighting.baked_gi && !lighting_from_unity_)
+      job->link_light = std::make_unique<LightingData>(lighting_data_);
+    livelink_->stage_maps(*job->clone);
+    job->link_volumes = light_volume_bakes_;
+    job->link_generation = lv_bake_gen_;
+  }
   scene_dirty_ = false;
   SaveJob *raw = job.get();
   auto run = [raw, root = project_root_] {
     JobSystem::global().run_background([&] {
+      diagnostics::before_save_write();
       if (project_files::inside_assets(root, raw->path))
         raw->ok = project_files::replace_scene(raw->path, scene_file_bytes(*raw->clone));
       else raw->ok = save_scene(*raw->clone, raw->path);
+      diagnostics::after_save_write(raw->ok);
     });
     raw->done.store(true, std::memory_order_release);
   };
@@ -3090,11 +3246,47 @@ void Editor::save_job_start() {
   ui_.redraw = true;
 }
 
+// Keep SaveJob field access in the translation unit that creates the job.
+// The tray can draw while the worker is writing, before save_job_poll().
+std::string Editor::save_progress_label() const {
+  return save_job_ ? "Saving " + fs::filename(save_job_->path) : std::string{};
+}
+
 void Editor::save_job_poll() {
   if (!save_job_ || !save_job_->done.load(std::memory_order_acquire)) return;
   std::unique_ptr<SaveJob> job = std::move(save_job_);
   if (job->thread.joinable()) job->thread.join();
-  if (job->ok) return save_landed(job->path);
+  if (job->ok && job->save_as && job->identity == scene_ident_ && scene_->path == job->previous_path &&
+      (job->previous_path != job->path || job->previous_name != job->clone->name)) {
+    // Bind the whole history, including steps waiting for Redo. Each linked operation
+    // keeps its original scope so it cannot be replayed into the new file's journal.
+    // A name edited during the write belongs to its own history step, even if the
+    // edited scene has since moved to Redo or been copied into the Play backup.
+    auto bind = [&](Scene *snapshot) {
+      if (!snapshot) return;
+      snapshot->path = job->path;
+      if (!job->renamed.count(snapshot->serial)) snapshot->name = job->clone->name;
+    };
+    // A clean probe cache belongs to the old folder until Save As succeeds.
+    if (job->path != job->previous_path)
+      reflection_probe_bakes_dirty_ = true;
+    bind(scene_.get());
+    bind(play_backup_.get());
+    bind(stable_.get());
+    for (auto &step : undo_) bind(step.scene.get());
+    for (auto &step : redo_) bind(step.scene.get());
+  }
+  if (job->ok) {
+    saved_link::manual(project_root_,job->path);
+    diagnostics::event("Save completed");
+    if (livelink_ && livelink_->running() && job->identity == scene_ident_ && job->path == scene_->path) {
+      job->clone->path = job->path;
+      livelink_->saved_revision(std::move(job->clone),scene_ident_);
+      livelink_->saved_lighting(std::move(job->link_light), std::move(job->link_volumes), job->link_generation);
+    }
+    return save_landed(job->path);
+  }
+  diagnostics::event("Save failed");
   scene_dirty_ = true;
   after_save_ = nullptr;  // (task 0254: the action that waited is dropped with the failed save)
   Log::error("Could not write %s", job->path.c_str());
@@ -3109,6 +3301,7 @@ void Editor::save_job_wait() {
 }
 
 void Editor::save_landed(const std::string &path) {
+  note_recent_scene(path);
   project_listed_ = -100;
   save_dirty_material_assets();
   paint_flush_images();
@@ -3761,13 +3954,20 @@ void Editor::assign_texture_asset_to_selection(const std::string &asset_path) {
     return;
   }
   int n = 0;
-  for (GameObject *g : selected_objects(false))
+  bool piece = false;
+  for (GameObject *g : selected_objects(false)) {
     if (g->get<MeshRenderer>()) {
       assign_texture_asset(g, asset_path);
       n++;
     }
+    else if (g->get<BlockoutPiece>() && blockout_of_piece(*g)) piece = true;
+  }
   if (n) mark_changed("Assign Texture " + pt->name);
-  else Log::warn("Select objects with a MeshRenderer first");
+  if (piece) {
+    Log::warn("Select the Blockout parent for Slot 0. For one piece, use its material fields in the Inspector.");
+    return;
+  }
+  if (!n) Log::warn("Select objects with a MeshRenderer first");
 }
 
 void Editor::assign_texture_asset(GameObject *g, const std::string &asset_path) {
@@ -4052,6 +4252,21 @@ std::string Editor::export_objects(const std::vector<GameObject *> &objects, con
   ProceduralTextureFinalScope final_outputs;  // (round 412: a surface's whole images in the files, never the views' stand-in)
   eval_jobs_wait();  // (round 413: the workers' finished results taken first)
   blockout_jobs_wait();  // (round 477: a Blockout exports the mesh its pieces make now)
+  std::unordered_set<uint64_t> checked_hosts;
+  auto check_seams = [&](GameObject &g) {
+    auto *host = g.get<Blockout>() ? &g : (g.blockout_peer ? blockout_of_piece(g) : nullptr);
+    if (!host || !checked_hosts.insert(host->id).second || blockout_history::diagnostics(project_root_) == 2) return;
+    std::shared_ptr<std::string> report;
+    for (auto *child : host->children) {
+      auto *p = child->get<seam::Protection>();
+      if (!child->blockout_peer || !p) continue;
+      if (!report) {
+        report = std::make_shared<std::string>(seam::scan(*host));
+        Log::info("Export seams for %s: %s", host->name.c_str(), report->c_str());
+      }
+      p->status.p = report;
+    }
+  };
   const GameObject::EvaluateNowScope evaluate_now;  // (the stacks' exact results, not what a worker is still making)
   sculpt_end_stroke();  // (a stroke writes the mesh in place)
   fold_edit_shape();  // (round 406: a file holds the basis and the keys)
@@ -4060,6 +4275,9 @@ std::string Editor::export_objects(const std::vector<GameObject *> &objects, con
   std::vector<std::shared_ptr<const Mesh>> held;  // (round 413: the scene's meshes the items point at, held while a worker writes)
   auto add = [&](GameObject &g) {
     if (!g.active_in_hierarchy() || blockout_uses_as_piece(g)) return;  // (round 480: a mesh a Blockout uses as a piece is in the Blockout's mesh)
+    check_seams(g);
+    // A queued export can outlive a visibility switch. Resolve the pair when collecting items.
+    if (!blockout_pair::export_owner(*scene_, g)) return;
     auto *mf = g.get<MeshFilter>();
     if (mf && mf->mesh) held.push_back(mf->mesh);
     if (std::shared_ptr<const Mesh> e = g.evaluated_mesh_shared(0)) held.push_back(e);
@@ -4673,95 +4891,10 @@ void Editor::draw_smat_dialog(const std::function<void()> &close) {
   smat_write(pt->layers[(size_t)smat_layer_]->clone(), name);
 }
 
-/* The Draw menu's pen (task 0286): what only the console set - the colour, how steady the line is, the canvas the strokes
- * go on, clearing, and lifting the sketch off the picture into 3D. */
-void Editor::draw_sketch_pen_menu() {
-  auto &u = ui_;
-  u.submenu("Pen Color", u.px(160), [this] {
-    static const char *const kNames[] = {"Ink", "Pencil Grey", "Red", "Blue", "Green", "White"};
-    static const char *const kHex[] = {"202020", "808080", "D03030", "3060D0", "30A050", "F0F0F0"};
-    for (int k = 0; k < 6; k++)
-      if (ui_.menu_item(kNames[k], nullptr, sketch_.color == Color::hex((uint32_t)std::strtoul(kHex[k], nullptr, 16))))
-        sketch_command({"sketch", "color", kHex[k]}, "");
-  });
-  u.submenu("Steadiness", u.px(170), [this] {
-    static const char *const kNames[] = {"Off", "Light", "Medium", "Strong", "Very Strong"};
-    static const int kPx[] = {0, 10, 25, 50, 100};
-    for (int k = 0; k < 5; k++)
-      if (ui_.menu_item(kNames[k], nullptr, (int)std::lround(sketch_.tether) == kPx[k])) sketch_command({"sketch", "steady", std::to_string(kPx[k])}, "");
-  });
-  u.tooltip("Steadiness (a lazy rope): the line trails the pen by this much, so a shaky hand draws a smooth line.");
-  u.submenu("Canvas", u.px(240), [this] {
-    Sketch &s = sketch_doc();
-    if (ui_.menu_item("The View (the picture plane)", nullptr, s.active_canvas == 0)) sketch_canvas_command({"sketchcanvas", "view"}, "");
-    if (ui_.menu_item("The Ground")) sketch_canvas_command({"sketchcanvas", "ground"}, "");
-    for (const char *ax : {"X", "Y", "Z"})
-      if (ui_.menu_item(std::string("A Plane Facing ") + ax)) sketch_canvas_command({"sketchcanvas", "plane", to_lower(ax)}, "");
-    if (ui_.menu_item("The Face under the Middle")) sketch_canvas_command({"sketchcanvas", "face"}, "");
-    ui_.menu_separator();
-    for (const SketchCanvas &c : s.canvases)
-      if (c.kind != 2 && ui_.menu_item(strprintf("%d: %s", c.id, c.name.c_str()), nullptr, s.active_canvas == c.id))
-        sketch_canvas_command({"sketchcanvas", std::to_string(c.id)}, "");
-  });
-  u.tooltip("Where the next strokes land: on the picture, or on a plane in the scene (the ground, a plane facing an axis, a face).");
-  if (u.menu_item("Lift the Sketch to 3D")) sketch_refine_command({"sketchlift"});
-  u.tooltip("The strokes drawn on the picture placed in the scene: each on the face under it, or at the depth it was drawn at.");
-  if (u.menu_item("Clear the Sketch")) sketch_command({"sketch", "clear"}, "");
-  u.tooltip("Every stroke removed (Undo brings them back).");
-}
-
-/* Mesh > Draw > Guides, and the Draw tab's Guides menu (round 318). */
-void Editor::draw_sketch_guides_items() {
-  static const char *const kGuides[] = {"None", "Ruler", "Ellipse", "French Curve"};
-  for (int k = 0; k < 4; k++)
-    if (ui_.menu_item(kGuides[k], nullptr, sketch_.guide == k)) sketch_.guide = k;
-  ui_.submenu("French Curve Shape", ui_.px(180), [this] {  // (task 0286)
-    static const char *const kFrench[] = {"Gentle S", "Long C", "Spiral"};
-    for (int k = 0; k < 3; k++)
-      if (ui_.menu_item(kFrench[k], nullptr, sketch_.guide == 3 && sketch_.french == k)) sketch_command({"sketchguide", "french", std::to_string(k)}, "");
-  });
-  ui_.menu_separator();
-  static const char *const kSym[] = {"No Symmetry", "Symmetry X", "Symmetry Y", "Symmetry XY", "Radial Symmetry"};
-  for (int k = 0; k < 5; k++)
-    if (ui_.menu_item(kSym[k], nullptr, sketch_.symmetry == k)) sketch_.symmetry = k;
-  ui_.submenu("Radial Copies", ui_.px(160), [this] {  // (task 0286)
-    for (int n : {3, 4, 5, 6, 8, 12, 16})
-      if (ui_.menu_item(strprintf("%d copies", n), nullptr, sketch_.symmetry == 4 && sketch_.radial == n))
-        sketch_command({"sketchguide", "symmetry", "radial", std::to_string(n)}, "");
-  });
-  ui_.menu_separator();
-  static const char *const kPersp[] = {"No Perspective", "1-Point Perspective", "2-Point Perspective", "3-Point Perspective"};
-  for (int k = 0; k < 4; k++)
-    if (ui_.menu_item(kPersp[k], nullptr, sketch_doc().perspective == k)) sketch_command({"sketchguide", "perspective", k ? std::to_string(k) : "off"}, "");
-  ui_.menu_separator();
-  if (ui_.menu_item("Snap to Guides", nullptr, sketch_.snap)) sketch_.snap = !sketch_.snap;
-  if (ui_.menu_item("Perspective Follows the Camera", nullptr, sketch_doc().follow_camera))  // (task 0286)
-    sketch_command({"sketchguide", "follow", sketch_doc().follow_camera ? "off" : "on"}, "");
-  ui_.tooltip("The perspective guide and the camera as one: turning the view moves the vanishing points, dragging a point turns the view.");
-}
-
-/* Build from Sketch and Sketch over the Model: the Draw tab's Build menu (round 318). */
-void Editor::draw_sketch_build_items() {
-  ui_.submenu("Build from Sketch", ui_.px(220), [this] {  // (task 0225)
-    static const char *const kBuild[][2] = {{"Box (three lines at a corner)", "box"}, {"Cylinder (two circles)", "cylinder"}, {"Cone (a circle and a line)", "cone"},
-                                            {"Sweep (two circles and a path)", "sweep"}, {"Face (a closed outline)", "face"}, {"Pull the Face (a line along its normal)", "pull"}};
-    for (const auto &b : kBuild)
-      if (ui_.menu_item(b[0])) sketch_build_command({"sketchbuild", b[1]});
-  });
-  ui_.submenu("Sketch over the Model", ui_.px(240), [this] {  // (task 0226)
-    if (ui_.menu_item("Project the Stroke onto the Face")) sketch_refine_command({"sketchproject"});
-    ui_.tooltip("The last stroke on the picture plane pushed onto the face under it, along the view: a line on the surface.");
-    if (ui_.menu_item("Trace into a Cut")) sketch_refine_command({"sketchtrace", "edge"});
-    ui_.tooltip("The last stroke on a face: a line cuts across the face (the Knife), a closed outline is imprinted as a face.");
-    if (ui_.menu_item("Trace into a Curve")) sketch_refine_command({"sketchtrace", "curve"});
-    ui_.menu_separator();
-    if (ui_.menu_item("Back to the Layer's View")) sketch_layer_view();
-    ui_.tooltip("The camera the layer's first stroke was drawn in: a picture-plane drawing fades as the view turns away from it.");
-    if (ui_.menu_item("Model Edges Overlay", nullptr, sketch_.overlay)) sketch_.overlay = !sketch_.overlay;
-    if (ui_.menu_item("Ruler along the Edge under the Middle")) sketch_command({"sketchguide", "ruler", "edge"}, "");
-    if (ui_.menu_item("Ellipse on the Face under the Middle")) sketch_command({"sketchguide", "ellipse", "face"}, "");
-  });
-}
+// The retired pad still links these menu callbacks. It has no dock entry.
+void Editor::draw_sketch_pen_menu() {}
+void Editor::draw_sketch_guides_items() {}
+void Editor::draw_sketch_build_items() {}
 
 /* The editor's colours (task 0073), by name (case aside); saved with the prefs. */
 void Editor::set_theme(const std::string &name_in, bool save) {
@@ -5037,11 +5170,31 @@ void Editor::finish_object_change(const char *label, std::vector<uint64_t> next)
   active_before_ = active;
 }
 
+// Duplicate clones every component and Delete destroys the entire subtree.
+// Either would invalidate the scene's placement checkpoint before the next poll.
+// A marker alone can also be an unbound outbound exclusion with no checkpoint.
+static bool contains_bound_reference(const Scene &scene, const std::vector<GameObject *> &roots) {
+  if (scene.reference_records.empty()) return false;
+  auto pending = roots;
+  while (!pending.empty()) {
+    const auto *g = pending.back();
+    pending.pop_back();
+    if (reference_apply::is_reference(*g)) {
+      Log::warn("Selection contains an engine reference. Change it at the source or review it in Live Link.");
+      return true;
+    }
+    pending.insert(pending.end(), g->children.begin(), g->children.end());
+  }
+  return false;
+}
+
 void Editor::duplicate_selected() {
   BL_ZONE("duplicate selected objects");
   if (edit_mode_) return;
   std::vector<uint64_t> fresh;
-  const auto copies = scene_->duplicate_many(selected_objects(true));
+  const auto roots = selected_objects(true);
+  if (contains_bound_reference(*scene_, roots)) return;
+  const auto copies = scene_->duplicate_many(roots);
   fresh.reserve(copies.size());
   for (GameObject *g : copies) fresh.push_back(g->id);
   if (fresh.empty()) return;
@@ -5069,7 +5222,37 @@ void Editor::delete_selected() {
   }
   if (co && co->probe_group() && probe_group_delete(co, pts)) return;  // (round 455: a Light Probe Group's selected probes)
   auto list = selected_objects(true);
-  if (list.empty()) return;
+  if (list.empty() || contains_bound_reference(*scene_, list)) return;
+  // Preserve the room cuts when an enclosing group would remove just the
+  // hidden source. Deleting both is intentional, as is removing a hidden mesh.
+  std::unordered_set<uint64_t> removing;
+  auto pending = list;
+  for (size_t i = 0; i < pending.size(); ++i) {
+    auto *node = pending[i];
+    if (!removing.insert(node->id).second) continue;
+    pending.insert(pending.end(), node->children.begin(), node->children.end());
+  }
+  std::unordered_set<uint64_t> checked;
+  for (auto *node : list) {
+    auto *source = node->parent;
+    if (!source || !blockout_partition_group(*source) || removing.count(source->id) ||
+        !checked.insert(source->id).second) continue;
+    if (std::none_of(source->children.begin(), source->children.end(), [&](GameObject *child) {
+          return child->get<BlockoutPiece>() && !removing.count(child->id);
+        })) {
+      toast(LogLevel::Warning, "Select the source group and its mesh to remove the last linked piece.");
+      return;
+    }
+  }
+  for (auto *node : pending) {
+    if (!node->blockout_peer || removing.count(node->blockout_peer)) continue;
+    auto pair = blockout_pair::resolve(*scene_, *node);
+    if (!pair.source || !blockout_partition_group(*pair.source)) continue;
+    if (node == pair.source || !pair.source->active || pair.mesh->active) {
+      toast(LogLevel::Warning, "Show Original Blockout before deleting its mesh, or select both linked objects.");
+      return;
+    }
+  }
   const auto scope = livelink_ ? livelink_->root_scope(project_root_, scene_->path, livelink_workspace_.token,
                                                      scene_ident_) : std::string{};
   if (!playing_ && !scope.empty() && (linked_scope_.empty() || scope == linked_scope_) &&
@@ -5080,13 +5263,40 @@ void Editor::delete_selected() {
     std::vector<uint64_t> ids;
     for (size_t i = 0; i < subtree.size(); ++i) {
       const auto *g = subtree[i];
-      ids.push_back(g->id);
+      if (!reference_exclusion::excluded(*g)) ids.push_back(g->id);
       subtree.insert(subtree.end(), g->children.begin(), g->children.end());
     }
     if (livelink_->record_roots(scene_ident_, ids, false)) {
       linked_scope_ = scope;
       linked_deletes_.insert(linked_deletes_.end(), ids.begin(), ids.end());
     }
+  }
+  // A missing Curve refuses a piece build, leaving the previous preview
+  // until reload. Bypass only the stage whose path is being deleted.
+  std::unordered_set<std::string> removed_paths;
+  for (auto *node : pending) {
+    if (node->curve() && !node->name.empty()) removed_paths.insert(node->name);
+  }
+  if (!removed_paths.empty()) {
+    // Scene::find_by_name takes the first match, even if it isn't a curve.
+    // Resolve each removed name once for the whole deletion.
+    std::unordered_set<std::string> seen;
+    for (const auto &node : scene_->objects()) {
+      if (!removed_paths.count(node->name) || !seen.insert(node->name).second) continue;
+      if (!node->curve() || !removing.count(node->id)) removed_paths.erase(node->name);
+    }
+    int bypassed = 0;
+    scene_->for_each([&](GameObject &g) {
+      if (!g.get<BlockoutPiece>() || removing.count(g.id)) return;
+      for (auto &component : g.components) {
+        auto *bend = dynamic_cast<CurveModifier *>(component.get());
+        if (!bend || (!bend->enabled && !bend->show_in_render) || bend->object.empty()) continue;
+        if (!removed_paths.count(bend->object)) continue;
+        bend->enabled = bend->show_in_render = false;
+        ++bypassed;
+      }
+    });
+    if (bypassed) toast(LogLevel::Warning, "Curve disabled on Blockout pieces whose path was deleted. Undo to restore.");
   }
   scene_->destroy(list);  // (round 433: in one pass - 50,000 deleted one by one had been quadratic)
   finish_object_change("Delete", {});
@@ -5297,7 +5507,7 @@ void Editor::set_origin(int mode, Vec3 world_point) {
 void Editor::mesh_op(const std::string &op) {
   if ((!edit_mode_ && !sculpt_) || op == "apply_transform") fold_edit_shape();  // (round 406: an object-level tool, and Reset XForm in any mode, fold an open shape first; Edit Mode's operators carry its basis)
   int n = 0;
-  bool invalid_transform = false;
+  bool invalid_transform = false, unavailable_modifier = false;
   ScopedTimer t;
   for (GameObject *g : selected_objects(false)) {
     auto *mf = g->get<MeshFilter>();
@@ -5354,8 +5564,19 @@ void Editor::mesh_op(const std::string &op) {
     }
     if (op == "apply_modifiers") {
       bool modified = false;
-      for (const auto &c : g->components) modified = modified || c->is_modifier();
+      ActionAvailability backend;
+      for (const auto &c : g->components) {
+        if (!c->is_modifier()) continue;
+        modified = true;
+        backend = modifier_backend_requirement(*c);
+        if (!backend.enabled()) break;
+      }
       if (!modified) continue;
+      if (!backend.enabled()) {
+        Log::warn("Apply Modifiers: '%s': %s", g->name.c_str(), backend.explanation().c_str());
+        unavailable_modifier = true;
+        continue;
+      }
       /* Blender's rule: shape keys are offsets of this mesh's vertices, which a modifier's result doesn't share. */
       if (!mf->mesh->shape_keys.empty()) {
         Log::warn("Apply Modifiers: '%s' has shape keys (remove them first: shape remove <name>)", g->name.c_str());
@@ -5408,7 +5629,7 @@ void Editor::mesh_op(const std::string &op) {
     mark_changed("Mesh: " + op);
     Log::info("%s on %d mesh(es) in %.1f ms", op.c_str(), n, t.ms());
   }
-  else if (!invalid_transform) Log::warn("'%s' needs a selected object with a MeshFilter", op.c_str());
+  else if (!invalid_transform && !unavailable_modifier) Log::warn("'%s' needs a selected object with a MeshFilter", op.c_str());
 }
 
 void Editor::spawn_stress_grid(int count, const std::string &kind) {
@@ -5692,6 +5913,7 @@ void Editor::enter_play() {
   volumes_.trace = {};
   volume_audio_.reset();
   play_backup_ = scene_->clone();
+  if (save_job_) save_job_->inherit_name(*scene_, *play_backup_);
   spring::reset(*scene_);  // (the springs start from the pose Play starts in)
   play_ground_ = assist_on(Assist::Locomotion) ? locomotion::ground_for(*scene_) : GroundGrid();
   playing_ = true;
@@ -5717,7 +5939,7 @@ void Editor::exit_play() {
   vg124::stop_volumes(*scene_);
   scene_ = std::move(play_backup_);
   auto_colliders_.cancel();
-  stable_ = scene_->clone();
+  refresh_stable_scene();
   prune_selection();
   if (DockNode *leaf = dock_find(WindowKind::Scene)) {
     if (leaf == dock_find(WindowKind::Game)) dock_open(WindowKind::Scene);
@@ -5746,15 +5968,19 @@ void Editor::draw_dialogs() {
     return;
   }
   auto &u = ui_;
+  static bool jpeg_texture_set = false;
   ui::Id id = u.id("dialog") ^ (uint64_t)dialog_;
-  const bool wide = dialog_ == Dialog::Preferences || dialog_ == Dialog::Update || dialog_ == Dialog::History || dialog_ == Dialog::Libraries ||
+  const bool wide = dialog_ == Dialog::BlockoutReview || dialog_ == Dialog::Preferences || dialog_ == Dialog::Update || dialog_ == Dialog::History || dialog_ == Dialog::Libraries ||
                     dialog_ == Dialog::MoonRay || dialog_ == Dialog::Ai || dialog_ == Dialog::ProjectHome;
   int w = u.px(dialog_ == Dialog::About ? 460 : wide || dialog_ == Dialog::Report || dialog_ == Dialog::SourceImport || dialog_ == Dialog::Collaboration ? 640 : dialog_ == Dialog::ImportPreview ? 560 : dialog_ == Dialog::FirstRunTier ? 600 : 420);
-  Recti anchor{fb_.width / 2 - w / 2, fb_.height / 4, w, 0};
+  if (dialog_ == Dialog::BlockoutReview || dialog_ == Dialog::Libraries)
+    w = std::min(w, std::max(1, fb_.width - u.px(12)));
+  Recti anchor{fb_.width / 2 - w / 2, dialog_ == Dialog::BlockoutReview ? u.px(12) : fb_.height / 4, w, 0};
   if (!u.popup_open(id)) {
     if (dialog_shown_ == (int)dialog_) {  // was open and got closed by a click outside
       dialog_shown_ = 0;
       if (dialog_ == Dialog::ReviewComponents) component_review_ = {};
+      if (dialog_ == Dialog::BlockoutReview) blockout_review_.reset();
       if (dialog_ == Dialog::SourceImport) source_picker_cancel();
       dialog_ = Dialog::None;
       return;
@@ -5762,7 +5988,12 @@ void Editor::draw_dialogs() {
     dialog_shown_ = (int)dialog_;
     u.open_popup(id, anchor);
     if (dialog_ == Dialog::SaveAs) u.begin_edit(u.id("saveas_name"), dialog_text_, true);
-    if (dialog_ == Dialog::ExportTextures) u.begin_edit(u.id("exptex_dir"), dialog_text_, true);
+    if (dialog_ == Dialog::ExportTextures) {
+      u.begin_edit(u.id("exptex_dir"), dialog_text_, true);
+      export_session::Session session;
+      jpeg_texture_set = artist_ready_[0] && export_session::load(session, artist_raw_[0]) &&
+        to_lower(export_preferences::resolve(session.global, session.project, {}, {}, {}).texture.format) == "jpeg";
+    }
     if (dialog_ == Dialog::SaveSmat) u.begin_edit(u.id("smat_name"), dialog_text_, true);
     dialog_files_.clear();
     if (dialog_ == Dialog::OpenScene) scan_files(assets_dir_, ".scene", dialog_files_);
@@ -5785,6 +6016,10 @@ void Editor::draw_dialogs() {
       dialog_ = Dialog::None;
     };
     switch (dialog_) {
+      case Dialog::BlockoutReview:
+        title("Blockout    /    Review selection");
+        draw_blockout_review();
+        break;
       case Dialog::Collaboration:
         collaboration_panel();
         break;
@@ -5836,14 +6071,17 @@ void Editor::draw_dialogs() {
           if (collab_follow_ && collab_bound_scene_ == scene_.get()) {
             prepare_scene_save();
             const auto snapshot = scene_->clone();
-            if (save_scene(*snapshot, path)) close();
+            diagnostics::event("Save started");
+            diagnostics::before_save_write();
+            const bool saved = save_scene(*snapshot, path);
+            diagnostics::event(saved ? "Save completed" : "Save failed");
+            if (saved) close();
             else Log::error("Could not write %s", path.c_str());
             break;
           }
-          scene_->name = dialog_text_;
-          scene_->path = path;
+          const auto chosen_name = dialog_text_;
           close();
-          save_scene_cmd(false);
+          save_scene_target(false, path, chosen_name);
         }
         break;
       }
@@ -6011,12 +6249,19 @@ void Editor::draw_dialogs() {
         u.label({r.x + u.px(12) + u.row_h(), r.y, r.w - u.px(40), r.h}, "Assign the exported images to the material", u.theme.text_dim);
         Recti b = u.popup_row(u.row_h() + u.px(10));
         const Recti ex{b.right() - u.px(180), b.y + u.px(4), u.px(80), b.h - u.px(8)}, cancel{b.right() - u.px(92), b.y + u.px(4), u.px(80), b.h - u.px(8)};
+        const bool jpeg = jpeg_texture_set;
+        if (jpeg) {
+          const auto warning = u.popup_row();
+          u.label(warning, "Export JPEG? Color loses precision and alpha. Data stays PNG.");
+        }
         if (u.record_buttons) u.button_rects["exptex:Export"] = ex, u.button_rects["exptex:Cancel"] = cancel;
-        const bool go = u.button_enabled(ex, "Export", !dialog_text_.empty(), "Name a folder.") || (done && !dialog_text_.empty());
+        const bool go = u.button_enabled(ex, jpeg ? "Yes, JPEG" : "Export", !dialog_text_.empty(), "Name a folder.") ||
+                        (!jpeg && done && !dialog_text_.empty());
         if (u.button(cancel, "Cancel")) close();
         if (go && !dialog_text_.empty()) {
           std::vector<std::string> t = {"export", "textures", kPackingIds[export_packing_], dialog_text_};
           if (export_assign_) t.push_back("--assign");
+          if (jpeg) t.push_back("--allow-jpeg");
           close();
           export_textures_command(t);
         }
@@ -6184,7 +6429,10 @@ void Editor::draw_dialogs() {
         draw_wheel_settings();  // (task 0230)
         draw_user_shortcuts_settings();  // (task 0231)
         draw_ui_file_settings();
-        draw_livelink_settings();  // (task 0274)
+        draw_livelink_settings();
+        blockout_history::preferences(u, project_root_);
+        static project_export::Controls exports;
+        if (exports.draw(u, project_root_, artist_raw_[0], artist_ready_[0])) ++texture_settings_revision_;  // (task 0274)
         /* (After the keymap: its preset list opens below its field, and a row above would push the field down until the
          * list had to open upward - task 0152.) */
         Recti ri = u.popup_row(u.row_h() + u.px(4));  // (task 0152)
@@ -6226,7 +6474,9 @@ void Editor::load_artist_settings(bool local) {
   store = artist126::settings::Store(local);
   auto &raw = artist_raw_[local];
   const auto dir = local ? fs::parent(prefs_path_) : project_root_;
-  artist_ready_[local] = project_files::read_artist_settings(dir, raw) && store.load(raw);
+  project_settings::Store project;
+  artist_ready_[local] = project_files::read_artist_settings(dir, raw, local) &&
+                         (local ? store.load(raw) : project.load(raw) && store.load(project.legacy_payload()));
   if (!local) ++texture_settings_revision_;
   if (!artist_ready_[local]) Log::warn("Cannot read %s settings. Original preserved.", local ? "local" : "project");
 }
@@ -6242,10 +6492,16 @@ bool Editor::edit_artist_setting(artist126::settings::Scope scope, const std::st
   auto bytes = next.save();
   auto &raw = artist_raw_[local];
   const auto dir = local ? fs::parent(prefs_path_) : project_root_;
-  if (!project_files::save_artist_settings(dir, raw, bytes)) return false;
+  if (!local) {
+    project_settings::Store project;
+    if (!project.load(raw) || !project.replace_legacy(bytes)) return false;
+    bytes = project.save();
+  }
+  if (!project_files::save_artist_settings(dir, raw, bytes, local)) return false;
   raw.swap(bytes);
   store = std::move(next);
-  if (scope == Scope::Texture) ++texture_settings_revision_;
+  if (scope == Scope::Texture || (scope == Scope::Project && key == "import_mode") ||
+      (scope == Scope::Object && key == "instance_mode")) ++texture_settings_revision_;
   if (!local && key == "lighting") {
     edit_epoch::bump();
     if (livelink_) livelink_->lighting_policy_changed();
@@ -6254,6 +6510,9 @@ bool Editor::edit_artist_setting(artist126::settings::Scope scope, const std::st
 }
 
 void Editor::load_prefs() {
+  history_engine_folders_.clear();
+  history_engine_project_.clear();
+  history_engine_path_.clear();
   load_artist_settings(true);
   std::string active_panel;
   guidance_ = {};
@@ -6296,7 +6555,11 @@ void Editor::load_prefs() {
     else if (k == "theme") set_theme(v, false);
     else if (k == "layout" && !v.empty()) dock_reset(v);
     else if (k == "windows") windows_pref_ = v;
-    else if (k == "recent_scenes") recent_scenes_ = split_list(v, ';');
+    else if (k == "recent_scenes") {
+      const auto saved = split_list(v, ';');
+      recent_scenes_.clear();
+      for (auto it = saved.rbegin(); it != saved.rend(); ++it) note_recent_scene(*it);
+    }
     else if (k == "guides_seen") for (const std::string &g : split_list(v, ';')) guides_seen_.insert(g);
     else if (k == "guide_uses") {  // (task 0235: name:sessions;...)
       for (const std::string &e : split_list(v, ';')) {
@@ -6348,8 +6611,13 @@ void Editor::load_prefs() {
     else if (k == "rt_shadows") rt_shadows_ = v == "1";  // (round 543)
     else if (k == "always_redraw") always_redraw_ = v == "1";
     else if (k == "quality_tier") tier = std::atoi(v.c_str());
-    else if (k == "workspace") workspace_ = v;
-    else if (k == "opened") for (const std::string &o : split_list(v, ';')) opened_tabs_.insert((WindowKind)std::max(0, std::min((int)WindowKind::Count - 1, std::atoi(o.c_str()))));  // (task 0235)
+    else if (k == "workspace") workspace_ = retired_drawing_window_command("layout " + v) ? "Custom" : v;
+    else if (k == "opened") {
+      for (const std::string &o : split_list(v, ';')) {
+        const auto kind = (WindowKind)std::clamp(std::atoi(o.c_str()), 0, (int)WindowKind::Count - 1);
+        if (!retired_window(kind)) opened_tabs_.insert(kind);
+      }
+    }
     else if (k == "focus") focus_ = (uint32_t)std::strtoul(v.c_str(), nullptr, 10);
     else if (k == "alltools") show_all_tools_ = v == "1";
     else if (k == "alltabs") show_all_tabs_ = v == "1";  // (task 0235)
@@ -6489,6 +6757,20 @@ void Editor::points_command(const std::vector<std::string> &t) {
   GameObject *g = scene_->find_by_name(arg(2, ""));
   Component *pc = g ? g->point_source() : nullptr;
   Curve *cv = g ? g->curve() : nullptr;
+  if (verb == "preview" || verb == "repair" || verb == "detach") {
+    if (!cv || !g->get<edge_path::Link>()) {
+      Log::warn("Choose a linked edge curve.");
+      return;
+    }
+    if (verb == "preview") {
+      if (!edge_path::preview(*g)) Log::warn("No unique edge path found. Keep the curve or detach it.");
+      return;
+    }
+    if (verb == "detach" ? edge_path::detach(*g) : edge_path::accept(*g))
+      mark_changed(verb == "detach" ? "Detach Curve" : "Repair Curve");
+    else Log::warn("Preview the current path first.");
+    return;
+  }
   LightProbeGroupComponent *pgroup = g ? g->probe_group() : nullptr;
   /* Task 0054: extrude | cut | merge <object> <index...> (a curve's), close <object>, lattice <object> <u|v|w> <+1|-1>. */
   if (verb == "extrude" || verb == "cut" || verb == "merge" || verb == "close" || verb == "lattice") {

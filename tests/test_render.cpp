@@ -15060,4 +15060,24 @@ void run_render_tests() {
   tests_sampling_0922();
   tests_reference_1336();
   tests_reference_1368();
+  test("1671 MoonRay reports the WSL machine and installation even when Windows paths cannot translate", [] {
+    using moonray::WslProbe;
+    using moonray::parse_wsl_value;
+    const std::string warning = "wsl: Failed to translate 'D:\\old project\\tools'\r\n";
+    CHECK(parse_wsl_value(warning + "x86_64\r\n", WslProbe::Architecture) == "x86_64");
+    CHECK(parse_wsl_value("aarch64\n" + warning, WslProbe::Architecture) == "aarch64");
+    CHECK(parse_wsl_value("x86_64", WslProbe::Architecture) == "x86_64");
+    CHECK(parse_wsl_value(warning + warning + "/home/Artist Name\r\n", WslProbe::Home) == "/home/Artist Name");
+    CHECK(parse_wsl_value(warning + "v2026.29.1\n", WslProbe::Version) == "v2026.29.1");
+    CHECK(parse_wsl_value("", WslProbe::Architecture).empty());
+    CHECK(parse_wsl_value(warning, WslProbe::Architecture).empty());
+    CHECK(parse_wsl_value(warning, WslProbe::Home).empty());
+    CHECK(parse_wsl_value(warning, WslProbe::Version).empty());
+    CHECK(parse_wsl_value("unexpected error: D:\\private", WslProbe::Architecture).empty());
+    CHECK(parse_wsl_value("relative/home", WslProbe::Home).empty());
+    CHECK(parse_wsl_value("x86_64\naarch64\n", WslProbe::Architecture).empty());
+    CHECK(parse_wsl_value("cat: permission denied", WslProbe::Version).empty());
+    const auto distros = moonray::parse_wsl_list(warning + "Ubuntu\r\n");
+    CHECK(distros.size() == 1 && distros.front() == "Ubuntu");
+  });
 }

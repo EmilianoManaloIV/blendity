@@ -17190,7 +17190,106 @@ static void tests_animation_0900() {
   });
 }
 
+static void tests_animation_1696() {
+  test("1696: Preview and ruler scrubbing leave a saved scene saved and preserve earlier edits", [] {
+    Editor ed;
+    ed.init_headless(1400, 900);
+    ed.record_buttons_for_test(true);
+    GameObject *root = ed.scene().create("R1696Slider");
+    root->set_local_position({2, 0, 0});
+    ed.command("select R1696Slider");
+    ed.command("layout Animation");
+    ed.command("anim new R1696Preview");
+    ed.command("anim key . Position 0 0 0");
+    ed.command("anim key . Position 0 60 6");
+    ed.command("anim interp . Position 0 0 linear");
+    r34_steps(ed, 3);
+    Recti preview, ruler;
+    const bool ready = ed.button_rect_for_test("anim:Preview", preview) && ed.button_rect_for_test("anim_ruler", ruler);
+    CHECK(ready && ed.anim_clip_for_test());
+    if (!ready || !ed.anim_clip_for_test()) return;
+    const size_t steps = ed.undo_steps_for_test();
+    const auto toggle = [&] { r34_click(ed, preview.x + preview.w / 2, preview.y + preview.h / 2); };
+    ed.clear_scene_dirty_for_test();
+    toggle();
+    CHECK(ed.anim_preview_for_test() && !ed.scene_dirty_for_test());
+    r34_click(ed, ruler.x + ruler.w / 2, ruler.y + ruler.h / 2);
+    const float frame = ed.anim_frame_for_test();
+    CHECK(frame > 0 && frame < 60);
+    CHECK_NEAR(root->local().position.x, frame * 0.1f, 1e-4f);
+    CHECK(!ed.scene_dirty_for_test());
+    toggle();
+    CHECK(!ed.anim_preview_for_test() && !ed.scene_dirty_for_test());
+    CHECK_NEAR(root->local().position.x, 2.0f, 1e-6f);
+    CHECK(ed.undo_steps_for_test() == steps);
+
+    root->set_local_position({4, 0, 0});
+    ed.mark_changed_for_test("Move before Preview");
+    ed.step_frame_headless();
+    toggle();
+    CHECK(ed.anim_preview_for_test() && ed.scene_dirty_for_test());
+    toggle();
+    CHECK(!ed.anim_preview_for_test() && ed.scene_dirty_for_test());
+    CHECK_NEAR(root->local().position.x, 4.0f, 1e-6f);
+    CHECK(ed.undo_steps_for_test() == steps + 1);
+  });
+
+  test("1696: inserting and recording keys during Preview still mark the scene as changed", [] {
+    Editor ed;
+    ed.init_headless(1400, 900);
+    GameObject *root = ed.scene().create("R1696Record");
+    ed.command("select R1696Record");
+    ed.command("anim new R1696Keys");
+    ed.command("anim key . Position 0 0 0");
+    ed.step_frame_headless();
+    ed.clear_scene_dirty_for_test();
+    ed.command("anim preview on");
+    ed.command("anim key . Position 0 30 3");
+    ed.step_frame_headless();
+    ed.command("anim preview off");
+    CHECK(ed.scene_dirty_for_test());
+
+    ed.clear_scene_dirty_for_test();
+    ed.command("anim record on");
+    ed.command("anim frame 15");
+    ed.step_frame_headless();
+    CHECK(ed.anim_record_for_test() && !ed.scene_dirty_for_test());
+    const size_t steps = ed.undo_steps_for_test();
+    root->set_local_position({5, 0, 0});
+    ed.mark_changed_for_test("Move while recording");
+    ed.step_frame_headless();
+    ed.command("anim preview off");
+    CHECK(ed.scene_dirty_for_test() && ed.undo_steps_for_test() == steps + 1);
+    const auto clip = ed.anim_clip_for_test();
+    const auto *track = clip ? clip->find("", "Position", 0) : nullptr;
+    CHECK(track && track->key_at(15) >= 0);
+  });
+}
+
 void run_animation_tests() {
+  test("1698: a Sequencer clip with spaces can be renamed, retimed and removed", [] {
+    Editor ed;
+    ed.init_headless(1400, 900);
+    ed.scene().create("R1698Actor");
+    ed.command("select R1698Actor");
+    ed.command("anim new R1698Walk");
+    ed.command("anim key . Position 0 30 3");
+    const auto clip = ed.anim_clip_for_test();
+    CHECK(clip != nullptr);
+    if (!clip) return;
+    ed.command("seq new R1698Sequence");
+    ed.command("seq add \"" + clip->asset_path + "\" 0 0");
+    const auto seq = ed.seq_for_test_sequence();
+    const auto original = fs::stem(clip->asset_path);
+    CHECK(seq && seq->find(original));
+    if (!seq || !seq->find(original)) return;
+    ed.command("seq rename \"" + original + "\" \"Walk to door\"");
+    CHECK(seq->find("Walk to door") && !seq->find(original));
+    ed.command("seq speed \"Walk to door\" 2");
+    CHECK(seq->find("Walk to door") && seq->find("Walk to door")->speed == 2);
+    ed.command("seq remove \"Walk to door\"");
+    CHECK(!seq->find("Walk to door"));
+  });
   tests_animation_0900();
   tests_animation_0879();
   tests_animation_0878();
@@ -17253,4 +17352,5 @@ void run_animation_tests() {
   tests_round660();
   tests_round661();
   tests_round672();
+  tests_animation_1696();
 }

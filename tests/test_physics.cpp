@@ -3714,6 +3714,101 @@ static void tests_round901() {
   });
 }
 
+static void tests_gallery_colliders() {
+  test("1597 Thin galleries keep arched doors and windows open without losing their walls", [] {
+    if (!blockout::crisp_available()) return (void)std::printf("    skipped (exact Blockout required)\n");
+    Editor ed;
+    ed.init_headless(800, 500);
+    ed.viewport_device_for_test(1);
+    ed.set_render_cache_verify(false);
+    for (const char *cmd : {"select Plane", "delete", "select Utah Teapot", "delete"}) ed.command(cmd);
+    for (bool windows : {false, true}) {
+      ed.command("select Main Camera");
+      ed.command("blockout add room box 6 4 30");
+      ed.command(windows ? "position 10 2 0" : "position 0 2 0");
+      const std::vector<const char *> styles = windows
+          ? std::vector<const char *>{"opening", "single", "double", "arched", "fixed", "grid", "round"}
+          : std::vector<const char *>{"opening", "single", "double", "sliding", "arched", "revolving"};
+      for (size_t i = 0; i < styles.size(); ++i) {
+        ed.command(windows ? "select Room (1)" : "select Room");
+        ed.command(std::string(windows ? "blockout add window " : "blockout add door ") +
+                   styles[i] + (windows ? " 1.6 2.5 0.9" : " 2 2.6"));
+        ed.command(std::string(windows ? "position 6.9 0 " : "position -3.1 0 ") + std::to_string(4 * int(i) - 12));
+        if (i) ed.command(windows ? "blockout set glass on" : "blockout set leaf on");
+      }
+      ed.command("blockout wait");
+      r34_steps(ed, 2);
+      auto *g = ed.scene().find_by_name(windows ? "Blockout (1)" : "Blockout");
+      CHECK(g && g->get<Blockout>() && g->mesh_filter());
+      if (!g || !g->get<Blockout>() || !g->mesh_filter()) return;
+      ColliderFit fit;
+      std::string error;
+      if (!preview_compound(*g, kCompoundLimit, 0, fit, error)) {
+        std::printf("    %s gallery fit refused: %s\n", windows ? "window" : "door", error.c_str());
+        CHECK(false);
+        return;
+      }
+      CHECK(fit.sampled && fit.parts.size() > 1 && fit.parts.size() < 128);
+      if (fit.parts.size() <= 1) return;
+      auto check = [&](const std::vector<ColliderPart> &parts) {
+        const Mat4 local = g->world_matrix().inverse();
+        auto solid = [&](float x, float y, float z) {
+          const Vec3 p = local.point({x, y, z});
+          for (const auto &part : parts)
+            if (collider_contains(part, p)) return true;
+          return false;
+        };
+        for (const auto &p : parts) CHECK(p.shape == 0);
+        const float x = windows ? 6.9f : -3.1f;
+        for (size_t i = 0; i < styles.size(); ++i) {
+          const float z = 4.f * float(i) - 12.f;
+          CHECK(!solid(x, 1.47f, z + 0.21f));
+          CHECK(solid(x, 1.47f, z + 1.60f));
+          CHECK(solid(x, 3.12f, z + 0.21f));
+          CHECK(solid(x, 0.37f, z + 0.21f) == windows);
+          CHECK(!solid(x + 3, 2, z));
+          CHECK(solid(x + 3, -0.10f, z) && solid(x + 3, 4.10f, z));
+        }
+      };
+      check(fit.parts);
+      ColliderFit refused;
+      CHECK(!preview_compound(*g, int(fit.parts.size()) - 1, 0, refused, error));
+      CHECK(refused.parts.empty() && error.find("Part limit") != std::string::npos);
+      CHECK(!g->get<CompoundColliderComponent>());
+      Scene imported;
+      auto *plain = imported.create("Imported gallery");
+      plain->add<MeshFilter>()->mesh = g->mesh_filter()->mesh;
+      CHECK(!preview_compound(*plain, kCompoundLimit, 0, refused, error) && refused.parts.empty());
+      CHECK(apply_compound(*g, fit, error));
+      Scene reopened;
+      CHECK(load_scene_text(save_scene_text(ed.scene()), reopened, error));
+      auto *copy = reopened.find(g->id);
+      std::vector<ColliderPart> saved;
+      CHECK(copy && compound_parts(*copy, saved) && saved.size() == fit.parts.size());
+      if (!saved.empty()) check(saved);
+
+      // A folder changes the piece hierarchy but leaves the gallery in place.
+      auto *folder = ed.scene().create("Room group", g);
+      auto *room = ed.scene().find_by_name(windows ? "Room (1)" : "Room");
+      CHECK(room && room->get<BlockoutPiece>());
+      if (!room || !room->get<BlockoutPiece>()) return;
+      ed.scene().set_parent(room, folder);
+      ed.select_for_test(g->id, false);
+      ed.command("blockout wait");
+      r34_steps(ed, 2);
+      ColliderFit grouped;
+      CHECK(preview_compound(*g, kCompoundLimit, 0, grouped, error) && grouped.sampled);
+      if (!grouped.parts.empty()) check(grouped.parts);
+      ed.command("blockout bake");
+      r34_steps(ed, 2);
+      CHECK(g->get<BlockoutBaked>());
+      ColliderFit baked;
+      CHECK(preview_compound(*g, kCompoundLimit, 0, baked, error) && baked.sampled);
+      if (!baked.parts.empty()) check(baked.parts);
+    }
+  });
+}
+
 void run_physics_tests() {
   tests_round299();
   physics_tests();
@@ -3722,4 +3817,5 @@ void run_physics_tests() {
   tests_round176();
   tests_round188();
   tests_round901();
+  tests_gallery_colliders();
 }

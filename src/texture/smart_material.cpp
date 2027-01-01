@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // Smart materials and texture sets (ADR 0082, task 0246).
 #include "smart_material.h"
+#include "../image/texture_export.h"
 
 #include "../core/core.h"
 #include "../render/canvas.h"
@@ -207,6 +208,11 @@ std::vector<std::string> texture_packing_maps(const std::string &packing) {
 }
 
 bool export_texture_set(ProceduralTexture &t, const std::string &packing, const std::string &dir, std::vector<std::string> &files, std::string *error) {
+  return export_texture_set(t, packing, dir, files, error, {});
+}
+
+bool export_texture_set(ProceduralTexture &t, const std::string &packing, const std::string &dir,
+                        std::vector<std::string> &files, std::string *error, const TextureSetOptions &options) {
   const std::vector<std::string> maps = texture_packing_maps(packing);
   if (maps.empty()) {
     if (error) *error = "no packing '" + packing + "' (gltf, unity, urp, hdrp, unreal, poiyomi, liltoon, separate)";
@@ -254,15 +260,53 @@ bool export_texture_set(ProceduralTexture &t, const std::string &packing, const 
     return px;
   };
   files.clear();
+  // Resolve every requested conversion before replacing any existing output.
+  const auto configured = [](const auto &f) {
+    return !f.format.empty() || !f.compression.empty() || !f.resolution.empty();
+  };
+  const bool custom = configured(options.color) || configured(options.normal) || configured(options.material);
+  std::vector<std::pair<std::string, std::string>> encoded;
   for (const std::string &map : maps) {
     const std::vector<uint32_t> px = pack(map);
     const bool alpha = map == "Albedo" || map == "MetallicSmoothness" || map == "MaskMap" || map == "BaseMap" || map == "MainTex" || map == "MetallicGlossMap" || map == "PackedMaps";
+    using image_export::Role;
+    const bool color = map == "BaseColor" || map == "Albedo" || map == "BaseMap" || map == "MainTex" ||
+                       map == "Emissive" || map == "Emission" || map == "EmissionMap";
+    const bool normal_map = map == "Normal" || map == "BumpMap";
+    const auto &fields = color ? options.color : normal_map ? options.normal : options.material;
+    if (custom) {
+      Bitmap bitmap{p.w, p.h, false, std::vector<uint8_t>(n * 4), {}};
+      for (size_t i = 0; i < n; ++i) {
+        bitmap.rgba8[4*i] = uint8_t(px[i] >> 16);
+        bitmap.rgba8[4*i+1] = uint8_t(px[i] >> 8);
+        bitmap.rgba8[4*i+2] = uint8_t(px[i]);
+        bitmap.rgba8[4*i+3] = uint8_t(px[i] >> 24);
+      }
+      const auto role = color ? Role::Color : normal_map ? Role::Normal : Role::Packed;
+      auto copy = image_export::export_texture(bitmap, role, fields, image_export::local_receiver());
+      if (copy.decision.supported && copy.decision.loss.any() && options.allow_jpeg &&
+          copy.options.format == image_export::Format::JPEG)
+        copy = image_export::export_texture(bitmap, role, fields, image_export::local_receiver(), copy.decision.loss);
+      if (!copy.payload.error.empty()) {
+        if (error) *error = map + ": " + copy.payload.error;
+        return false;
+      }
+      const auto ext = copy.options.format == image_export::Format::JPEG ? ".jpg" : ".png";
+      files.push_back(fs::join(dir, t.name + "_" + map + ext));
+      encoded.emplace_back(files.back(), std::move(copy.payload.bytes));
+      continue;
+    }
     const std::string path = fs::join(dir, t.name + "_" + map + ".png");
     if (!write_png(path, px.data(), p.w, p.h, p.w, alpha)) {
       if (error) *error = "could not write " + path;
       return false;
     }
     files.push_back(path);
+  }
+  for (const auto &file : encoded) {
+    if (fs::write_file(file.first, file.second)) continue;
+    if (error) *error = "could not write " + file.first;
+    return false;
   }
   return true;
 }

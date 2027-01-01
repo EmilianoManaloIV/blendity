@@ -5,6 +5,7 @@
 #pragma once
 
 #include "blockout.h"
+#include "blockout_reapply.h"
 #include "scene.h"
 
 #include <unordered_set>
@@ -150,6 +151,7 @@ struct BlockoutStatus {
 /* What the editor keeps beside the settings (not saved). A copy (undo, Play's clone, a duplicate) keeps what the mesh was
  * built from and the faces' origins, but not the kernel's cache: that belongs to one object and one worker at a time. */
 struct BlockoutState {
+  blockout_reapply::Session reapply;
   bool hash_valid = false;      // `hash` is the snapshot the mesh (or a refusal) was made from
   uint64_t hash = 0;
   blockout::Faces faces;        // the faces' origins, for the mesh below
@@ -164,10 +166,11 @@ struct BlockoutState {
   std::unique_ptr<blockout::Cache> cache;
   BlockoutState() = default;
   BlockoutState(const BlockoutState &o)
-      : hash_valid(o.hash_valid), hash(o.hash), faces(o.faces), faces_mesh(o.faces_mesh), faces_version(o.faces_version), faces_hash(o.faces_hash), status(o.status),
+      : reapply(o.reapply), hash_valid(o.hash_valid), hash(o.hash), faces(o.faces), faces_mesh(o.faces_mesh), faces_version(o.faces_version), faces_hash(o.faces_hash), status(o.status),
         logged_why(o.logged_why), refused(o.refused), window_fits(o.window_fits), swing_cuts(o.swing_cuts) {}
   BlockoutState &operator=(const BlockoutState &o) {
     if (this == &o) return *this;
+    reapply = o.reapply;
     hash_valid = o.hash_valid, hash = o.hash, faces = o.faces, faces_mesh = o.faces_mesh, faces_version = o.faces_version, faces_hash = o.faces_hash, status = o.status;
     logged_why = o.logged_why, refused = o.refused, window_fits = o.window_fits, swing_cuts = o.swing_cuts;
     cache.reset();
@@ -236,6 +239,11 @@ struct BlockoutPiece : ComponentBase<BlockoutPiece> {
   float height = 1.0f; // Cylinder, Outline; an Arch's depth along Z
   int segments = 24;   // Cylinder, Sphere, Arch (its blocks)
   int rings = 12;      // Sphere
+  float sphere_cut = 180.0f;  // degrees from the pole, 90 for a hemisphere
+  float sphere_height = 0.0f; // retained height, zero follows radius
+  float sphere_opening = 0.0f; // room aperture measured from the pole
+  bool sphere_inverted = false; // pole at -Y
+  bool sphere_open_rim = false; // omit the flat slab at the cut
   /* Round 480 (task 0456). Stairs: the steps, and whether each stands on the ground (Fill Under) or the flight has a slab under it.
    * Arch: the inner radius and the angle it spans, in degrees. Outline: its corners as (x, z) in the piece's XZ plane, 3 to 256,
    * pulled up by `height`. Mesh: the name of an object of the scene with a MeshFilter - its evaluated mesh is the piece, placed by
@@ -314,6 +322,7 @@ struct BlockoutPiece : ComponentBase<BlockoutPiece> {
   float texture_offset_u = 0.0f, texture_offset_v = 0.0f, texture_rotation = 0.0f;
   float texture_scale = 0.0f, class_scale[kBlockoutClasses] = {}, material_blend = 0.0f;
   std::vector<BlockoutFaceSurface> face_surfaces;  // sorted by side
+  std::string cut_sections;  // empty keeps a joined cut local to its original section
   const BlockoutFaceSurface *face_surface(uint32_t side) const;
   // Return whether anything changed. Empty material + inherited scale and blend removes an assignment.
   bool set_face_surface(uint32_t side, const std::string &material, float scale, float blend = -1.0f);

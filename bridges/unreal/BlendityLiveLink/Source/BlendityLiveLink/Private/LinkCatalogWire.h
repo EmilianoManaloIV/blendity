@@ -117,6 +117,21 @@ struct Catalog {
     return true;
   }
 
+  const std::string* history_mesh(const State& s, const Json& session, int64_t id,
+                                  uint64_t revision, bool live) const {
+    if (!revision || line(s,session).empty() || !s.pending.empty()) return nullptr;
+    auto record = s.records.find(id);
+    auto copy = meshes.find(id);
+    if (record == s.records.end() || copy == meshes.end() || copy->second.revision != revision ||
+        copy->second.bytes.empty()) return nullptr;
+    const auto& r = record->second;
+    if (r.unlinked || r.missing) return nullptr;
+    if (copy->second.removed) {
+      if (!r.deleted || r.source || live || users.count(id) || copy->second.removed != r.root) return nullptr;
+    } else if (r.deleted || !r.source || !live || !users.count(id) ||
+               !users.at(id).count("Meshes/" + std::to_string(id))) return nullptr;
+    return &copy->second.bytes;
+  }
   std::string line(const State& s, const Json& session, int64_t reverse = 0, bool cancel = false) const {
     const auto& peer = session["peer"].str;
     const auto& sid = session["session"].str;

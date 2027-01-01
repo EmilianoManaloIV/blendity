@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #pragma once
 
+#include "git_author.h"
 #include "project_git_status.h"
 
 #include <atomic>
@@ -34,8 +35,11 @@ struct Request {
   std::string expected_branch_tip;
   size_t history_offset = 0;
   std::string history_anchor;
+  // Supplied together only by git_partial::stage after scene review and reload.
+  std::string partial_index, partial_saved, partial_candidate;
   bool auto_stage = false;  // Commit exact reviewed working files when nothing is staged.
   bool remote_branch = false;     // SwitchBranch creates a tracking branch from cached origin/<branch>.
+  std::optional<VerifiedAccount> verified_account;  // Never fetched by a commit.
 };
 
 struct Version {
@@ -69,6 +73,7 @@ struct Result {
   std::vector<BranchInfo> branches;
   std::vector<std::string> ignored_paths;  // Status checks tracked names. Inventory adds ignored-only files.
   bool merge_pending = false;
+  RepositoryAuthor repository_author;
 };
 
 struct CommandResult {

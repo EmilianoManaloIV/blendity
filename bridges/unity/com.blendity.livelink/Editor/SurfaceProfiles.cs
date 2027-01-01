@@ -64,7 +64,35 @@ namespace Blendity.LiveLink
             public Input Source;
             public Material Value;
             public Shader Shader;
-            public string Report;
+            public string Report, Token;
+            string state;
+            readonly Dictionary<int, (Texture, uint, FilterMode, TextureWrapMode, TextureWrapMode, TextureWrapMode, int, float)>
+                maps = new Dictionary<int, (Texture, uint, FilterMode, TextureWrapMode, TextureWrapMode, TextureWrapMode, int, float)>();
+
+            static (Texture, uint, FilterMode, TextureWrapMode, TextureWrapMode, TextureWrapMode, int, float) MapState(Texture map)
+                => (map, map.updateCount, map.filterMode, map.wrapModeU, map.wrapModeV, map.wrapModeW, map.anisoLevel, map.mipMapBias);
+
+            public void CaptureDisplay()
+            {
+                state = UnityEditor.EditorJsonUtility.ToJson(Value);
+                maps.Clear();
+                foreach (int id in Value.GetTexturePropertyNameIDs())
+                {
+                    var map = Value.GetTexture(id);
+                    maps.Add(id, map ? MapState(map) : default);
+                }
+            }
+
+            public bool DisplayMatches()
+            {
+                if (string.IsNullOrEmpty(state) || state != UnityEditor.EditorJsonUtility.ToJson(Value)) return false;
+                foreach (var pair in maps)
+                {
+                    var map = Value.GetTexture(pair.Key);
+                    if (!pair.Value.Equals(map ? MapState(map) : default)) return false;
+                }
+                return true;
+            }
         }
 
         readonly Dictionary<int, Entry> entries = new Dictionary<int, Entry>();
@@ -80,8 +108,20 @@ namespace Blendity.LiveLink
                 a.Relief.Equals(b.Relief) && a.Glow.Equals(b.Glow);
         }
 
+        static bool Matches(Entry entry, Input input)
+        {
+            return entry != null && entry.Value && entry.Value.shader == entry.Shader && Same(entry.Source, input);
+        }
+
+        Entry FindShared(Input input)
+        {
+            foreach (var candidate in entries.Values)
+                if (Matches(candidate, input)) return candidate;
+            return null;
+        }
+
         internal bool TryGet(int key, Input input, Material current, out Material result, out string report,
-            List<UnityEngine.Object> created = null)
+            List<UnityEngine.Object> created = null, bool paired = false, string token = null)
         {
             result = current;
             entries.TryGetValue(key, out Entry old);
@@ -90,34 +130,66 @@ namespace Blendity.LiveLink
                 report = "Local material or shader retained.";
                 return false;
             }
-            var staged = new List<UnityEngine.Object>();
+            List<UnityEngine.Object> staged = null;
             try
             {
-                foreach (var candidate in entries.Values)
+                // Paired keys own their displayed surfaces even when two
+                // sources send identical inputs and transport texture aliases.
+                var candidate = paired ? old : FindShared(input);
+                if (candidate != null && (!paired || (candidate.Token == token &&
+                    Matches(candidate, input) && candidate.DisplayMatches())))
                 {
-                    if (!candidate.Value || candidate.Value.shader != candidate.Shader || !Same(candidate.Source, input))
-                        continue;
-                    entries[key] = candidate;
+                    if (!paired) entries[key] = candidate;
                     result = candidate.Value;
                     report = candidate.Report;
                     return true;
                 }
+                staged = new List<UnityEngine.Object>();
                 var shader = Shader.Find(ShaderName(input.Pipeline));
                 if (!shader || !shader.isSupported) throw new FormatException("Install the active pipeline Lit shader.");
                 var material = new Material(shader) { name = string.IsNullOrWhiteSpace(input.Name) ? "Blendity surface " + key : input.Name };
                 staged.Add(material);
                 report = Configure(material, input, staged);
-                entries[key] = new Entry { Source = input, Value = material, Shader = shader, Report = report };
+                var entry = new Entry { Source = input, Value = material, Shader = shader, Report = report, Token = token };
+                if (paired) entry.CaptureDisplay();
+                entries[key] = entry;
                 created?.AddRange(staged);
                 result = material;
                 return true;
             }
             catch (Exception e)
             {
-                foreach (var item in staged) UnityEngine.Object.DestroyImmediate(item);
+                if (staged != null)
+                    foreach (var item in staged) UnityEngine.Object.DestroyImmediate(item);
                 report = e.Message;
                 return false;
             }
+        }
+
+        internal void Rebind(int key, Material material)
+        {
+            // The displayed copy has its own texture references and revisions.
+            // The transport input can stay unchanged while an artist edits it.
+            var entry = entries[key];
+            entry.Value = material;
+            entry.CaptureDisplay();
+        }
+
+        // Rebind can keep an identical displayed texture while the new transport
+        // alias names a fresh copy. Only direct maps share their source sampler.
+        internal Texture SamplerSource(int key, string channel, Texture2D source)
+        {
+            if (!entries.TryGetValue(key, out var entry) || !entry.Value) return source;
+            var input = entry.Source;
+            bool hd = input.Pipeline == "hdrp";
+            string property;
+            if (channel == "Base Map" && input.ColorMap.Texture == source && !input.Opacity.Texture)
+                property = hd ? "_BaseColorMap" : input.Pipeline == "builtin" ? "_MainTex" : "_BaseMap";
+            else if (channel == "Emission Map" && input.Glow.Texture == source && input.Emission.maxColorComponent > 0)
+                property = hd ? "_EmissiveColorMap" : "_EmissionMap";
+            else return source;
+            var displayed = entry.Value.GetTexture(property);
+            return displayed ? displayed : source;
         }
 
         sealed class Pixels
@@ -264,7 +336,10 @@ namespace Blendity.LiveLink
             Float(m, "_ZWrite", blend ? 0 : 1);
             if (mask) m.EnableKeyword("_ALPHATEST_ON");
             if (blend) m.EnableKeyword(standard ? "_ALPHABLEND_ON" : "_SURFACE_TYPE_TRANSPARENT");
-            m.SetOverrideTag("RenderType", blend ? "Transparent" : mask ? "TransparentCutout" : "Opaque");
+            // Standard clears a redundant opaque override during editor validation.
+            // Start with the native tag before either delivery path records ownership.
+            string renderType = blend ? "Transparent" : mask ? "TransparentCutout" : "Opaque";
+            m.SetOverrideTag("RenderType", standard && !blend && !mask ? "" : renderType);
             m.renderQueue = blend ? 3000 : mask ? 2450 : -1;
             return report;
         }
@@ -289,6 +364,7 @@ namespace Blendity.LiveLink
         {
             profiles1093 = new SurfaceProfiles();
             translated1093.Clear();
+            replayMaterials.Clear();
             explicit1093.Clear();
             report1093 = "";
         }
@@ -297,6 +373,78 @@ namespace Blendity.LiveLink
         {
             if (report1093.Length != 0)
                 UnityEditor.EditorGUILayout.HelpBox(report1093, UnityEditor.MessageType.Info);
+        }
+
+        // The sender announces materials before their pixels. Keep the checked
+        // binding across those temporary untextured assignments for this replay.
+        static readonly System.Runtime.CompilerServices.ConditionalWeakTable<Material, string> materialTokens =
+            new System.Runtime.CompilerServices.ConditionalWeakTable<Material, string>();
+        readonly Dictionary<int, (Material material, MaterialStamp stamp)> replayMaterials =
+            new Dictionary<int, (Material, MaterialStamp)>();
+
+        static bool SameMap(Texture a, Texture b)
+        {
+            if (a == b) return true;
+            return a is Texture2D left && b is Texture2D right && left.isReadable && right.isReadable &&
+                left.name == right.name && left.width == right.width && left.height == right.height &&
+                left.graphicsFormat == right.graphicsFormat && left.mipmapCount == right.mipmapCount &&
+                left.filterMode == right.filterMode && left.wrapModeU == right.wrapModeU &&
+                left.wrapModeV == right.wrapModeV && left.wrapModeW == right.wrapModeW &&
+                left.anisoLevel == right.anisoLevel && left.mipMapBias.Equals(right.mipMapBias) &&
+                SamePixels(left.GetRawTextureData(), right.GetRawTextureData());
+        }
+
+        static bool SameSurface(Material previous, Material next)
+        {
+            if (!previous || previous.shader != next.shader || previous.name != next.name) return false;
+            if (previous == next) return true;
+            var shader = next.shader;
+            for (int i = 0; i < shader.GetPropertyCount(); ++i)
+            {
+                int id = shader.GetPropertyNameId(i);
+                switch (shader.GetPropertyType(i))
+                {
+                    case UnityEngine.Rendering.ShaderPropertyType.Texture:
+                        if (!previous.GetTextureScale(id).Equals(next.GetTextureScale(id)) ||
+                            !previous.GetTextureOffset(id).Equals(next.GetTextureOffset(id)) ||
+                            !SameMap(previous.GetTexture(id), next.GetTexture(id))) return false;
+                        break;
+                    case UnityEngine.Rendering.ShaderPropertyType.Color:
+                    case UnityEngine.Rendering.ShaderPropertyType.Vector:
+                        if (!previous.GetVector(id).Equals(next.GetVector(id))) return false;
+                        break;
+                    case UnityEngine.Rendering.ShaderPropertyType.Int:
+                        if (previous.GetInteger(id) != next.GetInteger(id)) return false;
+                        break;
+                    default:
+                        if (!previous.GetFloat(id).Equals(next.GetFloat(id))) return false;
+                        break;
+                }
+            }
+
+            // Compare serialized flags, keywords, tags and saved properties too.
+            // A saved map can have a different reference from its decoded copy.
+            var copy = new Material(next) { name = next.name, hideFlags = next.hideFlags };
+            try
+            {
+                foreach (int id in next.GetTexturePropertyNameIDs())
+                    if (next.GetTexture(id) != previous.GetTexture(id))
+                        copy.SetTexture(id, previous.GetTexture(id));
+                return UnityEditor.EditorJsonUtility.ToJson(previous) == UnityEditor.EditorJsonUtility.ToJson(copy);
+            }
+            finally { UnityEngine.Object.DestroyImmediate(copy); }
+        }
+
+        void RememberReplay(int key, Material existing)
+        {
+            // AssignMaterials has checked the paired slot, shader, saved surface
+            // and map references. A domain reload loses the weak token table.
+            if (scope == null || seen == null || !Bound || Pipeline == "custom" ||
+                replayMaterials.ContainsKey(key) || !materialMsgs.TryGetValue(key, out var frame)) return;
+            string token = frame.GetString("material126");
+            if (!SyncScope.Token(token) ||
+                (materialTokens.TryGetValue(existing, out string prior) && prior != token)) return;
+            replayMaterials.Add(key, (existing, new MaterialStamp(existing)));
         }
 
         partial void Resolve1093(int key, Material existing, ref Material incoming)
@@ -319,6 +467,8 @@ namespace Blendity.LiveLink
                     owned1093.Remove(incoming);
                     owned1093.Add(incoming, incoming.shader);
                     translated1093.Remove(key);
+                    if (scope != null && ToonMapsReady(legacy))
+                        materials[key] = incoming = AdoptReplay(key, legacy.GetString("material126"), incoming);
                     return;
                 }
                 try { Translate1093(key, legacy); }
@@ -344,14 +494,46 @@ namespace Blendity.LiveLink
             return string.IsNullOrWhiteSpace(name) ? frame : new Json(frame) { ["name"] = name };
         }
 
+        bool ToonMapsReady(Json frame)
+        {
+            var maps = frame.GetDict("maps");
+            if (maps == null) return true;
+            foreach (var slot in maps.Values)
+                if (!(slot is Json map) || !texByKey.TryGetValue((int)map.GetNumber("texture"), out var texture) || !texture)
+                    return false;
+            return true;
+        }
+
+        Material AdoptReplay(int key, string token, Material next)
+        {
+            if (replayMaterials.TryGetValue(key, out var replay))
+            {
+                replayMaterials.Remove(key);
+                if (replay.material && replay.stamp.Matches(replay.material) &&
+                    SyncScope.Token(token) && (!materialTokens.TryGetValue(replay.material, out var prior) || prior == token) &&
+                    SameSurface(replay.material, next))
+                    next = replay.material;
+            }
+            if (SyncScope.Token(token) && !materialTokens.TryGetValue(next, out _))
+                materialTokens.Add(next, token);
+            return next;
+        }
+
         bool Translate1093(int key, Json data)
         {
             var input = Read1093(data);
             input.Name = MaterialName1093(data);
             translated1093.TryGetValue(key, out Material previous);
-            if (!profiles1093.TryGet(key, input, previous, out Material next, out report1093)) return false;
-            if (scope != null && Pipeline == "builtin" && input.Alpha == "OPAQUE")
-                next.SetOverrideTag("RenderType", "");
+            string token = scope != null && materialMsgs.TryGetValue(key, out var source)
+                ? source.GetString("material126") : null;
+            if (!profiles1093.TryGet(key, input, previous, out Material next, out report1093,
+                                     paired: scope != null, token: token)) return false;
+            if (scope != null)
+            {
+                var resolved = AdoptReplay(key, token, next);
+                if (resolved != next) profiles1093.Rebind(key, resolved);
+                next = resolved;
+            }
             translated1093[key] = next;
             owned1093.GetValue(next, material => material.shader);
             return true;

@@ -11,7 +11,7 @@ and a port in the preferences stay for a manual link."""
 bl_info = {
     "name": "Blendity Live Link",
     "author": "Blendity",
-    "version": (1, 2, 6),
+    "version": (1, 2, 7),
     "blender": (4, 2, 0),
     "location": "View3D > Sidebar > Blendity",
     "description": "Follow the scene open in Blendity live (blendity-livelink/1)",
@@ -38,14 +38,90 @@ CONNECT_SECONDS = 1.5
 _IN_PROGRESS = {0, errno.EINPROGRESS, errno.EWOULDBLOCK, getattr(errno, "WSAEWOULDBLOCK", 10035)}
 
 
+class _Import:
+    """Count applied owners in one snapshot. The end of the owner list can precede the GLBs."""
+
+    def __init__(self, initial):
+        self.initial = initial
+        self.owners = set()
+        self.meshes = set()
+        self.expected = None
+        self.listed = False
+        self.failed = False
+        self.last_operator = None
+        self.active_until = 0.0
+
+    def record(self, msg, target):
+        kind = msg["t"]
+        if kind == "object":
+            oid = msg["id"]
+            if self.listed and oid not in self.owners:
+                self.expected = None
+                self.initial = False
+            self.owners.add(oid)
+            if msg.get("kind") != "mesh":
+                self.meshes.discard(oid)
+        elif kind == "sync_end":
+            self.listed = True
+            count = msg.get("baseMeshes")
+            if type(count) is int and 0 <= count <= len(self.owners):
+                self.expected = count
+            else:
+                self.initial = False
+                self.failed |= "baseMeshes" in msg
+        elif kind == "mesh" and msg.get("level", 0) == 0:
+            if msg.get("prepare127") or msg.get("revision126", {}).get("op") in ("preview", "cancel"):
+                return
+            oid = msg.get("id")
+            if oid in self.owners and target.applied_mesh == oid:
+                self.meshes.add(oid)
+            else:
+                self.failed = True
+                self.initial = False
+        elif kind in ("delete", "restore126"):
+            self.owners.discard(msg.get("id"))
+            self.meshes.discard(msg.get("id"))
+            self.expected = None
+            self.initial = False
+        if self.expected is not None and len(self.meshes) >= self.expected:
+            self.initial = False
+            self.failed |= len(self.meshes) > self.expected
+
+    def labels(self, target, session):
+        count = len(self.meshes)
+        if self.expected is None:
+            yield f"Meshes applied {count}"
+        else:
+            yield f"Meshes applied {count}/{self.expected}"
+        if self.failed:
+            yield "Some updates skipped or rejected"
+        if not self.listed:
+            yield "Registering objects"
+        elif (session.jobs or target.pending_skins or target.volumes.pending
+              or getattr(target, "catalog_due126", None)):
+            yield "Finishing assets"
+        elif self.expected is not None and count < self.expected:
+            yield "Waiting for meshes"
+
+    def busy(self, context, now):
+        window = context.window
+        operators = context.window_manager.operators
+        last = operators[-1].as_pointer() if operators else None
+        if last != self.last_operator:
+            self.last_operator = last
+            self.active_until = now + 0.25
+        return (now < self.active_until or bool(getattr(window, "modal_operators", ()))
+                or bool(getattr(context.screen, "is_animation_playing", False)))
+
+
 class _Link:
-    """The connection: a non-blocking socket read from a timer, at most BUDGET seconds of applying a tick, so Blender
-    stays responsive; what isn't read stays in the socket, where Blendity replaces stale updates with newer ones."""
+    """Apply socket messages in bounded main-thread slices, leaving unread bytes in the socket."""
 
     BUDGET = 0.02
     INTERVAL = 1.0 / 60.0
 
     def __init__(self):
+        self.saved = sync126.SavedReferences()
         self.session = None
         self.mirror126 = None
         self.modules = []
@@ -56,6 +132,7 @@ class _Link:
         self.applier = None
         self.status = "Not connected"
         self.messages = 0
+        self.progress = None
         self.scene_name = ""
         self.resume = None
         self.held = False  # Disconnect pressed: no auto-connect until Connect
@@ -78,6 +155,8 @@ class _Link:
         peer = "blender-" + uuid.uuid4().hex
         self.session = _stream.Session(peer, handlers)
         features = {key: entry[0] for key, entry in handlers.items()}
+        if "atlas" in handlers:
+            features["bake127"] = 1
         features["transport"] = 1
         features["ack"] = 1
         photometry = _apply.optional_module("photometry")
@@ -87,13 +166,22 @@ class _Link:
         app = "Blender %s" % bpy.app.version_string
         if pair:
             try:
-                self.hello = sync126.hello(app, peer, pair)
+                self.hello = sync126.hello(app, peer, pair, "atlas" in handlers)
             except ValueError as error:
                 self.status = str(error)
                 return False
-            self.mirror126 = sync126.Mirror(pair)
+            self.session.paired_atlas = b",bake127=1" in self.hello
+            self.mirror126 = sync126.Mirror(pair, references=b",references127=1" in self.hello,
+                                             history=b",history127=1" in self.hello)
+            self.mirror126.saved = self.saved
+            if self.mirror126.references:
+                self.saved.capture_clean(bpy.context, self.mirror126.scope)
         else:
-            self.hello = _discovery.hello(app, peer, features)
+            try:
+                self.hello = _discovery.hello(app, peer, features)
+            except ValueError:
+                features.pop("bake127", None)
+                self.hello = _discovery.hello(app, peer, features)
         s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         s.setblocking(False)
         err = s.connect_ex(("127.0.0.1", port))
@@ -139,6 +227,7 @@ class _Link:
 
     def disconnect(self, why="Not connected"):
         self.resume = None
+        self.progress = None
         if self.mirror126:
             self.mirror126.close()
             self.mirror126 = None
@@ -223,6 +312,7 @@ class _Link:
             self.disconnect("Mirror moved or shared. Reconnect to create a scene-local mirror.")
             return None
         if self.mirror126:
+            self.mirror126.flush_saved(self.session)
             self.mirror126.tick(self.applier)
             catalog = self.mirror126.catalog
             catalog.refresh(self.mirror126, self.applier, self.session)
@@ -234,10 +324,17 @@ class _Link:
         if self.status.startswith("Paused"):
             self.status = "Connected to Blendity"
         start = time.perf_counter()
-        while time.perf_counter() - start < self.BUDGET:
+        budget = self.BUDGET
+        got_work = False
+        if self.progress and self.progress.initial and self.progress.busy(bpy.context, start):
+            budget = 0.004
+        while time.perf_counter() - start < budget:
             m = self.stream.next_message()
             if m is not None:
                 msg, att = m
+                got_work = True
+                self.applier.applied_mesh = None
+                had_binding = bool(self.session.binding)
                 try:
                     if self.mirror126:
                         result = self.mirror126.dispatch(self.session, self.applier, msg, att)
@@ -252,6 +349,20 @@ class _Link:
                         self.disconnect(str(error))
                         return None
                     self.applier.status125 = str(error)
+                    if self.progress:
+                        self.progress.failed = True
+                        self.progress.initial = False
+                        # A rejected update leaves the last successful mesh on screen.
+                else:
+                    if msg["t"] == "ll125" and had_binding and self.progress:
+                        self.progress = _Import(False)
+                    if msg["t"] == "sync" and self.applier.seen is not None:
+                        self.progress = _Import(self.progress is None)
+                    if self.progress and (not self.mirror126 or self.mirror126.snapshot):
+                        self.progress.record(msg, self.applier)
+                        if result is False or result == "rejected":
+                            self.progress.failed = True
+                            self.progress.initial = False
                 self.messages += 1
                 if not self.session.flush(self.sock):
                     return self.INTERVAL
@@ -263,6 +374,9 @@ class _Link:
             if not got:
                 break  # (nothing more for now)
         self.applier.flush_skins()  # (review 378: skins that waited for Object Mode)
+        # Only shorten the idle interval while the initial import has work left.
+        if self.progress and self.progress.initial and budget == self.BUDGET and got_work:
+            return self.INTERVAL / 4
         return self.INTERVAL
 
 
@@ -542,8 +656,12 @@ class BLENDITY_PT_livelink(bpy.types.Panel):
             if getattr(LINK.applier, "transform_bases", None):
                 col.operator(BLENDITY_OT_propose_transform.bl_idname)
             if LINK.applier.status125:
-                col.label(text=LINK.applier.status125)
+                status = LINK.applier.status125
+                col.label(text="Session connected" if status == "Ready" else status)
             col.label(text="%d messages, %d objects" % (LINK.messages, len(LINK.applier.objects)))
+            if LINK.progress:
+                for label in LINK.progress.labels(LINK.applier, LINK.session):
+                    col.label(text=label)
             if LINK.applier.playing:
                 col.label(text="Blendity is in Play mode", icon="PLAY")
 
@@ -551,6 +669,7 @@ class BLENDITY_PT_livelink(bpy.types.Panel):
 @bpy.app.handlers.persistent
 def _on_load_pre(*_):
     """Another file is opening: the objects the link held belong to the old one (the watcher connects the new one)."""
+    LINK.saved = sync126.SavedReferences()
     LINK.disconnect("Disconnected: another file was opened")
     LINK.applier = None  # The next Connect must not restore the old scene after Blender frees it.
 
@@ -601,6 +720,29 @@ class BLENDITY_PT_volume_groups(bpy.types.Panel):
 _classes = (BLENDITY_OT_catalog, BLENDITY_OT_missing, BLENDITY_OT_propose_transform, BLENDITY_PT_volume_groups, BLENDITY_LivelinkPreferences, BLENDITY_OT_connect, BLENDITY_OT_disconnect, BLENDITY_OT_send, BLENDITY_PT_livelink)
 
 
+@bpy.app.handlers.persistent
+def _save_pre(filepath, *_):
+    LINK.saved.pending = None
+    pair = _pair()
+    if not pair:
+        return
+    scope = tuple(pair.split("/"))
+    if LINK.mirror126:
+        if not LINK.mirror126.save_mode or LINK.mirror126.scope != scope or LINK.destination != bpy.context.scene:
+            return
+    elif not LINK.saved.origin or LINK.saved.origin[:2] != (scope, bpy.context.scene.session_uid):
+        return
+    LINK.saved.prepare(bpy.context, scope, filepath)
+
+
+@bpy.app.handlers.persistent
+def _save_post(*_):
+    scope = tuple(_pair().split("/"))
+    if (LINK.saved.commit(bpy.context, scope) and LINK.mirror126 and
+            LINK.mirror126.scope == scope and LINK.destination == bpy.context.scene):
+        LINK.mirror126.notify_saved(LINK.session)
+
+
 def register():
     bpy.types.Scene.blendity_livelink_port = bpy.props.IntProperty(name="Port", default=40100, min=1, max=65535)
     for c in _classes:
@@ -608,6 +750,8 @@ def register():
     for handlers in (bpy.app.handlers.undo_pre, bpy.app.handlers.redo_pre):
         handlers.append(_before_history)
     bpy.app.handlers.load_pre.append(_on_load_pre)
+    bpy.app.handlers.save_pre.append(_save_pre)
+    bpy.app.handlers.save_post.append(_save_post)
     if not bpy.app.timers.is_registered(_watch):
         bpy.app.timers.register(_watch, first_interval=1.0, persistent=True)
 
@@ -619,6 +763,9 @@ def unregister():
             handlers.remove(_before_history)
     if _on_load_pre in bpy.app.handlers.load_pre:
         bpy.app.handlers.load_pre.remove(_on_load_pre)
+    for handlers, callback in ((bpy.app.handlers.save_pre, _save_pre), (bpy.app.handlers.save_post, _save_post)):
+        if callback in handlers:
+            handlers.remove(callback)
     for t in (_tick, _watch):
         if bpy.app.timers.is_registered(t):
             bpy.app.timers.unregister(t)

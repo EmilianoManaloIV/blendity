@@ -14,6 +14,51 @@ using Blendity.LiveLink;
 
 static class ReplayCheck
 {
+    static bool RejectsExtension(string line)
+    {
+        var stream = new LiveLinkStream();
+        byte[] bytes = System.Text.Encoding.UTF8.GetBytes(line + "\n");
+        stream.Feed(bytes, bytes.Length);
+        try { stream.Next(); }
+        catch (FormatException) { return true; }
+        return false;
+    }
+
+    static bool ReflectionStream(ReceiverSession receiver)
+    {
+        const int count = 6 * 128 * 128;
+        const string header = "{\"t\":\"ll125_lights\",\"feature\":\"lights\",\"v\":1,\"version\":1," +
+            "\"peer\":\"unity-check\",\"scene\":\"s\",\"session\":\"c\",\"owner\":\"11\",\"revision\":\"7\"," +
+            "\"body\":{\"type\":\"probe\",\"kind\":1,\"owner\":\"11\",\"revision\":\"7\",\"resolution\":128," +
+            "\"capture\":{\"source\":\"blendity\",\"revision\":\"7\",\"format\":\"cube_rgb\",\"count\":98304," +
+            "\"size\":128,\"data\":[";
+        var line = new System.Text.StringBuilder(header);
+        for (int i = 0; i < count; ++i)
+            line.Append("0.123456,1.25,0.75,");
+        line.Length--;
+        string capture = line.Append("]}}}").ToString();
+        byte[] bytes = System.Text.Encoding.UTF8.GetBytes(capture + "\n{\"t\":\"sync\"}\n");
+        if (capture.Length <= (1 << 20) || capture.Length > (4 << 20)) return false;
+        var stream = new LiveLinkStream();
+        stream.Feed(bytes, 1 << 20);
+        if (stream.Next() != null) return false;
+        var tail = new byte[bytes.Length - (1 << 20)];
+        Buffer.BlockCopy(bytes, 1 << 20, tail, 0, tail.Length);
+        stream.Feed(tail, tail.Length);
+        var message = receiver.Receive(stream.Next());
+        if (message == null || message.Json.GetString("revision") != "7") return false;
+        var data = message.Json.GetDict("body").GetDict("capture").GetList("data");
+        if (data.Count != count * 3 || !data[0].Equals(0.123456) || !data[data.Count - 1].Equals(0.75))
+            return false;
+        if (stream.Next().Type != "sync" || stream.PendingBytes != 0) return false;
+        return RejectsExtension(capture.Replace("ll125_lights", "ll125_materials")) &&
+            RejectsExtension(capture.Replace("cube_rgb", "sh9_rgb")) &&
+            RejectsExtension(capture.Replace("98304", "98303")) &&
+            RejectsExtension(capture.Replace("0.123456", "null")) &&
+            RejectsExtension(capture.Replace("\"v\":1", "\"v\":1,\"v\":1")) &&
+            RejectsExtension(capture + new string(' ', (4 << 20) - capture.Length + 1));
+    }
+
     static int Main(string[] args)
     {
         if (args.Length >= 3 && args[0] == "--live")
@@ -35,6 +80,7 @@ static class ReplayCheck
         receiver.Session = "c";
         receiver.Features.Add("transport", 1);
         receiver.Features.Add("lights", 1);
+        if (!ReflectionStream(receiver)) return 1;
         var inner = System.Text.Encoding.UTF8.GetBytes("{\"t\":\"ll125_lights\",\"feature\":\"lights\",\"v\":1,\"peer\":\"unity-check\",\"scene\":\"s\",\"session\":\"c\",\"type\":\"revision126\"}\n");
         var chunk = new LiveLinkMessage { Bin = inner, Json = new Dictionary<string, object> {
             { "t", "ll125_chunk" }, { "peer", receiver.Peer }, { "scene", "s" }, { "session", "c" },

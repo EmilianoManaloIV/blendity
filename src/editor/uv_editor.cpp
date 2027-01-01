@@ -727,40 +727,61 @@ void Editor::draw_uv_editor(const Recti &r) {
     case UvDrag::Move:
     case UvDrag::Rotate:
     case UvDrag::Scale: {
-      Mesh &mm = *mesh_make_mutable(*mp);
-      Vec2 ps = to_screen(uv_pivot_);
-      Vec2 a{(float)uv_press_x_, (float)uv_press_y_}, b{(float)in.mx, (float)in.my};
-      bool snap = snap_ || in.ctrl();
-      for (auto &[c, start] : uv_drag_start_) {
-        Vec2 t = start;
-        if (uv_drag_ == UvDrag::Move) {
-          Vec2 d{(b.x - a.x) / size, -(b.y - a.y) / size};
-          if (uv_axis_ == 1) d.y = 0;
-          if (uv_axis_ == 2) d.x = 0;
-          if (snap) d = {std::round(d.x * 64) / 64, std::round(d.y * 64) / 64};
-          t = start + d;
-        }
-        else if (uv_drag_ == UvDrag::Rotate) {
-          float ang = std::atan2(-(b.y - ps.y), b.x - ps.x) - std::atan2(-(a.y - ps.y), a.x - ps.x);
-          if (snap) ang = std::round(ang * kRad2Deg / 15.0f) * 15.0f * kDeg2Rad;
-          Vec2 d = start - uv_pivot_;
-          t = uv_pivot_ + Vec2(d.x * std::cos(ang) - d.y * std::sin(ang), d.x * std::sin(ang) + d.y * std::cos(ang));
-        }
-        else {
-          /* Uniform from the centre box (or anywhere with the Scale tool); along U or V from a handle. */
-          float k = length(b - ps) / std::max(1.0f, length(a - ps));
-          if (uv_axis_ == 1) k = (b.x - ps.x) / (std::fabs(a.x - ps.x) > 1.0f ? a.x - ps.x : 1.0f);
-          if (uv_axis_ == 2) k = (b.y - ps.y) / (std::fabs(a.y - ps.y) > 1.0f ? a.y - ps.y : 1.0f);
-          if (snap) k = std::round(k * 10) / 10;
-          const Vec2 d = start - uv_pivot_;
-          t = uv_pivot_ + Vec2(uv_axis_ == 2 ? d.x : d.x * k, uv_axis_ == 1 ? d.y : d.y * k);
-        }
-        if (c < mm.uvs.size()) mm.uvs[c] = t;
+      const Vec2 ps = to_screen(uv_pivot_);
+      const Vec2 a{(float)uv_press_x_, (float)uv_press_y_}, b{(float)in.mx, (float)in.my};
+      const bool snap = snap_ || in.ctrl();
+      const bool stationary = a.x == b.x && a.y == b.y;
+      Vec2 delta{};
+      float angle = 0, factor = 1;
+      if (!stationary && uv_drag_ == UvDrag::Move) {
+        delta = {(b.x - a.x) / size, -(b.y - a.y) / size};
+        if (uv_axis_ == 1) delta.y = 0;
+        if (uv_axis_ == 2) delta.x = 0;
+        if (snap) delta = {std::round(delta.x * 64) / 64, std::round(delta.y * 64) / 64};
       }
-      mm.touch();
+      else if (!stationary && uv_drag_ == UvDrag::Rotate) {
+        angle = std::atan2(-(b.y - ps.y), b.x - ps.x) - std::atan2(-(a.y - ps.y), a.x - ps.x);
+        if (snap) angle = std::round(angle * kRad2Deg / 15.0f) * 15.0f * kDeg2Rad;
+      }
+      else if (!stationary && uv_drag_ == UvDrag::Scale) {
+        // At the centre handle the initial radius can be zero. Use the handle's
+        // arm as the reference there so a small drag starts at unit scale.
+        const float radius = length(a - ps);
+        factor = radius <= box * 1.6f ? 1.0f + (b.x - a.x - b.y + a.y) / arm : length(b - ps) / radius;
+        if (uv_axis_ == 1 || uv_axis_ == 2) {
+          const float from = uv_axis_ == 1 ? a.x - ps.x : a.y - ps.y;
+          const float to = uv_axis_ == 1 ? b.x - ps.x : b.y - ps.y;
+          factor = std::fabs(from) > 1.0f ? to / from : 1.0f;
+        }
+        if (snap) factor = std::round(factor * 10) / 10;
+      }
+      const float cs = std::cos(angle), sn = std::sin(angle);
+      bool changed = false;
+      Mesh *edited = nullptr;
+      for (const auto &[c, start] : uv_drag_start_) {
+        if (c >= (*mp)->uvs.size()) continue;
+        Vec2 t = start;
+        if (uv_drag_ == UvDrag::Move) t = start + delta;
+        else if (angle != 0) {
+          const Vec2 d = start - uv_pivot_;
+          t = uv_pivot_ + Vec2(d.x * cs - d.y * sn, d.x * sn + d.y * cs);
+        }
+        else if (factor != 1) {
+          const Vec2 d = start - uv_pivot_;
+          t = uv_pivot_ + Vec2(uv_axis_ == 2 ? d.x : d.x * factor, uv_axis_ == 1 ? d.y : d.y * factor);
+        }
+        changed |= t.x != start.x || t.y != start.y;
+        const Vec2 current = (*mp)->uvs[c];
+        if (current.x == t.x && current.y == t.y) continue;
+        // A click selects without copying or invalidating the mesh. A drag
+        // back to its starting point still restores the preview coordinates.
+        if (!edited) edited = &*mesh_make_mutable(*mp);
+        edited->uvs[c] = t;
+      }
+      if (edited) edited->touch();
       if (!in.down[0]) {
         uv_drag_ = UvDrag::None;
-        mark_changed("UV Transform");
+        if (changed) mark_changed("UV Transform");
       }
       break;
     }
@@ -812,16 +833,17 @@ void Editor::draw_uv_editor(const Recti &r) {
   static const Mesh *islands_mesh = nullptr;
   static uint64_t islands_version = 0;
   static int islands = 0;
-  if (islands_mesh != &m || islands_version != m.version) {
+  const Mesh &current = **mp;  // A drag or keyboard edit can replace the mesh.
+  if (islands_mesh != &current || islands_version != current.version) {
     std::vector<int> fi;
-    islands = uvops::compute_islands(m, nullptr, false, fi);
-    islands_mesh = &m;
-    islands_version = m.version;
+    islands = uvops::compute_islands(current, nullptr, false, fi);
+    islands_mesh = &current;
+    islands_version = current.version;
   }
   size_t nsel = std::count(uv_sel_.begin(), uv_sel_.end(), 1);
   u.label({view.x + u.px(8), view.bottom() - u.row_h() - u.px(4), view.w, u.row_h()},
           strprintf("%s  |  %zu faces  |  %d UV islands  |  %zu corners selected  |  1/2/3 vertex/face/island, W/E/R tools, arrows nudge, L linked, U unwrap",
-                    g ? g->name.c_str() : "", m.face_count(), islands, nsel),
+                    g ? g->name.c_str() : "", current.face_count(), islands, nsel),
           u.theme.text_dim);
   u.canvas.pop_clip();
 }
@@ -1076,26 +1098,20 @@ int Editor::draw_uv_tool_row(const Recti &bar) {
       {"Fit", [this] { uv_transform("fit"); }, "Scale the selection to fill the 0-1 square (keeps its proportions)."},
       {"Center", [this] { uv_transform("center"); }, "Move the selection to the middle of the 0-1 square."},
   };
-  /* Task 0293: narrower than the row's two halves, the exact values (rotate, scale, move by) get a row of their own. */
-  const bool narrow = bar.w < u.px(760);
-  const int limit = narrow ? bar.right() - u.px(4) : bar.right() - u.px(330);
+  // Use the actual font widths. Trim the gaps before wrapping the numeric
+  // controls so that a wider font cannot push Align off the row.
+  const int exact_width = 4 * u.px(48) + u.px(54) + u.px(48) + u.px(40);
+  const int right = bar.right() - u.px(4);
+  int labels = 0, count = 0;
   for (const B &b : buttons) {
-    const int w = u.font.text_width(b.label) + u.px(12);
-    if (x + w > limit) break;
-    if (u.button({x, y, w, h}, b.label)) b.fn();
-    u.tooltip(b.tip);
-    x += w + u.px(2);
+    labels += u.font.text_width(b.label) + u.px(12);
+    ++count;
   }
-  /* Align: one dropdown instead of six buttons. */
-  if (x + u.px(84) <= limit) {
-    static const char *kAlign[] = {"Align...", "Left", "Right", "Top", "Bottom", "Straight U", "Straight V"};
-    static const char *kOps[] = {"", "align_left", "align_right", "align_top", "align_bottom", "align_u", "align_v"};
-    int pick = 0;
-    if (u.combo(u.id("uv_align"), {x, y, u.px(80), h}, pick, kAlign, 7) && pick > 0) uv_transform(kOps[pick]);
-    u.tooltip("Line the selected UVs up on an edge of their bounds, or straighten them into one vertical / horizontal line.");
-  }
-  /* Exact values: rotate by, scale by, move by. Narrow, they start a row of their own and wrap again if it runs out. */
-  int rx = bar.right() - u.px(326), rows = 1;
+  const int room = right - x - u.px(68) - exact_width - u.px(4);
+  const int gap = labels + count * u.px(2) <= room ? u.px(2) : u.px(1);
+  const bool narrow = bar.w < u.px(760) || labels + count * gap > room;
+  const int limit = narrow ? right : right - exact_width - u.px(4);
+  int rx = bar.right() - u.px(4) - exact_width, rows = 1;
   Recti row = bar;
   auto new_row = [&] {
     row = {bar.x, row.bottom(), bar.w, bar.h};
@@ -1103,6 +1119,32 @@ int Editor::draw_uv_tool_row(const Recti &bar) {
     rx = row.x + u.px(6), y = row.y + u.px(3);
     rows++;
   };
+  for (const B &b : buttons) {
+    const int w = u.font.text_width(b.label) + u.px(12);
+    if (x + w > limit) {
+      new_row();
+      x = rx;
+    }
+    if (u.button({x, y, w, h}, b.label)) b.fn();
+    u.tooltip(b.tip);
+    x += w + gap;
+  }
+  /* Align: one dropdown instead of six buttons. */
+  if (x + u.px(68) > limit) {
+    new_row();
+    x = rx;
+  }
+  const int align_width = std::min(u.px(80), limit - x);
+  if (align_width >= u.px(68)) {
+    static const char *kAlign[] = {"Align...", "Left", "Right", "Top", "Bottom", "Straight U", "Straight V"};
+    static const char *kOps[] = {"", "align_left", "align_right", "align_top", "align_bottom", "align_u", "align_v"};
+    int pick = 0;
+    const Recti align{x, y, align_width, h};
+    if (u.record_buttons) u.button_rects["uv:Align"] = align;
+    if (u.combo(u.id("uv_align"), align, pick, kAlign, 7) && pick > 0) uv_transform(kOps[pick]);
+    u.tooltip("Line the selected UVs up on an edge of their bounds, or straighten them into one vertical / horizontal line.");
+  }
+  /* Exact values: rotate by, scale by, move by. Narrow, they start a row of their own and wrap again if it runs out. */
   if (narrow) new_row();
   auto at = [&](int w) {  // (a control's place; a new row when it would run past the window)
     if (narrow && rx + w > bar.right() - u.px(4)) new_row();

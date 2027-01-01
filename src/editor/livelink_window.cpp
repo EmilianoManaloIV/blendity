@@ -7,10 +7,20 @@
 // connects without a port typed and finds it again after Blendity restarts. Port 40100 taken: the next free of
 // 40100-40109.
 #include "ll125/ll125_session.h"
+#include "hub_recovery.h"
+#include "history_session.h"
+#include "history_delivery.h"
+#include <filesystem>
 #include "editor.h"
+#include "saved_link.h"
+#include "export_session.h"
 #include "artist126/capabilities/a126_capabilities_exchange.h"
 #include "../core/hash.h"
+#include "../core/history_budget.h"
+#include "../core/net.h"
 #include "../scene/blockout_piece_stack.h"
+#include "../scene/link_instances.h"
+#include "../scene/link_update.h"
 #include "artist126/lighting/a126_lighting_policy.h"
 #include "ll125/ll125_diagnostics.h"
 #include "ll125/ll125_streaming.h"
@@ -119,6 +129,8 @@ void show_session(T &sessions, const P &peer, ll125::Workspace &ws, ui::Context 
   if constexpr (JoinedSender<T>::value) {
     text(std::to_string(peer.applied) + " applied, " + std::to_string(peer.rejected) +
          " rejected, " + std::to_string(peer.pending) + " awaiting receipt");
+    const auto &atlas = sessions.last_atlas_export(peer.client, peer.binding);
+    if (!atlas.empty()) text(atlas);
     if (peer.bake_pending) text("Atlas awaiting receipt " + std::to_string(peer.bake_pending));
     if (peer.transport) {
       const auto *monitor = sessions.monitor(peer.client);
@@ -185,6 +197,22 @@ void show_session(T &sessions, const P &peer, ll125::Workspace &ws, ui::Context 
   u.pop_id();
 }
 
+std::optional<link_instances::Mode> instance_controls(ui::Context &u, ui::Layout &lay,
+                                                     const std::string &key, link_instances::Mode mode) {
+  using link_instances::Mode;
+  if (mode == Mode::Unlinked) return std::nullopt;
+  u.push_id(key.c_str());
+  const bool frozen = mode == Mode::Frozen;
+  const bool toggle = u.button(lay.row(), frozen ? "Resume Following" : "Freeze Copy");
+  u.tooltip(frozen ? "Use the latest linked mesh again." : "Keep this copy's current geometry.");
+  const bool unlink = u.button(lay.row(), "Unlink Copy Permanently");
+  u.tooltip("Keep this copy and stop future linked updates in all paired destinations.");
+  u.pop_id();
+  if (unlink) return Mode::Unlinked;
+  if (toggle) return frozen ? Mode::Follow : Mode::Frozen;
+  return std::nullopt;
+}
+
 std::string lighting_owner(const ll125::Workspace &ws, uint64_t id) {
   return ws.token.empty() || !id ? std::string() : ws.token + "_" + std::to_string(id);
 }
@@ -205,7 +233,7 @@ bool allow_source_atlas(const artist126::settings::Store &store, const ll125::Wo
 template<class T, class P>
 void atlas_control(T &sessions, const P &peer, ll125::Workspace &ws, ui::Context &u, ui::Layout &lay,
                    Scene &scene, const LightingData &data, bool current,
-                   const artist126::settings::Store &store) {
+                   const artist126::settings::Store &store, std::string_view raw_project) {
   if constexpr (JoinedSender<T>::value) {
     if (!current || peer.bake_pending || !peer.transport || !peer.persistent || peer.binding.scene != ws.token ||
         !sessions.allows(peer.client, peer.binding, "atlas", 1) ||
@@ -215,13 +243,26 @@ void atlas_control(T &sessions, const P &peer, ll125::Workspace &ws, ui::Context
     u.tooltip("Stage all current Blendity pages. The receiver must verify geometry and protect local lighting.");
     u.pop_id();
     if (!submit) return;
+    // Read the profiles at explicit submit, including edits made in another Hub window.
+    export_session::Session settings;
+    if (!export_session::load(settings, raw_project)) {
+      ws.notice = "Check project and export profiles. Previous lighting kept.";
+      return;
+    }
+    const auto rows = link127::report([&](const char *feature, int version) {
+      return sessions.allows(peer.client, peer.binding, feature, version);
+    }, false);
     ll125::BakeRequest request;
+    request.lightmap = export_session::effective(settings, peer.app, {}, rows).lightmap;
     if (data.entries.empty() || scene.lighting.padding < 0) {
       ws.notice = "No eligible baked owners or invalid atlas padding.";
       return;
     }
     for (const auto &entry : data.entries) {
-      if (!allow_source_atlas(store, ws, entry.first)) {
+      const auto *object = scene.find(entry.first);
+      const auto owner = object ? link_update::placement(*object) : 0;
+      if (!allow_source_atlas(store, ws, entry.first) ||
+          (owner && owner != entry.first && !allow_source_atlas(store, ws, owner))) {
         ws.notice = "This shared atlas includes Engine lighting. Bake it in the destination or change the object policy.";
         return;
       }
@@ -252,7 +293,7 @@ template<class T, class P>
 void show_sessions(T &sessions, const std::vector<P> &peers, ll125::Workspace &ws,
                    ui::Context &u, ui::Layout &lay, bool writable, Scene &scene, GameObject *active,
                    const LightingData &data, bool current, const artist126::settings::Store &store,
-                   const std::function<bool()> &can_save) {
+                   std::string_view raw_project, const std::function<bool()> &can_save) {
   if (!ws.preset_session.empty() && std::none_of(peers.begin(), peers.end(), [&](const auto &p) {
         return ws.editing(p);
       })) {
@@ -290,7 +331,7 @@ void show_sessions(T &sessions, const std::vector<P> &peers, ll125::Workspace &w
       return p.binding.peer == peer.binding.peer;
     }) == 1;
     show_session(sessions, peer, ws, u, lay, scene, active, unique, writable, can_save);
-    if (unique && writable) atlas_control(sessions, peer, ws, u, lay, scene, data, current, store);
+    if (unique && writable) atlas_control(sessions, peer, ws, u, lay, scene, data, current, store, raw_project);
   }
 }
 
@@ -306,6 +347,27 @@ void Editor::livelink_write_discovery() {
   w.obj().key("protocol").str(livelink::kProtocol).key("port").integer(livelink_->port()).key("pid").integer((int64_t)BL_GETPID());
   w.key("app").str("Blendity").key("version").str(releases::version());
   w.key("scene").str(scene_ && !scene_->path.empty() ? fs::stem(scene_->path) : std::string("Untitled"));
+  // Publish a local pairing offer only for an editable, saved project scene.
+  // Project, branch and scene IDs are checked again during the handshake.
+  if (scene_ && !scene_->path.empty() && !project_root_.empty() &&
+      fs::exists(fs::join(project_root_, "Blendity.project")) && !playing_ &&
+      !collaboration_view_only() && !version_control_save_blocked() &&
+      branch_gate_.state() == artist126::branch::State::Live) {
+    auto &ws = livelink_workspace_;
+    ws.scope(project_root_, scene_->path, scene_ident_);
+    if (ws.enable_identity()) {
+      livelink_->revision_context(fs::join(fs::parent(prefs_path_), "ll126-revisions"), project_root_,
+                                  scene_->path, ws.token, scene_ident_);
+      if (!livelink_->running()) return;
+      const auto code = livelink_->enable_pairing();
+      if (!code.empty()) {
+        w.key("pair126").str(code);
+        const auto found = history_engine_folders_.find(net::sha256(project_root_));
+        if (found != history_engine_folders_.end() && !history_engine_path_.empty() && history_engine_project_ == project_root_)
+          w.key("unityProject").str(forward_slashes(found->second));
+      }
+    }
+  }
   w.key("inbox").str(forward_slashes(snapshot_inbox()));  // (round 374: where a bridge's Send to Blendity writes)
   w.key("started").integer((int64_t)std::time(nullptr)).end();
   const std::string path = livelink_discovery_path(), tmp = path + ".tmp";
@@ -394,6 +456,16 @@ void Editor::livelink_autostart() {
 }
 
 bool Editor::livelink_pref(const std::string &k, const std::string &v) {
+  if (k.rfind("history_engine_", 0) == 0) {
+    const auto id = k.substr(sizeof("history_engine_") - 1);
+    if (id.size() != 64 || id.find_first_not_of("0123456789abcdef") != std::string::npos) return true;
+    history_engine_folders_[id] = v;
+    if (id == net::sha256(project_root_)) {
+      history_engine_project_ = project_root_;
+      history_engine_path_ = history_engine_directory(project_root_, v);
+    }
+    return true;
+  }
   if (k == "livelink_autostart") return livelink_autostart_ = std::atoi(v.c_str()) != 0, true;
   if (k == "livelink_port") return livelink_port_ = std::max(0, std::min(65535, std::atoi(v.c_str()))), true;
   if (k == "blender_path") return blender_path_ = v, true;  // (round 374)
@@ -401,7 +473,10 @@ bool Editor::livelink_pref(const std::string &k, const std::string &v) {
 }
 
 std::string Editor::livelink_prefs_text() const {
-  return strprintf("livelink_autostart=%d\nlivelink_port=%d\n", livelink_autostart_ ? 1 : 0, livelink_port_) + (blender_path_.empty() ? "" : "blender_path=" + blender_path_ + "\n");
+  std::string folders;
+  for (const auto &item : history_engine_folders_)
+    folders += "history_engine_" + item.first + "=" + item.second + "\n";
+  return folders + strprintf("livelink_autostart=%d\nlivelink_port=%d\n", livelink_autostart_ ? 1 : 0, livelink_port_) + (blender_path_.empty() ? "" : "blender_path=" + blender_path_ + "\n");
 }
 
 bool Editor::linked_lighting_transfer(uint64_t owner) const {
@@ -427,8 +502,12 @@ void Editor::poll_linked_bake() {
   using artist126::settings::Scope;
   using namespace artist126::lighting;
   if (!scene_) return;
-  if (livelink_ && livelink_->running())
+  if (livelink_ && livelink_->running()) {
+    if (livelink_discovery_ && (livelink_workspace_.path != scene_->path ||
+        livelink_workspace_.generation != scene_ident_ || livelink_workspace_.project != project_root_))
+      livelink_write_discovery();
     livelink_workspace_.scope(project_root_, scene_->path, scene_ident_);
+  }
   const auto &ws = livelink_workspace_;
   if (!livelink_ || !livelink_->running()) {
     linked_approval_ = 0;
@@ -689,6 +768,12 @@ void Editor::draw_recovery(ui::Layout &lay) {
 }
 
 void Editor::livelink_tick() {
+  if (hub::mesh_review && hub::mesh_review->reveal && scene_ &&
+      std::filesystem::u8path(scene_->path).lexically_normal() ==
+          std::filesystem::u8path(hub::mesh_review->file).lexically_normal()) {
+    hub::mesh_review->reveal = false;
+    dock_open(WindowKind::LiveLink);
+  }
   bridge_job_poll();  // (task 0278)
   blend_job_poll();   // (round 374)
   if (branch_gate_.state() != artist126::branch::State::Live) return;
@@ -698,7 +783,23 @@ void Editor::livelink_tick() {
     recovery_.reset();
     return;
   }
+  if (save_job_) return;
+  // Load Hub profiles even while Live Link waits for the first scene save.
+  livelink_->texture_settings(artist_project_, texture_settings_revision_, artist_ready_[0], artist_raw_[0]);
+  // A saved scene can still be showing a temporary pose or camera cut.
+  const bool can_clone = !scene_dirty_ && !pending_change_ && !playing_ && !edit_mode_ &&
+                         !anim_.preview && !seqr_.preview;
+  if (!livelink_->use_saved_scene(project_root_, *scene_, scene_ident_, can_clone)) {
+    livelink_note_ = "Waiting for a successful scene save.";
+    return;
+  }
+  if (livelink_note_ == "Waiting for a successful scene save.") livelink_note_.clear();
+  if (livelink_discovery_ && !scene_->path.empty() &&
+      (livelink_workspace_.path != scene_->path || livelink_workspace_.generation != scene_ident_))
+    livelink_write_discovery();
   livelink_workspace_.scope(project_root_, scene_->path, scene_ident_);
+  if (history_engine_project_ == project_root_) livelink_->history_engine_cache(history_engine_path_);
+  else livelink_->history_engine_cache({});
   livelink_->revision_context(fs::join(fs::parent(prefs_path_), "ll126-revisions"), project_root_,
                               scene_->path, livelink_workspace_.token, scene_ident_);
   livelink_->catalog_context(notice_revision_, artist_ready_[0] ?
@@ -730,8 +831,7 @@ void Editor::livelink_tick() {
   const auto profile = performance == "maximum" ? Profile::Maximum : performance == "efficient" ? Profile::Efficient :
                        performance == "custom" ? Profile::Custom : Profile::Balanced;
   const auto mode = preview == "last" ? MeshMode::LastAccurate : preview == "full" ? MeshMode::Full : MeshMode::Simplified;
-  livelink_->texture_settings(artist_project_, texture_settings_revision_, artist_ready_[0]);
-  livelink_->transport_edit(id, dragging && event == MeshEvent::Edit, profile, mode);
+  livelink_->transport_edit(id, false, profile, mode);
   livelink_->set_material_policy([this](const std::string &id) {
     return artist_project_.get(artist126::settings::Scope::Material, id, "unsupported");
   });
@@ -740,9 +840,20 @@ void Editor::livelink_tick() {
     return (key.empty() ? artist_project_.get(Scope::Project, "", "lighting")
                         : artist_project_.get(Scope::Object, key, "lighting")) == "hybrid";
   };
+  livelink_->allow_references(!edit_mode_ && !playing_ && !dragging && !pending_change_ && !collaboration_view_only() &&
+                              !version_control_save_blocked() && !scene_->path.empty());
   livelink_->tick(*scene_, playing_, clock_now(),
       scene_->lighting.baked_gi && !lighting_from_unity_ ? &lighting_data_ : nullptr, scene_ident_, livelink_workspace_.token, event,
       [this](uint64_t id) { return linked_lighting_transfer(id); });
+  // A tick sends at most one chunk per peer. Keep the editor waking while
+  // there is work left, even with change-only redraw and the panel closed.
+  if (livelink_->references_busy() || livelink_->has_pending_work() ||
+      livelink_->sessions().has_pending_transfer()) {
+    const auto wake = clock_now() + 0.025;
+    if (!ui_.next_wakeup || wake < ui_.next_wakeup) ui_.next_wakeup = wake;
+  }
+  if (livelink_->take_mesh_restore()) mark_changed("Restore linked mesh");
+  if (livelink_->take_reference_change()) mark_changed("Sync Engine References");
   if (!livelink_->running()) {
     livelink_stop();
     livelink_note_ = "Sync stopped. Check pairing, the saved scene and revision storage.";
@@ -772,9 +883,49 @@ void Editor::livelink_status() {
   if (livelink_discovery_) Log::info("  discovery file: %s", livelink_discovery_path().c_str());
 }
 
+void Editor::choose_history_engine() {
+  defer([this, project = project_root_] {
+    if (project != project_root_ || playing_ || collaboration_view_only() || version_control_save_blocked()) return;
+    std::string folder;
+    const std::string title = "Choose the Unity, Godot or Unreal project for mesh backups";
+    const auto result = pick_folder(title, project, folder);
+    if (result == PathPick::Unavailable) picker_unavailable(title);
+    if (result != PathPick::Chosen || project != project_root_) return;
+    const auto path = history_engine_directory(project, folder);
+    if (path.empty()) {
+      livelink_note_ = "Choose an initialized engine project with a local Library, .godot or Saved folder.";
+      return;
+    }
+    project_settings::Store settings;
+    if (!settings.read(project) || (settings.get("history_storage") != "engine" &&
+        (!settings.set("history_storage", "engine") || !settings.write(project)))) {
+      livelink_note_ = "Could not enable engine backups. Check project settings and try again.";
+      return;
+    }
+    load_artist_settings(false);
+    history_engine_folders_[net::sha256(project)] = folder;
+    history_engine_project_ = project;
+    history_engine_path_ = path;
+    save_prefs();
+    livelink_write_discovery();
+    livelink_note_ = "Mesh backups use the local cache and " + path;
+  });
+}
+
 /* livelink start [port] | stop | status | install ... */
 void Editor::livelink_command(const std::vector<std::string> &t) {
   const std::string verb = t.size() > 1 ? to_lower(t[1]) : "status";
+  if (verb == "engine-backup" && t.size() == 2) return choose_history_engine();
+  if (verb == "references") {
+    bool changed = false;
+    if (!scene_ || playing_ || !livelink_ || !livelink_->running() || collaboration_view_only() ||
+        version_control_save_blocked() || branch_gate_.state() != artist126::branch::State::Live ||
+        !livelink_->reference_command(*scene_, t, changed))
+      Log::warn("Reference action refused. Check the saved scene, pairing and deletion revision.");
+    else if (t.size() == 5 && t[2] == "filter") load_artist_settings(false);
+    if (changed) mark_changed("Recover Engine Reference");
+    return;
+  }
   if (verb == "assets") {
     if (!recovery_current() || !recovery_->verified->load() ||
         !artist126::assets::queue_command(recovery_->dispatch, t, recovery_->days,
@@ -809,6 +960,19 @@ void Editor::livelink_command(const std::vector<std::string> &t) {
     recovery_current();
     livelink_scroll_peer_ = true;
     dock_open(WindowKind::LiveLink);
+    return;
+  }
+  if (verb == "reload-profiles" && t.size() == 2) {
+    if (!livelink_ || !livelink_->running()) {
+      Log::warn("Start Live Link before reloading texture profiles.");
+      return;
+    }
+    // Advance even on refusal so a pending copy cannot outlive its profile.
+    const bool ready = livelink_->texture_settings(artist_project_, ++texture_settings_revision_,
+                                                   artist_ready_[0], artist_raw_[0]);
+    livelink_note_ = ready ? "Texture profiles reloaded." :
+                             "Texture copies held. Check project and Hub settings, then reload profiles.";
+    toast(ready ? LogLevel::Info : LogLevel::Warning, livelink_note_);
     return;
   }
   if (verb == "reconnect") {
@@ -907,6 +1071,18 @@ void Editor::draw_livelink_settings() {
   u.label({r.x + u.px(360), r.y, u.px(40), r.h}, "Port", u.theme.text_dim);
   if (u.int_field(u.id("pref_ll_port"), {r.x + u.px(400), r.y + u.px(2), u.px(80), r.h - u.px(4)}, livelink_port_, 0, 65535)) save_prefs();
   u.tooltip("The first port tried (40100: the next free up to 40109 when taken; 0: any free one).");
+  if (project_root_.empty()) return;
+  const auto row = u.popup_row(u.row_h()+u.px(4));
+  bool automatic = saved_link::include_auto(project_root_);
+  const Recti box{row.x+u.px(160),row.y+u.px(2),std::max(0,row.w-u.px(168)),row.h-u.px(4)};
+  if (u.record_buttons) u.button_rects["pref:livelink_autosaves"] = box;
+  u.label({row.x+u.px(12),row.y,u.px(140),row.h},"Sync on save");
+  if (u.toggle_row(box,"Include Autosaves",automatic)) {
+    if (!saved_link::configure(project_root_,automatic)) toast(LogLevel::Warning,"Could not save Live Link preferences.");
+    else if (livelink_) livelink_->include_autosaves(automatic);
+  }
+
+  u.tooltip("For this project, include automatic scene saves and saves on exit. Recovery copies stay local.");
 }
 
 void Editor::draw_livelink_window(const Recti &r) {
@@ -943,6 +1119,12 @@ void Editor::draw_livelink_window(const Recti &r) {
   u.tooltip("Start Live Link automatically when Blendity opens.");
   const int room = std::max(0, auto_row.right() - ab.right() - u.px(6));
   u.label({ab.right() + u.px(6), auto_row.y, room, row.h}, u.font.text_width("Start with Blendity") <= room ? "Start with Blendity" : "Auto-start", u.theme.text_dim);
+  if (livelink_ && livelink_->running()) {
+    const Recti reload = lay.row();
+    if (u.record_buttons) u.button_rects["livelink:reload-profiles"] = reload;
+    if (u.button(reload, "Reload Profiles")) livelink_command({"livelink", "reload-profiles"});
+    u.tooltip("Read saved Hub texture profiles again and refresh pending copies without reconnecting.");
+  }
   const std::string source = scene_ && !scene_->path.empty() ? fs::filename(scene_->path) : "Unsaved scene";
   const Recti scope = lay.row();
   u.label(scope, source + "  |  One way to local bridges", u.theme.text_bright);
@@ -952,13 +1134,19 @@ void Editor::draw_livelink_window(const Recti &r) {
   if (!livelink_error_.empty()) u.label(lay.row(), "Couldn't start: " + livelink_error_, u.theme.accent);
   lay.space(u.px(4));
   draw_bridge_install(lay);  // (task 0278)
+  if (u.button(lay.row(), "Enable engine backups...")) choose_history_engine();
+  u.tooltip("Set project backup storage to Engine cache. The folder stays on this computer.");
+  if (history_engine_project_ == project_root_ && !history_engine_path_.empty()) {
+    u.label(lay.row(), "Engine cache: " + history_engine_path_, u.theme.text_dim);
+    u.tooltip(history_engine_path_);
+  }
   lay.space(u.px(4));
   draw_livelink_workspace(lay, r.y - off);
   lay.space(u.px(4));
   if (!livelink_ || !livelink_->running()) {
     if (!livelink_note_.empty()) u.label(lay.row(), livelink_note_, u.theme.accent);
     u.label(lay.row(), "Off. Start it, and the bridges (Blender, Unity, Godot, Unreal) connect by themselves.", u.theme.text_dim);
-    u.label(lay.row(), "The protocol is docs/LIVELINK.md: one way, lines of JSON and glTF binaries.", u.theme.text_dim);
+    u.label(lay.row(), "Save a scene in either editor to sync changes.", u.theme.text_dim);
     finish();
     return;
   }
@@ -966,6 +1154,8 @@ void Editor::draw_livelink_window(const Recti &r) {
   const net::Server::Stats n = livelink_->net_stats();
   u.label(lay.row(), strprintf("Listening on 127.0.0.1:%d - %d client(s)", livelink_->port(), livelink_->clients()), u.theme.text_bright);
   if (!livelink_note_.empty()) u.label(lay.row(), livelink_note_, u.theme.text_dim);
+  else u.label(lay.row(), save_job_ ? "Saving scene..." :
+      scene_dirty_ || pending_change_ ? "Changes pending. Save to sync." : "Sync on save", u.theme.text_dim);
   for (const std::string &c : livelink_names_) {
     const Recti cr = lay.row();
     if (u.record_buttons) u.button_rects["livelink:client " + c] = cr;
@@ -1045,9 +1235,53 @@ void Editor::draw_livelink_workspace(ui::Layout &lay, int scroll_origin) {
       u.label(lay.row(), s.substr(line.first, line.second - line.first));
   };
   if (running) {
+    if (auto prompt = livelink_->texture_prompt()) {
+      u.push_id(("texture-loss-" + std::to_string(prompt->id)).c_str());
+      text(prompt->warning);
+      if (u.button(lay.row(), "Send This Copy")) livelink_->texture_answer(prompt->id, true);
+      if (u.button(lay.row(), "Keep Previous Texture")) livelink_->texture_answer(prompt->id, false);
+      u.pop_id();
+    }
+    if (hub::mesh_review && scene_ && !livelink_->restoring_mesh()) {
+      const auto &review = *hub::mesh_review;
+      const auto &entry = review.entry;
+      const auto mode = review.choice;
+      text("Selected mesh revision " + std::to_string(entry.change.revision) + " / " +
+           std::to_string(entry.bytes) + " bytes / " + entry.change.stream);
+      const std::string engine = livelink_names_.size() == 1 ? livelink_names_.front() : "the paired engine";
+      text("Destination: " + review.file + " / " + engine);
+      text(mode == RestoreChoice::Both ? "Restore in Blendity and " + engine + " and resume sync" :
+           mode == RestoreChoice::Review ? "Restore in " + engine + " and pause sync for review" :
+                                           "Restore in " + engine + " until the next geometry edit");
+      const auto path = [](const std::string &s) { return std::filesystem::u8path(s).lexically_normal(); };
+      auto *object = active_object();
+      if (path(scene_->path) != path(review.file) || path(project_root_) != path(review.project) ||
+          path(review.cache) != path(history_session::cache(fs::parent(prefs_path_), project_root_)))
+        text("Reopen the selected project and scene to restore this version.");
+      else if (!object || history_session::stream(livelink_->instance_scope(), object->id) != entry.change.stream)
+        text("Pair the original engine scene and select the source mesh.");
+      else if (!playing_ && !edit_mode_ && !pending_change_ && !modal_.active && !collaboration_view_only() &&
+               !version_control_save_blocked() && u.button(lay.row(), "Confirm Restore for " + object->name)) {
+        livelink_->review_mesh(*scene_, object->id, entry, mode, review.scene_digest);
+      }
+      if (u.button(lay.row(), "Discard Mesh Restore Request")) {
+        if (mode == RestoreChoice::Both)
+          history_session::retire(history_session::recovery_cache(review.cache, review.file), entry.change);
+        hub::mesh_review.reset();
+      }
+    }
+    if (!livelink_->restore_status().empty()) text(livelink_->restore_status());
+    if (livelink_->reviewing_mesh() && u.button(lay.row(), "Resume Mesh Sync")) livelink_->resume_mesh();
+    if (auto prompt = livelink_->history_prompt()) {
+      text(prompt->warning);
+      if (u.button(lay.row(), "Retry Mesh Backup")) livelink_->history_answer(*prompt, BackupChoice::Retry);
+      if (u.button(lay.row(), "Skip This Mesh Update")) livelink_->history_answer(*prompt, BackupChoice::Skip);
+      if (u.button(lay.row(), "Replace Without Backup")) livelink_->history_answer(*prompt, BackupChoice::Overwrite);
+    }
     text(strprintf("All bridges: %zu B queued, %llu dropped connections", stats.queued_bytes,
                    (unsigned long long)stats.dropped));
     const auto &transfer = livelink_->stats();
+    if (!transfer.texture_description.empty()) text(transfer.texture_description);
     if (transfer.texture_file)
       text(strprintf("Last texture copy %llu B, queued frames %llu B, estimated GPU %llu B (RGBA8 or RGBA32F with mips)",
                      (unsigned long long)transfer.texture_file, (unsigned long long)transfer.texture_frames,
@@ -1093,15 +1327,57 @@ void Editor::draw_livelink_workspace(ui::Layout &lay, int scroll_origin) {
   if (workspace.token.empty()) {
     text("Temporary scene. Enable Identity to store an ID beside this saved scene for future sessions.");
     if (writable) {
-      if (u.button(lay.row(), "Enable Identity") && !version_control_save_blocked()) workspace.enable_identity();
+      if (u.button(lay.row(), "Enable Identity") && !version_control_save_blocked() && workspace.enable_identity()) livelink_write_discovery();
       u.tooltip("Save the scene inside this project first. Create a persistent ID beside it so bridges can recognize it after reconnecting.");
     }
   } else text("Persistent scene identity");
   if (running && scene_) {
-    text("Legacy sync covers the full scene. Preset filters and limits apply only to extensions.");
+    if (!livelink_names_.empty() && !livelink_->receiving_references())
+      text("One-way connection. Save both scenes and check Project pairing in Unity.");
     auto &sessions = livelink_->sessions();
     show_sessions(sessions, sessions.status(), workspace, u, lay, writable, *scene_, active_object(), lighting_data_, current && artist_ready_[0], artist_project_,
-                  [this] { return !version_control_save_blocked(); });
+                  artist_raw_[0], [this] { return !version_control_save_blocked(); });
+  }
+  const auto *instance = active_object();
+  const auto placement_id = instance ? link_update::placement(*instance) : 0;
+  if (running && writable && artist_ready_[0] && !version_control_save_blocked() &&
+      branch_gate_.state() == artist126::branch::State::Live && !workspace.token.empty() &&
+      selection_.size() == 1 && instance && placement_id && instance->mesh_filter() &&
+      instance->mesh_filter()->mesh && workspace.token == livelink_->instance_scope().scene) {
+    const auto &scope = livelink_->instance_scope();
+    const link_identity::Target target{scope, std::to_string(placement_id), "mesh",
+                                       link_update::source(placement_id)};
+    const auto mode = link_instances::requested(artist_project_, scope, target);
+    const auto keys = link_identity::keys(scope, target);
+    if (keys && mode) {
+      text("Selected copy: " + instance->name + " / requested mode: " + link_instances::name(*mode));
+      const char *counts[] = {"Adaptive", "1", "5", "10", "25"};
+      const auto saved = artist_project_.get(artist126::settings::Scope::Object, keys->level_mesh, "history_count");
+      int selected = 0;
+      for (int i = 1; i < 5; ++i) if (saved == counts[i]) selected = i;
+      text("Backups for this mesh source");
+      if (u.combo(u.id("mesh backup count"), lay.row(), selected, counts, 5) &&
+          selected >= 0 && selected < 5 &&
+          !edit_artist_setting(artist126::settings::Scope::Object, keys->level_mesh, "history_count",
+                               selected ? counts[selected] : "auto", !selected))
+        livelink_note_ = "Could not save the mesh backup count.";
+      if (const auto next = instance_controls(u, lay, keys->placement, *mode)) {
+        size_t matches = 0;
+        scene_->for_each([&](GameObject &object) { matches += link_update::placement(object) == placement_id; });
+        if (matches != 1 || livelink_->root_scope(project_root_, scene_->path, workspace.token, scene_ident_).empty())
+          livelink_note_ = "Check scene and copy identities before changing the link.";
+        else if (!edit_artist_setting(artist126::settings::Scope::Object, keys->placement, "instance_mode",
+                                      link_instances::name(*next), *next == link_instances::Mode::Follow))
+          livelink_note_ = "Could not save the copy setting. Reopen the project and retry.";
+        else livelink_note_ = "Copy setting saved. Check each destination after sync.";
+      }
+    }
+  }
+  if (running && writable && !pending_change_ && !version_control_save_blocked() &&
+      branch_gate_.state() == artist126::branch::State::Live) {
+    bool saved = false;
+    if (livelink_->draw_references(u, lay, *scene_, saved)) mark_changed("Recover Engine Reference");
+    if (saved) load_artist_settings(false);
   }
   if (writable && artist_ready_[0] && !version_control_save_blocked()) draw_recovery(lay);
   if (writable && artist_ready_[0]) {

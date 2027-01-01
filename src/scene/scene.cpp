@@ -1,5 +1,9 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
+#include "blockout_sections.h"
 #include "scene.h"
+#include "decal_state.h"
+#include "edge_path.h"
+#include "reference_apply.h"
 #include "vg124/runtime.h"
 #include "vg124/save.h"
 #include "unity_scene.h"  // (round 403: an Engine Component's fields)
@@ -10,6 +14,7 @@
 #include "sequence.h"
 #include "curve.h"
 #include "stroke_object.h"
+#include "blockout_protection.h"
 #include "blockout_object.h"  // (Blockout's and BlockoutPiece's registration)
 #include "pointcloud_object.h"  // (PointCloud's registration and hash, round 530)
 #include "pose_counts.h"
@@ -199,9 +204,12 @@ void register_builtin_components() {
              "Curve object (Bezier / Poly spline)");
   reg<ScrewModifier>("Mesh", "Sweeps the edges round an axis (a lathe): vases, bottles, springs.", "Screw modifier");
   reg<ProceduralShape>("Mesh", "Keeps the settings of a parametric shape (box, stairs, arch, pipe...) and rebuilds the mesh when they change.", "Add Mesh + Adjust Last Operation; Extra Objects shapes");
+  reg<seam::Protection>("Mesh", "Protects linked Blockout surfaces during edits.", "Mesh data");
+  reg<edge_path::Link>("Mesh", "Follows selected mesh edges.", "Curve from edges");
   reg<Blockout>("Mesh", "A mesh built from the pieces below it: boxes, cylinders and spheres that add or cut. Move, turn or resize a piece and\n"
                         "the mesh follows (rebuilt off the frame). Edit the pieces, not the mesh.",
                 "Boolean modifiers with Cutters; ProBuilder / UModeler booleans; a CSG blockout");
+  reg<BlockoutSection>("Mesh", "A section of an editable Blockout. Retains original dimensions and controls the reach of cuts.", "A group of CSG operands");
   reg<BlockoutPiece>("Mesh", "A shape that adds to the Blockout above it or cuts from it (a door, a window). It has no mesh of its own: the\n"
                              "Blockout's mesh is its result.",
                      "a Boolean object (Union / Difference) or a ProBuilder shape in a CSG blockout");
@@ -272,6 +280,8 @@ void register_builtin_components() {
                             "VRC Light Volumes' Light Volume (red.sim.lightvolumes); Unity's Light Probe Group; Blender's Irradiance Volume");
   reg<PlanarReflection>("Rendering", "Real-time reflection on a flat, opaque local XZ surface in the deferred views.",
                         "Planar reflection");
+  reg<SurfaceDecal>("Rendering", "Place an image on a surface or project it into a texture.", "Decal");
+  reg<DecalBase>("Rendering", "Original surface retained by editable decal layers.", "Decal source");
   reg<ReflectionProbeComponent>("Rendering", "Unity's Reflection Probe: a cubemap of the room baked here, which the metal and glass in its box reflect - Generate Lighting bakes it, or Unity's own bake comes with Unity's lightmaps (round 401).",
                                 "Unity's Reflection Probe; Blender's Reflection Cubemap light probe");
   reg<CompoundColliderComponent>("Physics", "Fit multiple editable primitives to a static mesh. Inspect the preview before applying.",
@@ -3721,6 +3731,7 @@ void Scene::move_from(Scene &o) {
   volume_groups = std::move(o.volume_groups);
   volume_profiles = std::move(o.volume_profiles);
   volume_extensions = std::move(o.volume_extensions);
+  reference_records = std::move(o.reference_records);
   volume_runtime = std::move(o.volume_runtime);
   serial = o.serial;
   name = std::move(o.name);
@@ -3774,11 +3785,18 @@ GameObject *Scene::create(const std::string &name, GameObject *parent) {
   return raw;
 }
 
+static void unlink_blockout_peer(Scene &scene, GameObject &go) {
+  if (!go.blockout_peer) return;
+  GameObject *peer = scene.find(go.blockout_peer);
+  if (peer && peer->blockout_peer == go.id) peer->blockout_peer = 0;
+}
+
 void Scene::destroy(GameObject *go) {
   if (!go) return;
   edit_epoch::bump();  // (ADR 0115)
   if (go->id == active_camera) active_camera = 0;  // back to the name rule
   while (!go->children.empty()) destroy(go->children.back());
+  unlink_blockout_peer(*this, *go);
   auto &list = go->parent ? go->parent->children : roots;
   list.erase(std::remove(list.begin(), list.end(), go), list.end());
   by_id_.erase(go->id);
@@ -3804,6 +3822,7 @@ void Scene::destroy(const std::vector<GameObject *> &list) {
   const auto is_doomed = [&](GameObject *g) { return doomed.count(g) != 0; };
   std::unordered_set<GameObject *> parents;  // the surviving parents whose lists lose children
   for (GameObject *g : doomed) {
+    unlink_blockout_peer(*this, *g);
     if (g->id == active_camera) active_camera = 0;
     by_id_.erase(g->id);
     if (g->parent && !is_doomed(g->parent)) parents.insert(g->parent);
@@ -3829,6 +3848,7 @@ void Scene::clear() {
   volume_groups = {};
   volume_profiles = {};
   volume_extensions.clear();
+  reference_records.clear();
   edit_epoch::bump();  // (round 436: lists kept on the counter hold pointers into the scene)
   physics.reset();
   jolt_session = false;
@@ -3900,13 +3920,18 @@ std::vector<GameObject *> Scene::duplicate_many(const std::vector<GameObject *> 
   std::unordered_map<GameObject *, std::vector<GameObject *>> after;  // each original's copies, as they will follow it
   std::unordered_set<GameObject *> copies;
   std::map<uint64_t, uint64_t> volume_owners;
+  std::unordered_map<uint64_t, uint64_t> copied_meshes;
+  std::vector<edge_path::Link *> copied_paths;
   /* A copy of a subtree in which an earlier copy already sits after its original (one at a time, it would be there). */
   std::function<GameObject *(GameObject *, GameObject *)> copy = [&](GameObject *src, GameObject *parent) {
     GameObject *dst = create(src->name, parent);
     if (!volume_groups.members.empty()) volume_owners.emplace(src->id, dst->id);
+    if (src->mesh_filter()) copied_meshes.emplace(src->id, dst->id);
     dst->active = src->active;
     dst->set_local(src->local());
     for (auto &c : src->components) dst->add_component(c->clone());
+    if (dst->curve())
+      if (auto *link = dst->get<edge_path::Link>()) copied_paths.push_back(link);
     for (GameObject *ch : src->children) {
       if (copies.count(ch)) continue;
       copy(ch, dst);
@@ -3940,6 +3965,14 @@ std::vector<GameObject *> Scene::duplicate_many(const std::vector<GameObject *> 
     follow.insert(follow.begin(), d);  // (the latest copy of an object goes right after it, ahead of earlier ones)
     copies.insert(d);
     out.push_back(d);
+  }
+  // A curve can precede its source, even across selected roots. A copied
+  // curve without its mesh deliberately stays linked to the external mesh.
+  for (auto *link : copied_paths) {
+    auto *source = edge_path::source_of(*link);
+    if (!source) continue;
+    auto found = copied_meshes.find(source->id);
+    if (found != copied_meshes.end()) link->source = std::to_string(found->second);
   }
   if (!volume_owners.empty()) {
     std::string error;
@@ -3975,6 +4008,7 @@ std::unique_ptr<Scene> Scene::clone() const {
   s->volume_groups = volume_groups;
   s->volume_profiles = volume_profiles;
   s->volume_extensions = volume_extensions;
+  s->reference_records = reference_records;
   s->name = name;
   s->path = path;
   s->compress = compress;
@@ -3992,6 +4026,7 @@ std::unique_ptr<Scene> Scene::clone() const {
     auto c = std::make_unique<GameObject>();
     c->name = o->name;
     c->active = o->active;
+    c->blockout_peer = o->blockout_peer;
     c->skin_pose_off = o->skin_pose_off;  // (round 520: a snapshot evaluates the held object as the scene does)
     c->local_ = o->local_;
     c->world_ = o->world_;
@@ -4008,8 +4043,11 @@ std::unique_ptr<Scene> Scene::clone() const {
       cc->owner = c.get();
       /* Materials are small and edited in place, so snapshots get their own
        * copies (shared slots stay shared); meshes stay copy-on-write. */
-      if (auto *mr = dynamic_cast<MeshRenderer *>(cc.get()))
-        for (auto &m : mr->materials)
+      auto *mr = dynamic_cast<MeshRenderer *>(cc.get());
+      auto *section = dynamic_cast<BlockoutSection *>(cc.get());
+      auto *base = dynamic_cast<DecalBase *>(cc.get());
+      if (mr || section || base)
+        for (auto &m : (mr ? mr->materials : section ? section->materials : base->materials))
           if (m) {
             auto it = mat_copy.find(m.get());
             if (it == mat_copy.end()) it = mat_copy.emplace(m.get(), std::make_shared<Material>(*m)).first;

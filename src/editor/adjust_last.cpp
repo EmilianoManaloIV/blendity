@@ -8,6 +8,7 @@
 // edit of the numbers of F9's own Blockout piece keeps the panel, refreshed from the piece and tied to that step (refresh_blockout_last), so the rows show what the piece has
 // and the next F9 edit does not write the old numbers back; an edit that reaches only another piece, or a `blockout set` of a room's wall, a blend or a material, ends it.
 #include "editor.h"
+#include "blockout_snap.h"
 #include "../scene/uv.h"
 
 namespace bl {
@@ -107,7 +108,7 @@ void Editor::amend_last_step() {
   pending_change_ = false;
   settle_meshes();
   obj_last_note_result();
-  stable_ = scene_->clone();
+  refresh_stable_scene();
   scene_dirty_ = true;
   ui_.redraw = true;
 }
@@ -404,11 +405,13 @@ void Editor::draw_obj_last_panel(const Recti &view) {
     if (o.draw_shape == 1) rows.push_back({"Fillet", &o.a, nullptr, nullptr, 0.005f, 0.0f, 100.0f, 0, 0});
     else rows.push_back({o.draw_shape == 4 ? "Sides" : "Segments", nullptr, &o.n, nullptr, 0, 0, 0, 3, 256});
   }
-  const int rh = u.row_h(), pad = u.px(6), w = std::min(u.px(270), view.w - u.px(20));
+  const int rh = u.row_h(), pad = u.px(6), w = blockout_snap::adjust_panel_width(u, view);
   const int nrows = obj_last_open_ ? (int)rows.size() : 0;
-  const int head_h = u.px(3) + rh + u.px(2);  // (the first row starts here: hr's bottom and 2 px)
+  const int head_h = blockout_snap::adjust_header_height(u);
   const int body_h = rh + u.px(6) + nrows * (rh + u.px(2)) + (nrows ? pad : 0) - head_h;  // (the panel's height as before, less the header)
-  const AdjustPanelPlace place = adjust_panel_place(view, w, head_h, body_h);
+  const bool placement = room_.active || (!edit_mode_ && blockout_snap::selected(*scene_, selection_));
+  const Recti bounds = placement ? blockout_snap::adjust_panel_bounds(u, view) : view;
+  const AdjustPanelPlace place = adjust_panel_place(bounds, w, head_h, body_h);
   const Recti r = place.r;
   obj_last_rect_ = r;
   u.frame(r, (u.theme.popup & 0x00FFFFFFu) | (235u << 24), u.theme.border, u.px(4));
@@ -426,7 +429,7 @@ void Editor::draw_obj_last_panel(const Recti &view) {
   const int off = place.scrolls ? u.begin_scroll(u.id("objlast_scroll_" + o.kind + o.what), place.body, body_h) : 0;  // (each operation opens at its first row)
   const int rw = r.w - (place.scrolls ? u.px(10) : 0);  // (the rows leave the scrollbar its strip)
   int y = hr.bottom() + u.px(2) - off;
-  for (size_t k = 0; k < (size_t)nrows; k++, y += rh + u.px(2)) {
+  for (size_t k = 0; k < (size_t)nrows && place.body.h > 0; k++, y += rh + u.px(2)) {
     const Row &row = rows[k];
     const Recti lr{r.x + pad, y, u.px(110), rh}, fr{r.x + pad + u.px(112), y, rw - pad * 2 - u.px(112), rh};
     u.label(lr, row.label);

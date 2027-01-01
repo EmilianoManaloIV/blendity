@@ -5,6 +5,7 @@
 // describe the arrangement (layout, windows, workspace, feel, keymap, user actions, panels, wheel sets, favorites,
 // user layouts, theme, scale) saved as `<name>.blendity-ui` and loaded back, with two built-ins.
 #include "editor.h"
+#include "retired_windows.h"
 
 #include <algorithm>
 #include <set>
@@ -27,6 +28,10 @@ std::string console_rest(const std::string &line, size_t from) {
   std::string out = line.substr(at);
   while (!out.empty() && out.back() == ' ') out.pop_back();
   return out;
+}
+
+bool retired_tool(const std::string &entry) {
+  return retired_drawing_window_command(entry) || retired_board_command(entry) || retired_drawing_command(entry);
 }
 
 }  // namespace
@@ -80,7 +85,7 @@ bool Editor::panel_rename(const std::string &name, const std::string &to) {
 
 /* A command onto a panel (made when there is none of that name): a palette entry by name, else a console line. */
 bool Editor::panel_add(const std::string &panel, const std::string &entry) {
-  if (entry.empty()) return false;
+  if (entry.empty() || retired_tool(entry)) return false;
   if (!panel_find(panel) && !panel_new(panel)) return false;
   CustomPanel &p = *panel_find(panel);
   const PaletteEntry *e = palette_find(entry);
@@ -128,7 +133,7 @@ void Editor::load_panel_pref(const std::string &v) {
   if (bar == std::string::npos) return;
   CustomPanel p{pref_unescape(v.substr(0, bar)), {}};
   for (const std::string &e : split_list(v.substr(bar + 1), ';'))
-    if (!e.empty()) p.entries.push_back(pref_unescape(e));
+    if (!e.empty() && !retired_tool(pref_unescape(e))) p.entries.push_back(pref_unescape(e));
   if (p.name.empty()) return;
   if (CustomPanel *have = panel_find(p.name)) *have = p;
   else panels_.push_back(p);
@@ -332,6 +337,7 @@ std::string Editor::user_action_free_id() const {
 
 /* The action for a command (a palette entry's own, else a user action for the console line, made when missing). */
 std::string Editor::action_for_command(const std::string &command) {
+  if (retired_tool(command)) return {};
   const PaletteEntry *e = palette_find(command);
   if (e && !e->action.empty()) return e->action;
   const std::string line = e ? e->command : command, label = e ? e->name : command;
@@ -377,7 +383,9 @@ std::string Editor::user_actions_prefs_text() const {
 void Editor::load_user_action_pref(const std::string &v) {
   const std::vector<std::string> parts = split_list(v, '|');
   if (parts.size() < 3 || parts[0].rfind("user.", 0) != 0 || user_action(parts[0])) return;
-  user_actions_.push_back({parts[0], pref_unescape(parts[1]), pref_unescape(parts[2])});
+  const std::string command = pref_unescape(parts[2]);
+  if (retired_tool(command)) return;
+  user_actions_.push_back({parts[0], pref_unescape(parts[1]), command});
   palette_entries_.clear();
 }
 
@@ -385,6 +393,7 @@ void Editor::load_user_action_pref(const std::string &v) {
  * the command's first chord. `command` by value: making the user action rebuilds the palette the name may live in. */
 void Editor::capture_shortcut_for(std::string command) {
   const std::string id = action_for_command(command);
+  if (id.empty()) return Log::warn("Shortcut: this command has retired");
   const PaletteEntry *e = palette_find(command);
   capturing_label_ = e ? e->name : command;
   capturing_binding_ = id;
@@ -492,6 +501,7 @@ void Editor::shortcut_command(const std::vector<std::string> &t, const std::stri
   const std::string command = console_rest(line, 2);
   if (!c.key || command.empty()) return Log::info("usage: shortcut <chord> <command> | shortcut clear <command> | shortcut list");
   const std::string id = action_for_command(command);
+  if (id.empty()) return Log::warn("Shortcut: this command has retired");
   std::vector<KeyChord> chords = keymap_[id];
   if (std::find(chords.begin(), chords.end(), c) == chords.end()) chords.insert(chords.begin(), c);
   take_chord_from_others(id, c);
@@ -602,7 +612,7 @@ void Editor::ui_file_apply(const std::string &text) {
     if (k == "ui_scale") ui_scale_pref_ = std::max(0.0f, std::min(3.0f, (float)std::atof(v.c_str())));
     else if (k == "layout") layout = v;
     else if (k == "windows") windows = v;
-    else if (k == "workspace") workspace_ = v;
+    else if (k == "workspace") workspace_ = retired_drawing_window_command("layout " + v) ? "Custom" : v;
     else if (k == "focus") focus = (uint32_t)std::strtoul(v.c_str(), nullptr, 10), had_focus = true;
     else if (k == "alltools") show_all_tools_ = v == "1";
     else if (k == "feel") feel = v;
@@ -706,9 +716,14 @@ void Editor::ui_file_command(const std::vector<std::string> &t, const std::strin
     std::set<int> tabs;
     if (!valid_shared_dock(layout, tabs)) return Log::warn("Load Layout Only: missing or invalid layout. The current arrangement is unchanged.");
     // dock_reset cannot remove the last tab. Avoid duplicating a detached singleton.
+    if (std::all_of(tabs.begin(), tabs.end(), [](int id) { return retired_window((WindowKind)id); })) {
+      dock_reset("Default");
+      save_prefs();
+      return;
+    }
     if (std::none_of(tabs.begin(), tabs.end(), [this](int id) {
           const auto k = (WindowKind)id;
-          return k != WindowKind::Research && (can_duplicate(k) || !dock_find_elsewhere(k, nullptr));
+          return !retired_window(k) && (can_duplicate(k) || !dock_find_elsewhere(k, nullptr));
         }))
       return Log::warn("Load Layout Only: no available main tab. Return a detached tab or choose another layout.");
     dock_reset(layout);

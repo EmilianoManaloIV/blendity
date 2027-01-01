@@ -7,6 +7,7 @@
 #include "Engine/StaticMeshActor.h"
 #include "Engine/World.h"
 #include "Engine/StaticMesh.h"
+#include "Engine/Texture2D.h"
 #include "Materials/MaterialInstanceDynamic.h"
 #include "Misc/AutomationTest.h"
 #include "StaticMeshResources.h"
@@ -45,6 +46,22 @@ bool FBlendityProjectSyncTest::RunTest(const FString&)
 		{
 			FBlendityProjectSync::FChange Change{42,1,"mesh","preview",{},{}};
 			Mesh.bin = BlenditySceneFixture::Stairs(2.f,false);
+			auto Prepare = Frame(R"({"t":"mesh","id":42,"topology":9,"verts":6,"meshSource":"mesh_42","instanceMode":"follow","history127":true,"prepare127":true})");
+			Prepare.bin = Mesh.bin;
+			TestTrue(TEXT("restore preparation"),Sync.Deliver(Link,Prepare,Change));
+			TestTrue(TEXT("no live change before commit"),Body->GetStaticMesh().Get() == Before &&
+				Body->IsVisible() && Sync.Overlays.IsEmpty());
+			auto Guarded = Frame(R"({"t":"mesh","id":42,"topology":9,"verts":6,"meshSource":"mesh_42","instanceMode":"follow","history127":true,"guard127":true})");
+			Guarded.bin = Mesh.bin;
+			auto Final = Change;
+			Final.op = "final";
+			Actor->Tags.Add(TEXT("BlendityLocalOverride"));
+			bool bUnchanged = false;
+			TestFalse(TEXT("new local override refuses restore"), Sync.Deliver(Link,Guarded,Final,&bUnchanged));
+			TestTrue(TEXT("definite refusal preserves original"), bUnchanged && Body->GetStaticMesh().Get() == Before);
+			Actor->Tags.Remove(TEXT("BlendityLocalOverride"));
+			Prepare.bin.pop_back();
+			TestFalse(TEXT("invalid restore preparation"),Sync.Deliver(Link,Prepare,Change));
 			TestTrue(TEXT("proxy"),Sync.Deliver(Link,Mesh,Change));
 			TestTrue(TEXT("original physics mesh"),Body->GetStaticMesh().Get() == Before && !Body->IsVisible());
 			auto Proxy = Sync.Overlays.FindRef(42).Preview;
@@ -93,6 +110,27 @@ bool FBlendityProjectSyncTest::RunTest(const FString&)
 			TestTrue(TEXT("exact map"),Sync.Deliver(Link,Image,Change));
 			TestTrue(TEXT("reversed slot assignment"),Body->GetMaterial(0) == Green &&
 				Body->GetMaterial(1) && Body->GetMaterial(1) != White && Body->IsVisible());
+			auto BoundTexture = [&]() {
+				auto* Material = Cast<UMaterialInstanceDynamic>(Body->GetMaterial(1));
+				return Material ? Cast<UTexture2D>(Material->K2_GetTextureParameterValue(TEXT("BaseMap"))) : nullptr;
+			};
+			if (auto* First = BoundTexture())
+			{
+				const auto Default = First->Filter;
+				First->Filter = Default == TF_Nearest ? TF_Bilinear : TF_Nearest;
+				auto Mode = Frame(R"({"import_mode":"automatic"})");
+				Image.json.obj.push_back(Mode.json.obj.front());
+				TestTrue(TEXT("automatic preserves sampler"),Sync.Deliver(Link,Image,Change) &&
+					BoundTexture() && BoundTexture()->Filter == First->Filter);
+				Image.json.obj.back().second.str = "enforce";
+				TestTrue(TEXT("enforce restores sampler"),Sync.Deliver(Link,Image,Change) &&
+					BoundTexture() && BoundTexture()->Filter == Default);
+				auto* ExactTexture = BoundTexture();
+				Image.json.obj.back().second.str = "export_only";
+				TestTrue(TEXT("export only keeps binding"),Sync.Deliver(Link,Image,Change) &&
+					ExactTexture && BoundTexture() == ExactTexture);
+			}
+			else AddError(TEXT("Missing paired texture"));
 			Sync.Reset();
 		}
 	}

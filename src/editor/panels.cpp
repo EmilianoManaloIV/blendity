@@ -3,14 +3,22 @@
 // Project (Blender: File/Asset Browser), Console (Blender: Info editor),
 // Profiler (Blender: Statistics overlay / --debug timings).
 #include "editor.h"
+#include "raster_display.inl"
+#include "../scene/edge_path.h"
+#include "../scene/decal_state.h"
+#include "../scene/reference_apply.h"
 #include "materialwire.h"
 #include "artist126/imagewire/a126_imagewire.h"
+#include "export_session.h"
+#include "../core/project_files.h"
 #include "artist126/components/a126_components_picker.h"
 #include "ac123/inspector.h"
 #include "../core/edit_epoch.h"
 #include "../texture/procedural_texture.h"
 #include "../texture/surface.h"
 #include "../scene/stroke_object.h"
+#include "../scene/blockout_protection.h"
+#include "../scene/blockout_partition.h"
 #include "../scene/blockout_piece_stack.h"  // (round 514: a Blockout piece's modifiers)
 #include "../scene/pointcloud_object.h"     // (round 530: a point cloud's icon)
 
@@ -26,8 +34,49 @@
 
 namespace bl {
 
+ActionAvailability modifier_backend_requirement(const Component &modifier);
+
 using namespace platform;
 using ui::Icon;
+
+static void edge_path_preview(ui::Context &u, Recti box, const Curve &old, const edge_path::Review &proposal) {
+  if (box.w < 18 || box.h < 18 || old.points.empty()) return;
+  Vec3 low = old.points.front().position, high = low;
+  auto bounds = [&](Vec3 p) {
+    for (int i = 0; i < 3; ++i) {
+      low[i] = std::min(low[i], p[i]);
+      high[i] = std::max(high[i], p[i]);
+    }
+  };
+  for (auto p : old.points) bounds(p.position);
+  for (auto p : proposal.positions) bounds(p);
+  const Vec3 span = high - low;
+  int a = 0, b = 1;
+  if (span.z > std::min(span.x, span.y)) {
+    if (span.x >= span.y) b = 2;
+    else a = 2;
+  }
+  const float fit = std::min((box.w - 16) / std::max(1e-8f, span[a]), (box.h - 16) / std::max(1e-8f, span[b]));
+  auto project = [&](Vec3 p) {
+    return Vec2(box.x + 8 + (p[a] - low[a]) * fit, box.bottom() - 8 - (p[b] - low[b]) * fit);
+  };
+  auto draw = [&](Vec3 p, Vec3 q, uint32_t col, float width) {
+    const Vec2 start = project(p), end = project(q);
+    u.canvas.line(start.x, start.y, end.x, end.y, col, width);
+    u.canvas.fill_circle(start.x, start.y, width + 1, col);
+  };
+  u.canvas.push_clip(box);
+  for (size_t i = 0; i < old.points.size(); ++i) {
+    size_t next = i + 1 < old.points.size() ? i + 1 : old.closed ? 0 : i;
+    draw(old.points[i].position, old.points[next].position, 0xFF878787, 4);
+  }
+  const auto &path = proposal.positions;
+  for (size_t i = 0; i < path.size(); ++i) {
+    size_t next = i + 1 < path.size() ? i + 1 : proposal.path.closed ? 0 : i;
+    draw(path[i], path[next], 0xFF34D0EA, 2);
+  }
+  u.canvas.pop_clip();
+}
 
 static Icon object_icon(const GameObject &g) {
   if (g.get<Camera>()) return Icon::Camera;
@@ -494,11 +543,14 @@ struct ApplyEditReflector : Reflector {
 /* One field edit applied to another selected object's component; a Blockout piece then gets the Inspector's after-edit rules (round 498: a Round window is a circle). */
 static void apply_edit_to(Component *oc, const FieldEdit &fe, int index, int count, bool self, int edited_opening = -1) {
   BlockoutPiece *piece = dynamic_cast<BlockoutPiece *>(oc);
+  auto *decal = fe.name == "Projection" ? dynamic_cast<SurfaceDecal *>(oc) : nullptr;
+  const int old_mode = decal ? decal->mode : 0;
   /* A Style is the words of its own kind (round 499): a door's Revolving is no window's Grid, so the edit does not go to a piece whose Opening is not the edited one's. */
   if (piece && fe.name == "Style" && edited_opening >= 0 && piece->opening != edited_opening) return;
   const int style_before = piece ? piece->style : 0, opening_before = piece ? piece->opening : 2;
   ApplyEditReflector a(fe, index, count, self);
   oc->reflect(a);
+  if (decal) decal->projection_edited(old_mode);
   if (piece) blockout_piece_edited(*piece, style_before, opening_before);
 }
 
@@ -806,38 +858,70 @@ struct InspectorReflector : Reflector {
     }
     changed |= ch;
   }
-  /* Sample counts: type any number, halve / double it, or pick a power of two
-   * (16, 32, 64 ... like Cycles' presets). Noise falls as 1/sqrt(samples). */
+  /* Sample counts and decal resolution share the power-of-two picker. */
   void samples(const char *n, int &v, int mn, int mx) override {
     if (skip(n)) return;
+    const bool resolution = std::strcmp(n, "Resolution") == 0;
     Recti row = lay.row();
-    u.label(label_rect(row), n);
+    Recti label = label_rect(row);
     Recti f = field_rect(row);
-    const int bw = u.px(24), gap = u.px(2), cw = std::max(u.px(64), f.w * 2 / 5);
+    const int bw = u.px(24), gap = u.px(2);
+    const int digits = u.font.text_width(std::to_string(mx));
+    const int number_width = digits + u.px(10);
+    const int combo_width = std::max(u.font.text_width("Custom"), digits) + f.h + u.px(5);
+    const int controls_width = 2 * bw + 2 * gap + combo_width;
+    // At high UI scales the buttons and preset used to consume the entire field.
+    // Give the number a separate row from the presets when the column is narrow.
+    if (f.w < number_width) {
+      label.w = row.w - u.px(8);
+      f = lay.row();
+      f.w -= u.px(6);
+    }
+    u.label(label, n);
+    Recti number = f;
+    if (f.w < number_width + gap + controls_width) {
+      f = lay.row();
+      f.w -= u.px(6);
+    }
+    else {
+      number.w = f.w - gap - controls_width;
+      f.x = number.right() + gap;
+      f.w = controls_width;
+    }
+    if (u.record_buttons) u.button_rects["field:" + record_prefix + n] = number;
     int old = v;
-    bool ch = u.int_field(fid(n), {f.x, f.y, f.w - cw - 2 * bw - 3 * gap, f.h}, v, mn, mx);
-    Recti half{f.right() - cw - 2 * bw - 2 * gap, f.y, bw, f.h}, dbl{half.right() + gap, f.y, bw, f.h};
+    bool ch = u.int_field(fid(n), number, v, mn, mx);
+    if (resolution) u.tooltip("Enter the texture size in pixels per side (16 to 4096).");
+    const int button_width = std::min(bw, (f.w - gap) / 2);
+    Recti half{f.x, f.y, button_width, f.h}, dbl{half.right() + gap, f.y, button_width, f.h};
     if (u.button(half, "/2")) { v = std::max(mn, v / 2); ch = true; }
-    u.tooltip("Halve the samples (about 1.4x more noise, twice as fast).");
+    u.tooltip(resolution ? "Halve the texture resolution per side (minimum 16 pixels)." :
+                           "Halve the samples (about 1.4x more noise, twice as fast).");
     if (u.button(dbl, "x2")) { v = std::min(mx, v * 2); ch = true; }
-    u.tooltip("Double the samples (about 30% less noise, twice as long).");
+    u.tooltip(resolution ? "Double the texture resolution per side (maximum 4096 pixels)." :
+                           "Double the samples (about 30% less noise, twice as long).");
     static const char *const presets[] = {"1",   "2",   "4",    "8",    "16",   "32",    "64",    "128",  "256",
                                           "512", "1024", "2048", "4096", "8192", "16384", "32768", "65536"};
+    const int first = resolution ? 4 : 0;
+    const int count = resolution ? 9 : 17;
     int pi = -1;
-    for (int k = 0; k < 17; k++)
-      if (v == (1 << k)) pi = k;
-    int sel = pi < 0 ? 0 : pi;
+    for (int k = 0; k < count; k++)
+      if (v == (1 << (first + k))) pi = k;
+    int sel = pi;
     ui::Id cid = fid(n) ^ 0x5A5Aull;
     Recti cr{dbl.right() + gap, f.y, f.right() - dbl.right() - gap, f.h};
-    if (pi < 0) {
-      /* Not a power of two: show "Custom" over the dropdown. */
-      if (u.combo(cid, cr, sel, presets, 17)) { v = 1 << sel; ch = true; }
-      u.canvas.fill_rect(cr.shrink(u.px(2)), u.theme.field);
-      u.label({cr.x + u.px(5), cr.y, cr.w - u.px(16), cr.h}, "Custom", u.theme.text_dim);
+    if (cr.w < combo_width) {
+      cr = lay.row();
+      cr.w -= u.px(6);
     }
-    else if (u.combo(cid, cr, sel, presets, 17)) { v = 1 << sel; ch = true; }
-    u.tooltip("Power-of-two presets: each step doubles the samples.");
-    ch |= field_menu(n, label_rect(row), defaults ? &defaults->i : nullptr, v);
+    if (u.combo(cid, cr, sel, presets + first, count)) { v = 1 << (first + sel); ch = true; }
+    if (sel < 0) {
+      /* Not a power of two: show "Custom" over the dropdown. */
+      u.label({cr.x + u.px(5), cr.y, cr.w - cr.h - u.px(5), cr.h}, "Custom", u.theme.text_dim);
+    }
+    u.tooltip(resolution ? "Choose a texture resolution in pixels per side." :
+                           "Power-of-two presets: each step doubles the samples.");
+    ch |= field_menu(n, label, defaults ? &defaults->i : nullptr, v);
     v = std::max(mn, std::min(mx, v));
     if ((ch && (v != old || multiple_objects)) || (multiple_objects && u.number_committed(fid(n)))) {
       FieldEdit &e = record(FieldEdit::Int, n);
@@ -861,7 +945,9 @@ struct InspectorReflector : Reflector {
     }
     if (u.record_buttons) u.button_rects["field:" + record_prefix + n] = fr;  // (task 0251: found by label, as the int field is)
     u.label(lr, n);
-    if (u.checkbox(fr, v) || field_menu(n, lr, defaults ? &defaults->b : nullptr, v)) {
+    const bool toggled = u.checkbox(fr, v);
+    if (u.record_buttons && !u.controls.empty()) u.controls.back().label = record_prefix + n;
+    if (toggled || field_menu(n, lr, defaults ? &defaults->b : nullptr, v)) {
       record(FieldEdit::Bool, n).b_new = v;
       changed = true;
     }
@@ -1155,12 +1241,47 @@ struct InspectorReflector : Reflector {
     u.push_id(slot);
     u.foldout(lay.row(), "Texture copy", open);
     if (open) {
+      const char *scopes[] = {"Shared", "Desktop", "Standalone VR", "Quest", "Mobile", "Android", "iOS"};
+      const char *platforms[] = {"", "desktop", "standalone_vr", "quest", "mobile", "android", "ios"};
+      if (ed.texture_target_revision_ != ed.texture_settings_revision_) {
+        project_settings::Store project;
+        if (project.load(ed.artist_raw_[0])) {
+          ed.texture_target_ = project.get("target_platform");
+          ed.texture_target_revision_ = ed.texture_settings_revision_;
+        }
+      }
+      if (ed.texture_target_revision_ == ed.texture_settings_revision_) {
+        const char *targets[] = {"Unset", "Desktop", "Standalone VR", "Quest", "Mobile", "Android", "iOS", "Web"};
+        const char *ids[] = {"", "desktop", "standalone_vr", "quest", "mobile", "android", "ios", "web"};
+        const auto &active = ed.texture_target_;
+        int target = 0;
+        for (int i = 1; i < 8; ++i)
+          if (active == ids[i]) target = i;
+        const auto row = lay.row();
+        u.label(label_rect(row), "Project target");
+        if (u.combo(u.id("project_target"), field_rect(row), target, targets, 8)) {
+          project_settings::Store project;
+          const bool valid = project.load(ed.artist_raw_[0]) &&
+              (target ? project.set("target_platform", ids[target]) : project.reset("target_platform"));
+          const auto bytes = project.save();
+          if (valid && !ed.version_control_save_blocked() &&
+              project_files::save_artist_settings(ed.project_root_, ed.artist_raw_[0], bytes)) {
+            ed.artist_raw_[0] = bytes;
+            ++ed.texture_settings_revision_;
+          } else ed.toast(LogLevel::Warning, "Could not change the project target. Check project access.");
+        }
+      }
+      const auto scope_row = lay.row();
+      u.label(label_rect(scope_row), "Edit for");
+      u.combo(u.id("copy_scope"), field_rect(scope_row), ed.texture_edit_platform_, scopes, 7);
+      const auto id = export_session::texture_id(ref.path, platforms[ed.texture_edit_platform_]);
+      u.push_id(scopes[ed.texture_edit_platform_]);
       auto save = [&](const char *key, const std::string &value) {
         if (ed.version_control_save_blocked() ||
-            !ed.edit_artist_setting(Scope::Texture, ref.path, key, value, value == "auto"))
+            !ed.edit_artist_setting(Scope::Texture, id, key, value, value.empty() || value == "auto"))
           ed.toast(LogLevel::Warning, "Could not save texture settings. Check project access.");
       };
-      auto setting = [&](const char *key) { return ed.artist_project_.get(Scope::Texture, ref.path, key); };
+      auto setting = [&](const char *key) { return ed.artist_project_.get(Scope::Texture, id, key); };
       auto select = [&](const char *key, const char *label, const char *const *names,
                         const char *const *values, int count) {
         const auto value = setting(key);
@@ -1171,13 +1292,26 @@ struct InspectorReflector : Reflector {
         if (u.combo(u.id(key), field_rect(row), index, names, count))
           save(key, values[index]);
       };
-      const char *formats[] = {"Automatic", "PNG", "JPEG", "EXR"};
+      const char *formats[] = {"Inherit", "PNG", "JPEG", "EXR"};
       const char *values[] = {"auto", "png", "jpeg", "exr"};
+      const char *modes[] = {"Inherit", "Automatic", "Enforce", "Export only"};
+      const char *mode_ids[] = {"", "automatic", "enforce", "export_only"};
+      const auto policy = ed.artist_project_.get(Scope::Project, "", "import_mode");
+      int project_mode = policy == "enforce" ? 1 : policy == "export_only" ? 2 : 0;
+      const auto policy_row = lay.row();
+      u.label(label_rect(policy_row), "Project import");
+      if (u.combo(u.id("project_import"), field_rect(policy_row), project_mode, modes + 1, 3) &&
+          (ed.version_control_save_blocked() ||
+           !ed.edit_artist_setting(Scope::Project, "", "import_mode", mode_ids[project_mode + 1])))
+        ed.toast(LogLevel::Warning, "Could not save the project import mode. Check project access.");
+      u.tooltip("Applies to all textures without an override. Automatic keeps manual engine settings.");
+      select("import_mode", "Texture import", modes, mode_ids, 4);
+      u.tooltip("Inherit uses shared settings, then the project. Enforce reapplies settings. Export only sends pixels.");
       select("format", "Live Link", formats, values, 4);
-      const char *sizes[] = {"Automatic", "Original", "256", "512", "1024", "2048", "4096", "8192", "Custom"};
+      const char *sizes[] = {"Inherit", "Original", "256", "512", "1024", "2048", "4096", "8192", "Custom"};
       const char *edges[] = {"auto", "original", "256", "512", "1024", "2048", "4096", "8192", "1536"};
       select("resolution", "Long edge", sizes, edges, 9);
-      auto request = imagewire::preferences(ed.artist_project_, ref.path, imagewire::role(slot, ref.non_color));
+      auto request = imagewire::preferences(ed.artist_project_, id, imagewire::role(slot, ref.non_color));
       if (request.custom_edge) {
         const auto row = lay.row();
         u.label(label_rect(row), "Pixels");
@@ -1212,6 +1346,13 @@ struct InspectorReflector : Reflector {
           u.label(lay.row(), "JPEG needs opaque color. PNG keeps alpha and data.");
       }
       u.label(lay.row(), "Unsupported copies stay on hold.");
+      if (ed.livelink_) {
+        const auto lines = ed.livelink_->texture_results(ref.path, ref.non_color, ed.texture_settings_revision_);
+        for (const auto &line : lines)
+          for (const auto &span : u.wrap_lines(line, std::max(1, lay.area.w - lay.indent)))
+            u.label(lay.row(), line.substr(span.first, span.second - span.first));
+      }
+      u.pop_id();
     }
     u.pop_id();
   }
@@ -1246,14 +1387,26 @@ struct InspectorReflector : Reflector {
     if (!t.empty() && !tex) label += "  (missing)";
     if (t.non_color && !t.empty() && !procedural) label += "  [Non-Color]";  // a .ptex output's colour space is its own
     u.label({name.x + u.px(5), name.y, name.w - u.px(8), name.h}, label, tex || t.empty() ? u.theme.text : u.theme.error);
-    u.tooltip(t.empty() ? std::string("Click to pick an image from Assets, or drop an image file onto the window.") : t.path);
-    if (hot && u.in.pressed[0]) {
+    u.mark_widget(f);
+    if (u.record_buttons) {
+      auto &control = u.controls.back();
+      control.kind = "texture";
+      control.label = n;
+      control.tab_stop = true;
+    }
+    const int focus = u.focus_stop(pid, f);
+    const std::string hint = t.empty() ? "Choose an image from Assets or drop one onto the window." : t.path;
+    u.tooltip(hint);
+    if (focus) u.keyboard_help(f, std::string(n) + ". Enter opens the image list. " + hint);
+    if (focus == ui::Context::kActivated || (hot && u.in.pressed[0])) {
       u.open_popup(pid, name);
-      u.consume_click();
+      if (focus == ui::Context::kActivated) u.focus_enter_popup();
+      else u.consume_click();
     }
     TextureRef cur = t;
     Editor *e = &ed;
-    u.popup(pid, std::max(name.w, u.px(260)), [uc = &u, pid, cur, e] {
+    const int list_width = std::min(u.canvas.width(), std::max(name.w, u.px(320)));
+    u.popup(pid, list_width, [uc = &u, pid, cur, e] {
       auto pick = [&](const std::string &path, bool non_color) {
         results[pid] = TextureRef{path, non_color};
         uc->redraw = true;
@@ -1278,8 +1431,10 @@ struct InspectorReflector : Reflector {
       uc->menu_separator();
       const auto &imgs = e->image_assets();
       if (imgs.empty()) uc->menu_label("No images in Assets yet - drop some onto the window");
-      for (const std::string &p : imgs)
+      for (const std::string &p : imgs) {
         if (uc->menu_item(p, nullptr, p == cur.path, true, Icon::Eye)) pick(p, cur.non_color);
+        uc->tooltip(p);
+      }
     });
     texture_copy(n, t, tex);
   }
@@ -1758,6 +1913,15 @@ bool Editor::inspector_any_open(GameObject *g) const {
  * opening, the rest reshape its hole; Width, Head and Sill stay one opening's size; repeats run after the others whatever their order;
  * and why its copies were refused, when they were. */
 /* `adjust`: Adjust Last Operation's shortcut as the keymap has it (F9; Ctrl+F9 in Maya's preset), empty when unbound. */
+static bool room_has_fittings(const GameObject &root) {
+  for (auto *child : root.children) {
+    if (child->get<Blockout>()) continue;
+    const auto *piece = child->get<BlockoutPiece>();
+    if ((piece && piece->is_styled_opening()) || room_has_fittings(*child)) return true;
+  }
+  return false;
+}
+
 static void draw_opening_modifier_rows(ui::Context &u, ui::Layout &lay, const GameObject &g, const std::string &adjust) {
   auto row = [&](const std::string &text, bool warn, const std::string &tip) {
     Recti nr = lay.row();
@@ -1975,6 +2139,7 @@ void Editor::draw_inspector(const Recti &r) {
   }
   lay.space(u.px(4));
 
+
   auto section = [&](const std::string &title, const std::string &key, bool *enabled, Icon icon, const std::string &tip,
                      std::function<void()> menu) {
     Recti h = lay.row(u.row_h() + u.px(4));
@@ -2159,8 +2324,13 @@ void Editor::draw_inspector(const Recti &r) {
     mark_changed("Reorder Components");
     move_up = -1;
   }
+  decal_inspector(*g, lay);
+  if (blockout_partition_group(*g)) draw_blockout_pair(*g, lay);
   for (size_t ci = 0; ci < g->components.size(); ci++) {
     Component *c = g->components[ci].get();
+    if (dynamic_cast<seam::Protection *>(c)) continue;  // drawn with the paired mesh
+    if (dynamic_cast<edge_path::Link *>(c)) continue;  // shown above curve points
+    if (dynamic_cast<reference_apply::Marker *>(c)) continue;
     if (c->is_modifier()) continue;  // drawn together in the Modifiers stack below
     const ComponentInfo *info = find_component_info(c->type_name());
     std::string tip = info ? info->help + "\nBlender: " + info->blender : std::string();
@@ -2192,6 +2362,9 @@ void Editor::draw_inspector(const Recti &r) {
       ir.anim_obj = first_of_its_type(*g, c) ? g : nullptr, ir.anim_prefix = std::string(c->type_name()) + ".";  // (round 335: its fields keyable - a second of a type isn't: a track names the first)
       ir.owner = g;
       BlockoutPiece *edited_piece = dynamic_cast<BlockoutPiece *>(c);
+      // Room fields consume the entire Essentials allowance before the first sphere control.
+      const bool sphere = edited_piece && !edited_piece->is_preset() && !edited_piece->opening && edited_piece->shape == 2;
+      if (sphere) ir.limit = -1;
       /* Round 503: the piece Adjust Last (F9) is about, when it is selected and F9 is the newest step - and its hash now, before the edit: F9 follows the edit only if the piece
        * changed (below). Asked before the edit and before mark_changed, after which the step is not the one F9 was made in. */
       const uint64_t f9_piece = edited_piece && f9_is_about_selection() ? obj_last_.obj : 0;
@@ -2201,10 +2374,32 @@ void Editor::draw_inspector(const Recti &r) {
           if (BlockoutPiece *fp = fg->get<BlockoutPiece>()) f9_before = hash_component(*fp);
       const int style_before = edited_piece ? edited_piece->style : 0, opening_before = edited_piece ? edited_piece->opening : 2;
       u.defer_scrubs = true;  // (0851: a preview must not dirty the scene, clear Redo or key animation)
+      if (dynamic_cast<Curve *>(c) && !searching && multi.size() <= 1)
+        if (auto *link = g->get<edge_path::Link>()) {
+          auto *source = edge_path::source_of(*link);
+          u.label(lay.row(), source ? "Edges of " + source->name : "Source missing", source ? u.theme.text_dim : u.theme.warning);
+          if (u.button(lay.row(), "Make Independent")) {
+            edge_path::detach(*g);
+            mark_changed("Detach Curve");
+          }
+          else if (source) {
+            if (u.button(lay.row(), "Preview Edge Repair") && !edge_path::preview(*g))
+              Log::warn("No unique path. Keep the last curve, detach it or reselect the edges.");
+            if (auto proposal = link->preview.p) {
+              edge_path_preview(u, lay.row(u.px(100)), *g->curve(), *proposal);
+              u.label(lay.row(), strprintf("%zu to %zu points", g->curve()->points.size(), proposal->positions.size()), u.theme.text_dim);
+              if (u.button(lay.row(), "Apply Edge Repair")) {
+                if (edge_path::accept(*g)) mark_changed("Repair Curve");
+                else Log::warn("Path changed. Review it again.");
+              }
+              else if (u.button(lay.row(), "Cancel Repair")) link->preview.p.reset();
+            }
+          }
+        }
       c->reflect(ir);
       u.defer_scrubs = false;
       if (edited_piece && ir.changed) blockout_piece_edited(*edited_piece, style_before, opening_before);  // (round 498: a Round window is a circle; round 499: a door keeps its style, Door <-> Window starts at Opening Only; the same undo step)
-      if (!searching) draw_show_more(lay, c->type_name(), ir.hidden, ir.seen);
+      if (!searching && !sphere) draw_show_more(lay, c->type_name(), ir.hidden, ir.seen);
       if (ir.changed) {
         mark_changed(std::string("Edit ") + c->type_name());
         if (ir.anim_obj) anim_record_fields(g, ir.anim_prefix, ir.edits);
@@ -2317,7 +2512,9 @@ void Editor::draw_inspector(const Recti &r) {
       }
       if (dynamic_cast<MeshRenderer *>(c)) draw_blend_shapes(lay, *g);  // (task 0289; round 406: Unity's BlendShapes foldout)
       /* Mesh tools (Blender's Edit Mode operators, object-level). */
+      if (edited_piece && g->blockout_peer && !g->mesh_filter()) draw_blockout_pair(*g, lay);
       if (auto *mf = dynamic_cast<MeshFilter *>(c)) {
+        if (g->blockout_peer || g->get<Blockout>()) draw_blockout_pair(*g, lay);
         lay.space(u.px(4));
         u.label(lay.row(), "Mesh Tools (Blender operators)", u.theme.accent);
         /* Round 509: a pair goes side by side when both labels fit so, one under the other when they do not. */
@@ -2450,7 +2647,8 @@ void Editor::draw_inspector(const Recti &r) {
     for (size_t ci = 0; ci < g->components.size(); ci++)
       if (g->components[ci]->is_modifier()) mods.push_back(ci);
     const std::string title = mods.empty() ? std::string("Modifiers") : strprintf("Modifiers (%zu)", mods.size());
-    if (mods.empty() ? (mod_piece || mod_light || g->get<Blockout>()) : section(title, "ModifierStack", nullptr, Icon::Gear,
+    // Keep the first modifier reachable without drawing an empty stack header.
+    if (mods.empty() || section(title, "ModifierStack", nullptr, Icon::Gear,
                 mod_light ? "Place lights from top to bottom. Add Array above Curve for a row along a path." :
                 "Non-destructive changes to the mesh, applied from the top down (Blender: Modifier Properties).\n"
                 "Edit the mesh underneath any time; Apply makes a modifier's result permanent.",
@@ -2458,7 +2656,8 @@ void Editor::draw_inspector(const Recti &r) {
       /* Add Modifier, by Blender's categories. */
       Recti ar2 = lay.row(u.row_h() + u.px(4));
       const int half = mod_light ? ar2.w - u.px(8) : (ar2.w - u.px(12)) / 2;
-      Recti ab2{ar2.x + u.px(4), ar2.y, half, ar2.h};
+      const bool first_mesh_modifier = mods.empty() && !mod_piece && !mod_light && !g->get<Blockout>();
+      Recti ab2{ar2.x + u.px(4), ar2.y, first_mesh_modifier ? ar2.w - u.px(8) : half, ar2.h};
       ui::Id add_mod = u.id("add_modifier");
       if (u.button(ab2, "Add Modifier", false, Icon::Plus)) u.open_popup(add_mod, ab2);
       u.tooltip("Blender: Modifier Properties > Add Modifier (Edit / Generate / Deform).");
@@ -2466,6 +2665,7 @@ void Editor::draw_inspector(const Recti &r) {
        * wrote would go at the next rebuild; baked, the object is an ordinary mesh with the same stack still on it. */
       const bool on_blockout = g->get<Blockout>() != nullptr || mod_piece;  // (a piece's stack runs at every build too: Apply is refused there as well)
       bool apply_all = false;  // (run after the rows are drawn: it takes the modifiers off the list the rows walk - round 502's test engineer: a crash when the last component was a modifier)
+      const bool fitted_room = g->get<Blockout>() && g->get<ArrayModifier>() && room_has_fittings(*g);
       auto refuse_apply_on_blockout = [this, g, mod_piece](const std::string &what) {
         // The pinned Inspector can show a different Blockout. The command acts on
         // the selection, so never attach it to a refusal about an unselected owner.
@@ -2585,12 +2785,20 @@ void Editor::draw_inspector(const Recti &r) {
         ui::Id mid = u.id("mod_menu");
         inspector_menu_rects_["mod" + std::to_string(ci)] = mr;
         if (u.icon_button(mr, Icon::Menu, false, "Apply, duplicate, copy to selected, move")) u.open_popup(mid, mr);
-        if (icon_at(Icon::Camera, c->show_in_render, "Show in Renders (the Game view and Render Image)")) {
+        // Fittings are real child objects shared between Scene and Game.
+        const bool linked = fitted_room && dynamic_cast<ArrayModifier *>(c);
+        const char *link_tip = "Room fittings share one hierarchy. This switches the Array in both Viewport and Renders.\n"
+                               "Use Array first. Radial fittings need upright Y rotation and uniform scale. Up to 256 placements per opening.";
+        if (linked && u.record_buttons) u.button_rects["room_array_render"] = {bx, h.y + u.px(2), bs, bs};
+        if (icon_at(Icon::Camera, c->show_in_render, linked ? link_tip : "Show in Renders (the Game view and Render Image)")) {
           c->show_in_render = !c->show_in_render;
+          if (linked) c->enabled = c->show_in_render;
           mark_changed("Modifier: Render");
         }
-        if (icon_at(Icon::Eye, c->enabled, "Show in Viewport")) {
+        if (linked && u.record_buttons) u.button_rects["room_array_view"] = {bx, h.y + u.px(2), bs, bs};
+        if (icon_at(Icon::Eye, c->enabled, linked ? link_tip : "Show in Viewport")) {
           c->enabled = !c->enabled;
+          if (linked) c->show_in_render = c->enabled;
           mark_changed("Modifier: Viewport");
         }
         if (!mod_light && icon_at(Icon::Vertex, c->show_in_editmode, "Show in Edit Mode (the result is drawn while you edit the mesh)")) {
@@ -2598,21 +2806,23 @@ void Editor::draw_inspector(const Recti &r) {
           mark_changed("Modifier: Edit Mode");
         }
         Recti tr{fr.right() + u.px(2), h.y, bx + bs - fr.right(), h.h};
+        if (linked && c->enabled != c->show_in_render) pretty += " - click eye to match renders";
         u.label(tr, pretty, c->enabled ? u.theme.text_bright : u.theme.text_dim);
         if (u.hovered(tr) && u.in.pressed[0]) c->ui_expanded = !c->ui_expanded;
         stack_drag_item("mods:" + std::to_string(g->id), (int)k, tr, h, &c->ui_expanded);
         if (u.record_buttons) u.button_rects["mod_head" + std::to_string(k)] = tr;  // (tests)
         if (const ComponentInfo *info = find_component_info(c->type_name())) u.tooltip(info->help + "\nBlender: " + info->blender);
         const size_t kk = k;
-        u.popup(mid, u.px(210), [this, gid = g->id, c, kk, mod_light, nmods = mods.size(), type = std::string(c->type_name())] {
+        u.popup(mid, u.px(210), [this, gid = g->id, c, kk, mod_light, on_blockout, nmods = mods.size(), type = std::string(c->type_name())] {
           auto &u = ui_;
           auto choose = [&](Act a) {
             inspector_action_ = {gid, c, (int)a, u.frame_number()};
             u.redraw = true;
           };
           if (!mod_light) {
-            if (u.menu_item("Apply")) choose(Apply);
-            u.tooltip("Bake this modifier into the mesh and remove it (Blender: Apply).");
+            const auto backend = on_blockout ? ActionAvailability{} : modifier_backend_requirement(*c);
+            if (u.menu_item("Apply", nullptr, false, backend.enabled(), Icon::None, backend.explanation().c_str())) choose(Apply);
+            if (backend.enabled()) u.tooltip("Bake this modifier into the mesh and remove it (Blender: Apply).");
           }
           if (u.menu_item("Duplicate")) choose(Duplicate);
           std::string why = "Select the source and another mesh, light or supported Blockout piece.";
@@ -2692,6 +2902,11 @@ void Editor::draw_inspector(const Recti &r) {
               break;
             }
             if (blockout_refuses_edit_mode(g)) break;  // (round 477: a piece has no mesh to apply to)
+            const auto backend = modifier_backend_requirement(*g->components[act_ci]);
+            if (!backend.enabled()) {
+              Log::warn("Apply Modifier: %s", backend.explanation().c_str());
+              break;
+            }
             auto *mf = g->get<MeshFilter>();
             if (mf && mf->mesh) {
               bool first = true;
@@ -2782,6 +2997,8 @@ void Editor::draw_inspector(const Recti &r) {
     }
     std::string last_cat;
     for (auto &ci : component_registry()) {
+      if (ci.name == seam::Protection::kName) continue;
+      if (ci.name == edge_path::Link::kName) continue;
       if (ci.name == CompoundColliderComponent::kName || ci.name == BlockoutLeaf::kName || ci.name == BlockoutBaked::kName) continue;
       if (!f.empty() && to_lower(ci.name + " " + ci.category).find(f) == std::string::npos) continue;
       /* Another stage's components (task 0055) show only when searched for by name. */
@@ -3102,13 +3319,15 @@ void Editor::draw_profiler(const Recti &r) {
   int off = u.begin_scroll(sid, r, content_h);
   ui::Layout lay{{r.x + u.px(10), r.y, r.w - u.px(30), r.h}, r.y + u.px(8) - off};
   lay.row_h = u.row_h();
-  u.label(lay.row(), "CPU frame time (ms) - editor frame (blue) and scene render (orange)", u.theme.text_bright);
+  u.label(lay.row(), "CPU time (ms) - editor frame (blue) and raster pass (orange)", u.theme.text_bright);
   Recti graph = lay.row(u.px(120));
   u.frame(graph, u.theme.canvas_bg, u.theme.border, u.px(3));
   float maxv = 33.3f;
   for (float v : frame_history_) maxv = std::max(maxv, v * 1.1f);
-  auto plot = [&](const std::vector<float> &hist, uint32_t col) {
+  auto plot = [&](const std::vector<float> &hist, uint32_t col, bool raster) {
     for (size_t i = 1; i < hist.size(); i++) {
+      // The history stores zero when the frame supplies no raster timing.
+      if (raster && (hist[i - 1] <= 0 || hist[i] <= 0)) continue;
       float x0 = graph.x + (i - 1) * graph.w / 240.0f, x1 = graph.x + i * graph.w / 240.0f;
       float y0 = graph.bottom() - hist[i - 1] / maxv * graph.h, y1 = graph.bottom() - hist[i] / maxv * graph.h;
       u.canvas.line(x0, y0, x1, y1, col, 1.5f);
@@ -3120,8 +3339,8 @@ void Editor::draw_profiler(const Recti &r) {
     const int ty = yy - u.font.line_height() < graph.y + u.px(2) ? yy + u.px(2) : yy - u.font.line_height();  // (task 0293: inside the graph, under its title)
     u.canvas.text(u.font, graph.x + u.px(4), ty, ref < 20 ? "60 FPS" : "30 FPS", u.theme.text_dim);
   }
-  plot(frame_history_, Color::hex(0x5AA0E6));
-  plot(raster_history_, u.theme.accent);
+  plot(frame_history_, Color::hex(0x5AA0E6), false);
+  plot(raster_history_, u.theme.accent, true);
   lay.space(u.px(8));
   draw_budget(lay);  // (round 355: what the scene or the selection costs against a target; below the graph - review 355)
 
@@ -3137,14 +3356,19 @@ void Editor::draw_profiler(const Recti &r) {
     u.mark_widget(row);  // (round 509: the row is the control; what it measures is its tooltip)
     u.tooltip(tip);
   };
-  stat("Vertex stage", strprintf("%.2f ms", s.ms_vertex), "Moving every vertex to clip space and lighting it, on the CPU.");
-  stat("Clip / cull / bin", strprintf("%.2f ms", s.ms_setup), "Clipping triangles to the view, dropping the ones that face away or are off screen, and sorting the rest into screen tiles.");
-  stat("  of it binning (CPU, all threads)", strprintf("%.2f ms", s.ms_bin), "The part of that spent sorting triangles into tiles, shared across all the worker threads.");
-  stat("Raster (tiles)", strprintf("%.2f ms", s.ms_raster), "Filling each tile's pixels: coverage, depth and shading, one tile per worker at a time.");
-  stat("Total 3D", strprintf("%.2f ms", s.ms_total));
+  stat("Vertex stage", raster_display::stage_time(s, s.ms_vertex), "Moving every vertex to clip space and lighting it, on the CPU.");
+  stat("Clip / cull / bin", raster_display::stage_time(s, s.ms_setup), "Clipping triangles to the view, dropping the ones that face away or are off screen, and sorting the rest into screen tiles.");
+  stat("  of it binning (CPU, all threads)", raster_display::stage_time(s, s.ms_bin), "The part of that spent sorting triangles into tiles, shared across all the worker threads.");
+  stat("Raster (tiles)", raster_display::stage_time(s, s.ms_raster), "Filling each tile's pixels: coverage, depth and shading, one tile per worker at a time.");
+  stat("Total 3D", raster_display::stage_time(s, s.ms_total));
   stat("Editor frame (incl. UI)", strprintf("%.2f ms", frame_ms_));
-  stat("Triangles submitted / rasterized", strprintf("%zu / %zu", s.tris_submitted, s.tris_rasterized));
-  stat("Objects submitted / frustum-culled", strprintf("%d / %d", s.objects_submitted, s.objects_culled));
+  if (raster_display::measured(s)) {
+    stat("Triangles submitted / rasterized", strprintf("%zu / %zu", s.tris_submitted, s.tris_rasterized));
+    stat("Objects submitted / frustum-culled", strprintf("%d / %d", s.objects_submitted, s.objects_culled));
+  } else {
+    stat("Triangles submitted", strprintf("%zu", s.tris_submitted));
+    stat("Objects submitted", strprintf("%d", s.objects_submitted));
+  }
   stat("Worker threads", strprintf("%d", JobSystem::global().thread_count()));
   stat("Scene memory (approx.)", format_bytes(scene_->memory_bytes()));
   stat("Undo steps", strprintf("%zu", undo_.size()));
@@ -3913,6 +4137,15 @@ void Editor::draw_edit_tools(ui::Layout &lay) {
           if (gi == 0) cells.push_back(Cell{});  // All / None
           for (const EditOpInfo *o : list) {
             if (std::find(done.begin(), done.end(), o) != done.end()) continue;
+            // These two choices need their full labels even in narrow Modeling docks.
+            if (std::string(o->op) == "edge_curve" || std::string(o->op) == "edge_copy") {
+              if (u.button(lay.row(), o->label)) {
+                edit_tool(o->op);
+                return;
+              }
+              u.tooltip(o->tip);
+              continue;
+            }
             Cell c;
             c.a = o;
             for (const EditOpPair &p : edit_op_pairs())
@@ -4020,10 +4253,21 @@ void Editor::draw_edit_tools(ui::Layout &lay) {
         u.tooltip("Pick the material itself for the selected faces: its slot is found or added for you.\n"
                   "You can also drag a material from the Materials or Project window onto a face.");
         material_picker_popup(pid, edit_object(), [this](const MaterialPtr &m) { assign_material_to_selected_faces(m); });
-        Recti r3 = lay.row(u.row_h() + u.px(2));
-        u.label({r3.x + u.px(4), r3.y, er.label_w - u.px(8), r3.h}, "Material Slot");
-        u.int_field(u.id("assign_slot"), {r3.x + er.label_w, r3.y, u.px(60), r3.h}, assign_slot_, 0, 63);
-        if (u.button({r3.x + er.label_w + u.px(66), r3.y, r3.w - er.label_w - u.px(70), r3.h}, "Assign to Faces")) assign_material_to_faces(assign_slot_);
+        const int height = u.row_h() + u.px(2), pad = u.px(4);
+        const Recti row = lay.row(height);
+        const int slot_width = std::min(u.px(60), row.w - er.label_w - pad);
+        const Recti slot{row.x + er.label_w, row.y, slot_width, height};
+        u.label({row.x + pad, row.y, er.label_w - 2 * pad, height}, "Material Slot");
+        if (u.record_buttons) u.button_rects["field:Material Slot"] = slot;
+        u.int_field(u.id("assign_slot"), slot, assign_slot_, 0, 63);
+        // Leave the button's text padding on both sides at the current UI scale.
+        const int x = slot.right() + u.px(6);
+        Recti assign{x, row.y, row.right() - pad - x, height};
+        if (assign.w < u.font.text_width("Assign to Faces") + 2 * pad) {
+          const Recti next = lay.row(height);
+          assign = {next.x + pad, next.y, next.w - 2 * pad, height};
+        }
+        if (u.button(assign, "Assign to Faces")) assign_material_to_faces(assign_slot_);
         u.tooltip("Blender: Material Properties > Assign. Unity: sub-mesh per material.");
       }
 }
@@ -4867,7 +5111,8 @@ namespace bl {
 
 /* How many fields a component shows before Show more (-1: all of them - the preference off, or opened). */
 int Editor::essentials_limit(const std::string &type) const {
-  if (type == CameraFilters::kName) return -1;  // (one stack: its effects keep all their fields)
+  // The decal's channels and advanced settings already have their own foldouts.
+  if (type == CameraFilters::kName || type == SurfaceDecal::kName) return -1;
   return inspector_essentials_ && !inspector_more_.count(type) ? kEssentialFields : -1;
 }
 

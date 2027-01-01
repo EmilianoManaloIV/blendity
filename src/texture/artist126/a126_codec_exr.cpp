@@ -53,12 +53,10 @@ class MemoryOutput : public Imf::OStream {
 }  // namespace
 #endif
 
-Result encode_exr(const Bitmap &source, const Settings &settings) {
-  if (settings.format != Format::Exr) return {{}, "Choose EXR for linear RGBA32F."};
+static Result encode_float_exr(const Bitmap &source, bool zip) {
   if (!source.is_float || !valid_rgba_storage(source.width, source.height, source.rgbaf.size())) {
     return {{}, "EXR requires linear RGBA32F data matching the image dimensions."};
   }
-  if (!settings.exr_zip) return {{}, "The destination has not confirmed support for ZIP FLOAT EXR."};
 #ifdef BL_WITH_OPENEXR
   for (float value : source.rgbaf)
     if (!finite_bits(value)) return {{}, "The linear bake contains non-finite samples."};
@@ -66,7 +64,7 @@ Result encode_exr(const Bitmap &source, const Settings &settings) {
     MemoryOutput stream;
     {
       Imf::Header header(source.width, source.height);
-      header.compression() = Imf::ZIP_COMPRESSION;
+      header.compression() = zip ? Imf::ZIP_COMPRESSION : Imf::NO_COMPRESSION;
       const char *channels[] = {"R", "G", "B", "A"};
       Imf::FrameBuffer frame;
       constexpr size_t stride = 4 * sizeof(float);
@@ -86,8 +84,19 @@ Result encode_exr(const Bitmap &source, const Settings &settings) {
     return {{}, std::string("EXR encoding failed: ") + error.what()};
   }
 #else
+  (void)zip;
   return {{}, "This build has no OpenEXR support."};
 #endif
+}
+
+Result encode_exr(const Bitmap &source, const Settings &settings) {
+  if (settings.format != Format::Exr) return {{}, "Choose EXR for linear RGBA32F."};
+  if (!settings.exr_zip) return {{}, "The destination has not confirmed support for ZIP FLOAT EXR."};
+  return encode_float_exr(source, true);
+}
+
+Result encode_local_uncompressed_exr(const Bitmap &source) {
+  return encode_float_exr(source, false);
 }
 
 }  // namespace bl::artist126::codec

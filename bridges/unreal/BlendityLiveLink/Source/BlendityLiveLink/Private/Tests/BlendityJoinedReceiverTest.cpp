@@ -1,5 +1,9 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "BlendityLinkClient.h"
+#include "LinkStaticAssets.h"
+#include "StaticMeshCompiler.h"
+#include "Components/LightComponent.h"
+#include "Materials/MaterialInterface.h"
 #include <algorithm>
 #include "Editor.h"
 #include "Engine/Selection.h"
@@ -111,9 +115,14 @@ bool FBlendityJoinedReceiver::RunTest(const FString&)
 	if (!Send(Bind + R"({"t":"sync"}
 {"t":"object","id":42,"kind":"mesh","name":"Preview","materials":[7]}
 {"t":"object","id":43,"kind":"empty","name":"Wall","position":[0,0,0],"rotation":[0,0,0,1],"scale":[1,1,1]}
-{"t":"sync_end"}
+{"t":"sync_end","baseMeshes":1}
 )")) return false;
 	auto* Link = Client.GetApplier();
+	TestTrue(TEXT("registration does not complete the delayed mesh"), Link->ImportingSnapshot());
+	TestEqual(TEXT("applied progress"), Link->MeshProgress(), FString(TEXT("Meshes applied: 0 / 1")));
+	if (!Send("{\"t\":\"mesh\",\"id\":42}\n")) return false;
+	TestFalse(TEXT("rejected base releases import budget"), Link->ImportingSnapshot());
+	TestTrue(TEXT("failed geometry stays unconfirmed"), Link->MeshProgress().Contains(TEXT("unconfirmed")));
 	FString Reason;
 	TestTrue(TEXT("clean destination"), Link->CanWrite(Reason));
 	TestTrue(TEXT("transient preview"), Link->Alive(42) && Link->Alive(42)->HasAnyFlags(RF_Transient));
@@ -397,6 +406,88 @@ bool FBlendityJoinedReceiver::RunTest(const FString&)
 	if (!TestNotNull(TEXT("reload saved owners"), Reopened)) return false;
 	VerifyOwners(Reopened);
 	AddInfo(Room);
+	// Use a fresh disposable level and the same socket path as normal delivery.
+	// A scene bake must retire receiver ownership before the next handshake.
+	World = FAutomationEditorCommonUtils::CreateNewMap();
+	if (!World) return false;
+	auto* Lamp = World->SpawnActor<APointLight>();
+	if (!Lamp) return false;
+	Lamp->Tags.Add(TEXT("NativeLamp"));
+	const float OriginalIntensity = Lamp->GetLightComponent()->Intensity;
+	const FString BakeRoom = TEXT("/Game/BlendityStage/Bake_") + FGuid::NewGuid().ToString(EGuidFormats::Digits);
+	if (!UEditorLoadingAndSavingUtils::SaveMap(World, BakeRoom)) return false;
+	auto ConnectRoom = [&]()
+	{
+		if (Peer) Sockets->DestroySocket(Peer);
+		Peer = nullptr;
+		if (!Client.ConnectTo(Address->GetPort())) return false;
+		const std::string Token = Accept();
+		if (Token.empty()) return false;
+		std::string Binding = Bind;
+		Binding.replace(Binding.find(Id), Id.size(), Token);
+		return Send(Binding + R"({"t":"sync"}
+{"t":"object","id":42,"kind":"mesh","name":"Stair","materials":[7],"position":[1,2,3],"scale":[1,1,1]}
+{"t":"material","key":7,"gltf":{"pbrMetallicRoughness":{"baseColorFactor":[1,0,0,1]}}}
+{"t":"sync_end"}
+)");
+	};
+	if (!ConnectRoom() || !SendTriangle(42, 1.f, "0")) return false;
+	auto* Baked = Cast<AStaticMeshActor>(Client.GetApplier()->Alive(42));
+	if (!Baked || !Baked->HasAnyFlags(RF_Transient)) return false;
+	const FTransform Pose = Baked->GetActorTransform();
+	const bool DidBake = Client.BakeScene(Reason);
+	if (!TestTrue(*Reason, DidBake && !Client.HasSocket() && Client.bHeld && !Client.GetApplier())) return false;
+	auto* SavedBody = Baked->GetStaticMeshComponent();
+	UStaticMesh* Asset = SavedBody->GetStaticMesh().Get();
+	if (!TestTrue(TEXT("bake owns a persistent mesh and material"), Asset && Asset->IsAsset() &&
+		SavedBody->GetMaterial(0) && SavedBody->GetMaterial(0)->IsAsset() && !Baked->HasAnyFlags(RF_Transient))) return false;
+	const FString AssetPath = Asset->GetPathName();
+	const FString SurfacePath = SavedBody->GetMaterial(0)->GetPathName();
+	const FGuid BakedId = Baked->GetActorGuid();
+	if (!UEditorLoadingAndSavingUtils::SaveMap(World, BakeRoom) || !FAutomationEditorCommonUtils::CreateNewMap()) return false;
+	World = UEditorLoadingAndSavingUtils::LoadMap(FPackageName::LongPackageNameToFilename(BakeRoom, FPackageName::GetMapPackageExtension()));
+	if (!World) return false;
+	Baked = nullptr;
+	Lamp = nullptr;
+	for (TActorIterator<AStaticMeshActor> It(World); It; ++It)
+		if (It->GetActorGuid() == BakedId) Baked = *It;
+	for (TActorIterator<APointLight> It(World); It; ++It)
+		if (It->ActorHasTag(TEXT("NativeLamp"))) Lamp = *It;
+	if (!Baked || !Lamp) return false;
+	SavedBody = Baked->GetStaticMeshComponent();
+	Asset = SavedBody->GetStaticMesh().Get();
+	if (!Asset) return false;
+	UStaticMesh* PendingBake[] = {Asset};
+	FStaticMeshCompilingManager::Get().FinishCompilation(PendingBake);
+	auto Preserved = [&]()
+	{
+		return IsValid(Baked) && IsValid(Asset) && Baked->GetActorTransform().Equals(Pose) &&
+			Baked->GetStaticMeshComponent() == SavedBody && SavedBody->GetStaticMesh().Get() == Asset &&
+			Asset->GetPathName() == AssetPath && BlendityStaticAssets::MatchesSavedNativeState(*Asset) &&
+			Asset->GetLightMapCoordinateIndex() == 1 && SavedBody->GetMaterial(0) &&
+			SavedBody->GetMaterial(0)->GetPathName() == SurfacePath && !Asset->GetPackage()->IsDirty() &&
+			IsValid(Lamp) && Lamp->GetLightComponent()->Intensity == OriginalIntensity;
+	};
+	if (!TestTrue(TEXT("map reload keeps native bake"), Preserved())) return false;
+	for (int32 Pass = 0; Pass < 2; ++Pass)
+	{
+		if (!ConnectRoom() || !SendTriangle(42, 2.f + Pass, "-0.25")) return false;
+		auto* Live = Cast<AStaticMeshActor>(Client.GetApplier()->Alive(42));
+		if (!TestTrue(TEXT("fresh preview has changed geometry"), Live && Live != Baked &&
+			Live->HasAnyFlags(RF_Transient) && Live->GetStaticMeshComponent()->GetStaticMesh() &&
+			Live->GetStaticMeshComponent()->GetStaticMesh()->GetBoundingBox().GetSize().Y > 150.)) return false;
+		if (!Send(R"({"t":"object","id":43,"kind":"light","name":"NativeLamp"}
+{"t":"light","id":43,"type":"point","intensity":17}
+{"t":"transform","id":42,"position":[9,0,0]}
+)")) return false;
+		AActor* PreviewLamp = Client.GetApplier()->GetLightPart(43);
+		TestTrue(TEXT("linked light is a transient preview separate from the native lamp"),
+			PreviewLamp && PreviewLamp != Lamp && PreviewLamp->HasAnyFlags(RF_Transient) && Preserved());
+		if (!Send("{\"t\":\"delete\",\"id\":42}\n")) return false;
+		Client.Shutdown();
+		if (!TestTrue(TEXT("delete and disconnect preserve saved bake and native lamp"), Preserved())) return false;
+	}
+	AddInfo(BakeRoom);
 	return true;
 }
 #endif

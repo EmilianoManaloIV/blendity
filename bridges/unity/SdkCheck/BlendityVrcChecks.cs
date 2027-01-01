@@ -94,6 +94,18 @@ public static class BlendityVrcChecks
             a.Apply(m);
         }
         report["messages"] = n;
+        foreach (var name in new[] { LiveLinkApplier.AvatarDescriptorType, LiveLinkApplier.SceneDescriptorType,
+                                    LiveLinkApplier.PhysBoneType, LiveLinkApplier.PipelineManagerType })
+        {
+            var type = FindType(name);
+            if (type != null && UnityEngine.Object.FindObjectsByType(type, FindObjectsInactive.Include, FindObjectsSortMode.None).Length != 0)
+                throw new InvalidOperationException("Ordinary sync created " + name);
+        }
+        report["ordinarySyncClean"] = true;
+        var pkg = UnityEditor.PackageManager.PackageInfo.FindForAssembly(typeof(LiveLinkApplier).Assembly);
+        var file = Path.Combine(pkg.resolvedPath, "..", "SdkCheck", world ? "ExplicitWorld.json" : "ExplicitAvatar.json");
+        foreach (var item in (List<object>)MiniJson.Parse(File.ReadAllText(file)))
+            a.Apply(new LiveLinkMessage { Json = (Dictionary<string, object>)item });
         return a;
     }
 
@@ -334,7 +346,88 @@ public static class BlendityVrcChecks
         var tampered = (byte[])sentBake.Bin.Clone();
         tampered[0] ^= 0x40;
         bake["tamperedRefused"] = applier.CheckBakeForTest(sentBake.Json, tampered, v) != null;
-        return (bool)bake["tamperedRefused"] && crcBefore != 0;
+        return (bool)bake["tamperedRefused"] && crcBefore != 0 && CheckAtlasQueue(v, bake);
+    }
+
+    // Batch mode exits synchronously. Exercise the deferred callback and observe
+    // the package's coroutine start, leaving completion to the interactive test.
+    static bool CheckAtlasQueue(Component volume, Dictionary<string, object> bake)
+    {
+        var bridge = typeof(LiveLinkApplier);
+        var manager = (Component)Member(volume, "LightVolumeManager");
+        var pending = (IDictionary)bridge.GetField("pendingVolumeAtlases", Any).GetValue(null);
+        var backend = FindType("VRCLightVolumes.LightVolumeManagerEditorBackend");
+        var version = backend.GetField("_atlasGenerationVersion", Any);
+        var receive = bridge.GetMethod("OnLightVolumeBake", Any);
+        var flush = bridge.GetMethod("PackVolumeAtlases", Any);
+        var packet = new object[] { sentBake.Json, sentBake.Bin };
+        var canPack = bridge.GetMethod("CanPackScene", Any);
+        bake["missingManagerRefused"] = !(bool)canPack.Invoke(null, new object[] { volume, null });
+        bake["wrongManagerRefused"] = !(bool)canPack.Invoke(null, new object[] { volume, volume });
+        bake["atlasScheduled"] = pending.Count == 1 && pending.Contains(manager);
+        receive.Invoke(applier, packet);
+        bake["atlasCoalesced"] = pending.Count == 1 && pending.Contains(manager);
+        int before = (int)version.GetValue(null);
+        flush.Invoke(null, null);
+        bake["atlasStarted"] = pending.Count == 0 && (int)version.GetValue(null) > before;
+
+        var baseField = manager.GetType().GetField("LightVolumeAtlasBase", Any);
+        var atlasField = manager.GetType().GetField("LightVolumeAtlas", Any);
+        var savedBase = baseField.GetValue(manager);
+        var savedAtlas = atlasField.GetValue(manager);
+        try
+        {
+            baseField.SetValue(manager, null);
+            atlasField.SetValue(manager, null);
+            receive.Invoke(applier, packet);
+            bake["missingAtlasRecovery"] = pending.Count == 1 && pending.Contains(manager);
+            flush.Invoke(null, null);
+            // Use persisted textures as stand-ins for the old and new atlas in the
+            // synchronous fixture. Only a changed asset can clear the receipt.
+            var oldAtlas = (Texture)Member(volume, "Texture0");
+            baseField.SetValue(manager, oldAtlas);
+            var confirm = bridge.GetMethod("ConfirmAtlas", Any);
+            var landed = (string)bridge.GetMethod("LandedPath", Any).Invoke(null, new object[] { volume });
+            var path = landed + ".pending";
+            var previousFile = bridge.GetMethod("TextureFingerprint", Any).Invoke(null, new object[] { oldAtlas });
+            var receipts = new Dictionary<string, string> { { path, File.ReadAllText(path) } };
+            var args = new object[] { manager, oldAtlas, previousFile, receipts };
+            bake["failedPackRetained"] = !(bool)confirm.Invoke(null, args) && File.Exists(path);
+            receive.Invoke(applier, packet);
+            bake["retryWithOldAtlas"] = pending.Count == 1 && pending.Contains(manager);
+            flush.Invoke(null, null);
+            var observe = bridge.GetMethod("FinishedAtlasObservation", Any);
+            var observation = new object[] { manager, oldAtlas, previousFile, receipts, 0.25, 30.0 };
+            bool stillWaiting = !(bool)observe.Invoke(null, observation);
+            observation[4] = 0.5;
+            stillWaiting &= !(bool)observe.Invoke(null, observation) && File.Exists(path);
+            baseField.SetValue(manager, Member(volume, "Texture1"));
+            observation[4] = 0.75;
+            bake["packedReceiptCleared"] = stillWaiting && (bool)observe.Invoke(null, observation) && !File.Exists(path);
+            receive.Invoke(applier, packet);
+            bake["unchangedAtlasSkipped"] = pending.Count == 0;
+            // The previous bridge left only the CRC and texture fingerprint.
+            var original = File.ReadAllText(landed);
+            File.Delete(landed + ".packed");
+            receive.Invoke(applier, packet);
+            bake["legacyAtlasRecovery"] = pending.Count == 1 && pending.Contains(manager) &&
+                File.ReadAllText(landed) == original;
+            flush.Invoke(null, null);
+            receipts[path] = File.ReadAllText(path);
+            args[1] = Member(volume, "Texture1");
+            args[2] = "prior file fingerprint";
+            bake["inPlaceSaveAccepted"] = (bool)confirm.Invoke(null, args) && !File.Exists(path);
+        }
+        finally
+        {
+            baseField.SetValue(manager, savedBase);
+            atlasField.SetValue(manager, savedAtlas);
+        }
+        return (bool)bake["missingManagerRefused"] && (bool)bake["wrongManagerRefused"] &&
+            (bool)bake["atlasScheduled"] && (bool)bake["atlasCoalesced"] && (bool)bake["atlasStarted"] &&
+            (bool)bake["missingAtlasRecovery"] && (bool)bake["failedPackRetained"] &&
+            (bool)bake["retryWithOldAtlas"] && (bool)bake["packedReceiptCleared"] && (bool)bake["unchangedAtlasSkipped"] &&
+            (bool)bake["legacyAtlasRecovery"] && (bool)bake["inPlaceSaveAccepted"];
     }
 
     // ------------------------------------------------------------ JSON

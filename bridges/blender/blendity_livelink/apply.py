@@ -188,9 +188,7 @@ def _graph_stamp(mat):
     return hashlib.sha256(repr(parts).encode()).hexdigest()
 
 
-def _editable_mesh_slots(obj):
-    if obj.type != "MESH" or obj.data.users != 1:
-        return False
+def _clean_material_graphs(obj):
     if hasattr(obj, "get") and obj.get("blendity_owner126"):
         for mat in obj.data.materials:
             if mat and any(getattr(node, "image", None) and node.image.is_dirty
@@ -198,6 +196,14 @@ def _editable_mesh_slots(obj):
                 return False
             if mat and (_protected_material(mat) or mat.get("blendity_graph126") != _graph_stamp(mat)):
                 return False
+    return True
+
+
+def _editable_mesh_slots(obj):
+    if obj.type != "MESH" or obj.data.users != 1 or not _clean_material_graphs(obj):
+        return False
+    if hasattr(obj, "get") and obj.get("blendity_instance127") == "unlinked":
+        return False
     # RNA mesh and object IDs expose custom properties. A lightweight data
     # user without that interface has no persisted slot stamp to compare.
     return not (mesh_assets and hasattr(obj, "get") and hasattr(obj.data, "get")
@@ -241,6 +247,7 @@ class Applier:
         self.collider_events = {}
         self.volumes = vg124.Receiver(self._get)
         self.counts = {}
+        self.applied_mesh = None
         self.collection = self._collection()
         self._adopt_existing()
 
@@ -550,12 +557,24 @@ class Applier:
             _check_geometry(obj)
             if rests or msg.get("shapes") or obj.data.shape_keys or any(m.type == "ARMATURE" for m in obj.modifiers):
                 raise ValueError("Use legacy sync for rigged meshes")
+            if getattr(self, "catalog126", False) and ("meshSource" in msg or "instanceMode" in msg):
+                materials = obj.data.materials if keys is None else [self._material(k) for k in keys]
+                if optional_module("managed_geometry").install(self, obj, msg, att, md, materials):
+                    self.applied_mesh = oid
+                return
+            if obj.get("blendity_instance127") in ("frozen", "unlinked"):
+                return
             if not _editable_mesh_slots(obj):
                 raise ValueError("Preserving local mesh slots")
-        if mesh_assets and (mesh_assets.protect_binding(obj) or mesh_assets.preserve_existing(obj, msg, att)):
-            # A valid replay supersedes any earlier deferred mesh.
-            self.pending_skins.pop(oid, None)
-            return
+        if mesh_assets:
+            protected = mesh_assets.protect_binding(obj)
+            source = mesh_assets._source(msg, att) if not protected and obj.data.get(mesh_assets._SOURCE) else None
+            if protected or mesh_assets.preserve_existing(obj, msg, att, source):
+                # Only count a verified replay, never a protected local binding.
+                self.pending_skins.pop(oid, None)
+                if source and source == obj.data.get(mesh_assets._SOURCE):
+                    self.applied_mesh = oid
+                return
         if rests and bpy.context.mode != "OBJECT":
             self.pending_skins[oid] = (msg, att)
             return
@@ -563,6 +582,7 @@ class Applier:
         self._install_mesh(obj, md, msg, att, rests, materials, self.shape_weights.get(oid, ()))
         self.pending_skins.pop(oid, None)
         self._lod_materials(obj)
+        self.applied_mesh = oid
 
     def _install_mesh(self, obj, md, msg, att, rests, materials, weights):
         old = obj.data
@@ -629,6 +649,12 @@ class Applier:
         same = obj.get("blendity_topology") == str(msg.get("topology")) and obj.get("blendity_verts") == verts
         if not same or len(obj.data.vertices) != verts:
             return  # (a newer mesh is on its way; a deform follows it)
+        if getattr(self, "pair", "") and getattr(self, "catalog126", False) and (
+                "meshSource" in msg or "instanceMode" in msg):
+            optional_module("managed_geometry").deform(self, obj, msg, att)
+            return
+        if getattr(self, "pair", "") and obj.get("blendity_instance127") in ("frozen", "unlinked"):
+            return
         if obj.modifiers.get(SKIN_MODIFIER) is not None or obj.data.shape_keys is not None:
             return  # (round 378: it moves by its skin and shape keys)
         if obj.data.users > 1 or (mesh_assets and (
@@ -655,6 +681,8 @@ class Applier:
     def _assign_materials(self, oid):
         obj = self._get(oid)
         if obj is None or obj.type != "MESH":
+            return
+        if getattr(self, "pair", "") and obj.get("blendity_instance127") in ("frozen", "unlinked"):
             return
         if oid not in self.slots:
             return
@@ -686,7 +714,8 @@ class Applier:
             non_color = bool(ref.get("non_color", False))
             image = self.textures.get(ref.get("texture"))
             color_space = "Non-Color" if non_color else "sRGB"
-            if not texture_files.available(image, bpy.data.images, color_space) or not image.packed_file:
+            role = non_color if getattr(self, "pair", "") else None
+            if not texture_files.available(image, bpy.data.images, color_space, role) or not image.packed_file:
                 path = ref.get("path", "")
                 image = texture_files.resolve_external(bpy.data.images, self.external_images, self.retired_images,
                                                        bpy.path.abspath(path) if path else "", non_color)
@@ -773,10 +802,17 @@ class Applier:
         key = int(msg["key"])
         images = bpy.data.images
         old = self.textures.get(key)
-        incoming = texture_files.packed_png(images, bpy.app.tempdir, msg, att, key)
+        loader = texture_files.packed_texture if getattr(self, "pair", "") else texture_files.packed_png
+        incoming = loader(images, bpy.app.tempdir, msg, att, key)
+        if getattr(self, "pair", "") and msg.get("import_mode") == "export_only":
+            # Validate and release the staged ID without changing any material or history.
+            images.remove(incoming)
+            return
         self.textures[key] = incoming
         if getattr(self, "pair", ""):
             try:
+                mode = texture_files.import_mode(msg) if "import_mode" in msg or "importMode" in msg else "export_only"
+                texture_files.preserve_import(old, incoming, mode)
                 if getattr(self, "catalog126", False):
                     optional_module("catalog126").mark(self, incoming, "Textures", msg.get("hash", ""))
                 for material in list(self.material_msgs.values()):

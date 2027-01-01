@@ -5,6 +5,8 @@
 #include "../src/core/pen_axes.h"
 #include "../src/core/touch_gestures.h"
 
+#include <algorithm>
+
 
 using namespace bl;
 
@@ -1122,7 +1124,7 @@ static void tests_round250() {
     /* A label and a console line with the separators in them. */
     ed.command("wheel remove hierarchy Join");
     ed.command("wheel remove hierarchy Frame");
-    ed.command("wheel add hierarchy sketchguide perspective 3 label A=B:C");
+    ed.command("wheel add hierarchy draw circle 32 label A=B:C");
     ed.command("wheel add hierarchy stats label x:y,z>w");
     const std::string dir = fs::join(scratch_project(), "wheel_prefs2");
     fs::make_dirs(dir);
@@ -1804,32 +1806,105 @@ static void tests_round548() {
       CHECK(ed.project_selected_count_for_test() > 0);
     }
   });
+}
 
-  test("the Draw tab's selection of 3+ points: a quick Alt+Backspace fills it, a quick Ctrl+D clears it and duplicates nothing (round 548, review 388)", [&] {
-    for (bool one_frame : {true, false}) {
-      Editor ed;
-      ed.init_headless(1400, 900);
-      ed.set_clock_for_test(100.0);
-      ed.step_frame_headless();
-      const Recti s = ed.scene_rect_for_test();
-      ed.command("sketch on");
-      ed.command("sketch clear");
-      ed.command(std::string("sketch select rect ") + std::to_string(s.w / 4) + " " + std::to_string(s.h / 4) + " " + std::to_string(s.w / 2) + " " + std::to_string(s.h / 2));
-      CHECK(ed.sketch_selection_for_test().size() >= 3u);
-      const int x = s.x + s.w / 2, y = s.y + s.h / 2;
-      ed.step_frame_headless({ev(ET::MouseMove, x, y, 0, 0)});
-      ed.step_frame_headless();
-      const size_t strokes = ed.sketch_for_test().strokes.size();
-      quick(ed, x, y, platform::MOD_ALT, platform::KEY_BACKSPACE, one_frame);
-      std::printf("    Alt+Backspace: strokes %zu (were %zu) (%s)\n", ed.sketch_for_test().strokes.size(), strokes, one_frame ? "one frame" : "one event a frame");
-      CHECK(ed.sketch_for_test().strokes.size() == strokes + 1 && ed.sketch_for_test().strokes.back().filled);
-      ed.command("select Cube");
-      const size_t objects = ed.scene().objects().size();
-      CHECK(ed.sketch_selection_for_test().size() >= 3u);
-      quick(ed, x, y, platform::MOD_CTRL, platform::KEY_D, one_frame);
-      std::printf("    Ctrl+D: the selection %zu points, objects %zu (were %zu)\n", ed.sketch_selection_for_test().size(), ed.scene().objects().size(), objects);
-      CHECK(ed.sketch_selection_for_test().empty() && ed.scene().objects().size() == objects);
-      ed.command("sketch off");
+static void tests_round1692() {
+  test("1692: old sketch bindings and wheel slices retire beside working modeling shortcuts", [] {
+    Editor ed;
+    ed.init_headless(1400, 900);
+    const std::string dir = fs::join(scratch_project(), "retired_sketch");
+    fs::make_dirs(dir);
+    const std::string file = fs::join(dir, "prefs.txt");
+    CHECK(fs::write_file(file, "keymap=draw.sketch=F8;draw.hide_ui=Tab;draw.circle=Ctrl+Shift+C\n"
+                               "wheel=draw|Pencil=sketch brush Pencil\n"
+                               "wheel=object|Ink=sketch on;>Tools:Canvas=draw view fit,Circle=draw circle 32;Undo\n"));
+    ed.prefs_for_test(file);
+    ed.load_prefs_for_test();
+    CHECK(ed.shortcut_text_for_test("draw.sketch").empty() && ed.shortcut_text_for_test("draw.hide_ui").empty());
+    CHECK(ed.shortcut_text_for_test("draw.circle") == "Ctrl+Shift+C");
+    ed.command("keymap bind draw.sketch F8");
+    CHECK(ed.shortcut_text_for_test("draw.sketch").empty());
+    const auto hints = ed.hint_row_names_for_test();
+    CHECK(std::find(hints.begin(), hints.end(), "sketch") == hints.end());
+    for (const char *mode : {"sketch", "draw", "layers"}) CHECK(ed.wheel_set_labels_for_test(mode).empty());
+    const auto wheel = ed.wheel_set_for_test("object");
+    CHECK(wheel.size() == 2 && wheel[0].ring.size() == 1 && wheel[0].ring[0].entry == "draw circle 32" && wheel[1].entry == "Undo");
+    ed.command("wheel add object paper new Test");
+    ed.command("wheel add object Open Draw Tab");
+    ed.command("wheel add object Draw Tab: Brush Smaller");
+    ed.command("wheel add draw stats");
+    CHECK(ed.wheel_set_for_test("object").size() == 2 && ed.wheel_prefs_text_for_test().find("wheel=draw|") == std::string::npos);
+    for (const char *id : {"draw.sketch", "draw.fit", "draw.hide_ui", "draw.brush", "draw.eraser", "draw.zoom_in", "draw.turn_left"}) {
+      CHECK(!ed.run_action_for_test(id));
+      for (const auto &action : shortcut_actions()) CHECK(std::string(action.id) != id);
+      for (const char *preset : kKeymapPresets) CHECK(keymap_preset(preset).count(id) == 0);
+    }
+    CHECK(ed.run_action_for_test("draw.circle") && ed.draw_point_count() == 0);
+  });
+
+  test("1692: removing the last Object wheel slice survives a restart", [] {
+    Editor ed;
+    ed.init_headless(1100, 750);
+    const auto file = fs::join(scratch_project(), "empty-wheel.txt");
+    CHECK(fs::write_file(file, "wheel=object|Undo\n"));
+    ed.prefs_for_test(file);
+    ed.load_prefs_for_test();
+    CHECK(ed.wheel_set_for_test("object").size() == 1);
+    ed.command("wheel remove object Undo");
+    CHECK(ed.wheel_set_for_test("object").empty());
+    CHECK(fs::write_file(file, ed.wheel_prefs_text_for_test()));
+    Editor reopened;
+    reopened.init_headless(1100, 750);
+    reopened.prefs_for_test(file);
+    reopened.load_prefs_for_test();
+    CHECK(reopened.wheel_set_for_test("object").empty());
+  });
+  test("1692: a selected object still shows its Move arrows in the Scene", [] {
+    Editor ed;
+    ed.init_headless(1250, 850);
+    ed.command("layout Default");
+    auto *cube = ed.scene().find_by_name("Cube");
+    CHECK(cube);
+    if (!cube) return;
+    ed.select_for_test(cube->id, false);
+    ed.command("tool move");
+    ed.step_frame_headless();
+    ed.step_frame_headless();
+    int x = 0, y = 0;
+    CHECK(ed.project_to_window(cube->world_position(), x, y));
+    const auto &fb = ed.framebuffer();
+    int red = 0, green = 0;
+    for (int j = std::max(0, y - 85); j < std::min(fb.height, y + 85); ++j)
+      for (int i = std::max(0, x - 85); i < std::min(fb.width, x + 85); ++i) {
+        auto pixel = fb.pixels[j * fb.width + i];
+        red += pixel == ed.ui_for_test().theme.axis_x;
+        green += pixel == ed.ui_for_test().theme.axis_y;
+      }
+    CHECK(red > 5 && green > 5);
+  });
+  test("1692: a pen over Scene or Game leaves legacy ink untouched", [] {
+    Editor ed;
+    ed.init_headless(1600, 1000);
+    ed.command("layout 2 by 3");
+    ed.step_frame_headless();
+    SketchStroke stroke;
+    stroke.pts = {{0.1f, 0.5f, 1}, {0.9f, 0.5f, 1}};
+    ed.add_sketch_stroke_for_test(stroke);
+    ed.command("sketch on");
+    for (Recti view : {ed.scene_rect_for_test(), ed.game_rect_for_test()}) {
+      CHECK(view.w > 100 && view.h > 100);
+      const int x = view.x + view.w / 3, y = view.y + view.h / 2;
+      auto pen = [&](platform::EventType type, int px) {
+        platform::Event e = pointer_ev(type, px, y, platform::Pointer::Pen);
+        e.pressure = 0.7f;
+        ed.step_frame_headless({e});
+      };
+      pen(platform::EventType::MouseMove, x);
+      pen(platform::EventType::MouseDown, x);
+      pen(platform::EventType::MouseMove, x + 60);
+      pen(platform::EventType::MouseUp, x + 60);
+      CHECK(!ed.sketch_world_input_for_test() && ed.sketch_for_test().strokes.size() == 1);
+      CHECK(ed.sketch_for_test().strokes[0].pts.size() == 2 && ed.sketch_for_test().strokes[0].pts[0].x == 0.1f);
     }
   });
 }
@@ -1847,4 +1922,5 @@ void run_input_tests() {
   tests_round250();
   tests_round251();
   tests_round548();
+  tests_round1692();
 }

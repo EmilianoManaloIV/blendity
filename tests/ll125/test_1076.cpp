@@ -1,8 +1,11 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "../test_common.h"
+#include "../../src/scene/blockout_object.h"
+#include "../../src/scene/reference_apply.h"
 #include "../../src/core/json.h"
 #include "../../src/editor/ll125/ll125_bake_adapter.h"
 #include "../../src/editor/ll125/ll125_pages.h"
+#include "../../src/editor/ll125/ll125_charts.h"
 
 using namespace bl::ll125;
 
@@ -36,6 +39,22 @@ AtlasPage received_page(const BakeDelta &d, uint64_t id) {
 }  // namespace
 
 void run_ll125_1076_tests() {
+  test("1563: only verified same-island folds without a shared lightmap sample survive", [] {
+    ChartCorner a{{0,0,0}, {}, "room", 0}, b{{1,0,0}, {}, "room", 1};
+    ChartCorner c{{0,1,0}, {}, "room", 2}, d{{0,-1,0}, {}, "room", 3};
+    std::vector<ChartCorner> corners{a,b,c,b,a,d};
+    std::vector<Vec2> uv{{.25f,.25f},{.75f,.25f},{.25f,.75f},{.75f,.25f},{.25f,.25f},{.4f,.25001f}};
+    CHECK(prepare_charts(corners, uv, 16, 16, 1).error == "overlap");
+    CHECK(verify_baked_charts(corners, uv, 16, 16, 1).error.empty());
+    for (int i = 3; i < 6; ++i) corners[i].owner = "other";
+    CHECK(verify_baked_charts(corners, uv, 16, 16, 1).error == "overlap");
+    corners = {a,b,c,b,a,d};
+    uv.back().y = .35f;
+    CHECK(verify_baked_charts(corners, uv, 16, 16, 1).error == "overlap");
+    for (auto &p : uv) p.y += .03124f;
+    uv.back().y = .28127f;
+    CHECK(verify_baked_charts(corners, uv, 16, 16, 1).error == "overlap");
+  });
   test("Unity rebakes track color and light membership separately from UV edits", [] {
     auto source = bake_fixture();
     source.entries[7] = {11, 0, {{0, 0}, {1, 0}, {0, 1}}};
@@ -232,7 +251,7 @@ void run_ll125_1076_tests() {
     CHECK(!bake.submit(scene, data, request, 16, 2, binding, offer, tiny).empty());
     CHECK(!tiny.depth() && !tx.depth() && !bake.pending());
 
-    auto receive = [&] {
+    auto receive = [&](uint64_t placement = 0) {
       TransferChunk chunk;
       std::string bytes;
       CHECK(tx.peek(chunk));
@@ -253,7 +272,9 @@ void run_ll125_1076_tests() {
         CHECK(bytes.find("BAB1", lf + 1) != std::string::npos);
       }
       if (body["corners"].size()) {
-        CHECK(body["corners"][0]["owner"].str == std::to_string(wall->id));
+        const auto owner = std::to_string(placement ? placement : wall->id);
+        CHECK(body["corners"][0]["owner"].str == owner);
+        CHECK(body["bindings"][0]["owner"].str == owner);
         CHECK(body["corners"][0]["size"].integer() == 84);
         const size_t start = lf + 1 + body["pages"][0]["size"].integer(0) + 56;
         CHECK(bytes.size() == start + 84);
@@ -301,5 +322,18 @@ void run_ll125_1076_tests() {
     CHECK(clear["clears"].size() == 1 && clear["clears"][0].str == std::to_string(wall->id));
     CHECK(bake.receipt(bake.pending(), true));
     CHECK(!bake.pending());
+    auto *original = scene.create("Converted wall");
+    original->add<Blockout>();
+    original->active = false;
+    original->blockout_peer = wall->id;
+    wall->blockout_peer = original->id;
+    CHECK(submit().empty());
+    CHECK(receive(original->id)["corners"].size() == 1);
+    CHECK(bake.receipt(bake.pending(), true));
+    original->add<reference_apply::Marker>();
+    CHECK(!submit().empty() && !tx.depth());
+    wall->blockout_peer = original->blockout_peer = 0;
+    wall->add<reference_apply::Marker>();
+    CHECK(!submit().empty() && !tx.depth());
   });
 }

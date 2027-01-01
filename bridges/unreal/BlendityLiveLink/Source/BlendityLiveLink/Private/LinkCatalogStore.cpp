@@ -207,3 +207,22 @@ bool FBlendityProjectSync::Request(FBlendityLinkApplier& Link, FString& Result)
 	Result = TEXT("Requested. Confirm or decline in Blendity. Reconnect after declining.");
 	return true;
 }
+
+bool FBlendityProjectSync::VerifiedMesh(FBlendityLinkApplier& Link, int64 Id, uint64 InventoryRevision, std::string& Bytes)
+{
+	Bytes.clear();
+	std::string Pair;
+	FString Reason;
+	const auto* Sync = Link.ProjectSync.Get();
+	if (!Sync || !Sync->bReady || Sync->bRestart || Sync->RequestedOwner || !InventoryRevision ||
+		!Link.CanWrite(Reason) || !Link.ReadRefreshPair(Pair) || !Local1319(Pair,false) ||
+		!Sync->State.pending.empty() || !Sync->Waiting.empty()) return false;
+	std::string Disk;
+	Wire1319::Catalog Data;
+	if (!Wire1319::read_catalog(CatalogFile1319(Sync->Path),Disk) || Disk != Sync->Checkpoint ||
+		!Decode1319(Disk,Pair,Data)) return false;
+	const auto* Copy = Data.history_mesh(Sync->State, Link.GetSession(), Id, InventoryRevision, Link.Alive(Id) != nullptr);
+	if (!Copy) return false;
+	Bytes = *Copy;
+	return true;
+}

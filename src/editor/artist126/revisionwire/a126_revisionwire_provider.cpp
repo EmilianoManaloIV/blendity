@@ -97,7 +97,17 @@ bool Context::operator==(const Context &o) const {
   return storage == o.storage && root == o.root && file == o.file && scene == o.scene && generation == o.generation;
 }
 
-bool Provider::open(const Context &context) try {
+bool Provider::open(const Context &context) {
+  return load(context, false);
+}
+
+std::optional<identity::Scope> Provider::inspect(const Context &context) {
+  Provider reader;
+  if (!reader.load(context, true) || !reader.current()) return std::nullopt;
+  return reader.scope();
+}
+
+bool Provider::load(const Context &context, bool inspect_only) try {
   *this = {};
   if (!context.generation || !opaque(context.scene) || context.root.empty() ||
       context.file.empty() || context.storage.empty()) return false;
@@ -109,11 +119,11 @@ bool Provider::open(const Context &context) try {
   if (branch_.empty()) return false;
   const auto base = disk::u8path(context.storage);
   if (!base.is_absolute()) return false;
-  disk::create_directories(base);
+  if (!inspect_only) disk::create_directories(base);
   if (!disk::is_directory(disk::symlink_status(base))) return false;
   // The local lookup bucket is never a wire ID. Check the full root on load.
   const auto dir = base / checksum(context_.root);
-  const bool fresh = disk::create_directory(dir);
+  const bool fresh = !inspect_only && disk::create_directory(dir);
   if (!disk::is_directory(disk::symlink_status(dir))) return false;
   directory_ = dir.u8string();
   if (!project_files::read_artist_settings(directory_, snapshot_, true)) return false;
@@ -139,6 +149,13 @@ bool Provider::open(const Context &context) try {
       if (!opaque(id) || !branches_.emplace(name, id).second) return false;
     }
     if (branches_.empty() || serialize(context_, scope_.project, ceiling_, branches_, roots_) != snapshot_) return false;
+  }
+  if (inspect_only) {
+    const auto found = branches_.find(branch_);
+    if (found == branches_.end()) return false;
+    scope_.branch = found->second;
+    scope_.scene = context.scene;
+    return true;
   }
   issued_ = ceiling_;
   auto &id = branches_[branch_];

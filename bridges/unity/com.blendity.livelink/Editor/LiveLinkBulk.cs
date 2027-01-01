@@ -32,6 +32,7 @@ namespace Blendity.LiveLink
         Dictionary<long, Assignment> assignments = new Dictionary<long, Assignment>();
         Dictionary<string, Material> instances = new Dictionary<string, Material>();
         ulong assetRevision, atlasRevision;
+        string atlasContent;
         readonly Dictionary<long, Texture2D> installed = new Dictionary<long, Texture2D>();
         bool undoWatching, bulkDetached;
 
@@ -112,6 +113,7 @@ namespace Blendity.LiveLink
             instances.Clear();
             charts.Clear();
             bulkPages.Clear();
+            atlasContent = null;
             if (newBinding) assetRevision = atlasRevision = 0;
         }
 
@@ -128,7 +130,13 @@ namespace Blendity.LiveLink
             {
                 state = EditorJsonUtility.ToJson(material);
                 properties = material.GetTexturePropertyNameIDs();
-                textures = properties.Select(id => material.GetTexture(id)).ToArray();
+                // Unity can return a null-like wrapper for an unused shader slot.
+                // Keep genuine references so destroying a previously assigned map still counts as an edit.
+                textures = properties.Select(id =>
+                {
+                    var texture = material.GetTexture(id);
+                    return texture ? texture : null;
+                }).ToArray();
             }
 
             public bool Matches(Material material)
@@ -190,15 +198,22 @@ namespace Blendity.LiveLink
                 ulong revision = BulkId(m.Json.Get("revision"));
                 Json body = m.Json.GetDict("body") ?? throw new FormatException("Missing bulk body");
                 bool atlas = m.Type == "ll125_atlas";
-                RequireBulk(revision > (atlas ? atlasRevision : assetRevision), "Stale revision");
+                if (atlas) RequireBulk(m.Json.GetString("owner") == "0", "Invalid atlas owner");
+                string content = atlas && body.ContainsKey("bake127") ? body.GetString("bake127") : null;
+                bool replay = atlas && revision == atlasRevision && atlasContent != null && content == atlasContent;
+                RequireBulk(replay || revision > (atlas ? atlasRevision : assetRevision), "Stale revision");
+                if (replay)
+                {
+                    ImportAtlas(body, m.Bin, true);
+                    receiver.Report = "";
+                    return true;
+                }
                 Undo.IncrementCurrentGroup();
                 undo = Undo.GetCurrentGroup();
                 Undo.SetCurrentGroupName(atlas ? "Import Blendity lighting" : "Import Blendity assets");
                 if (atlas)
                 {
-                    RequireBulk(m.Json.GetString("owner") == "0", "Invalid atlas owner");
                     ImportAtlas(body, m.Bin);
-                    atlasRevision = revision;
                 }
                 else
                 {
@@ -209,6 +224,11 @@ namespace Blendity.LiveLink
                 WatchBulkUndo();
                 Undo.CollapseUndoOperations(undo);
                 Undo.IncrementCurrentGroup();
+                if (atlas)
+                {
+                    atlasRevision = revision;
+                    atlasContent = content;
+                }
                 receiver.Report = "";
                 return true;
             }
@@ -328,10 +348,6 @@ namespace Blendity.LiveLink
             }
             var profiles = new SurfaceProfiles();
             if (!profiles.TryGet(1, input, null, out var result, out string report, staged)) throw new FormatException(report);
-            // Standard clears redundant opaque overrides during editor validation.
-            // Use its native opaque tag from the outset, before recording ownership.
-            if (input.Pipeline == "builtin" && input.Alpha == "OPAQUE")
-                result.SetOverrideTag("RenderType", "");
             return result;
         }
 
@@ -475,6 +491,28 @@ namespace Blendity.LiveLink
             }
         }
 
+        // TRS reconstruction can change low bits. Only tolerate drift after
+        // validating the exact sender matrix against the baked placement.
+        static bool MatchesPlacement(Json record, ulong placement, Matrix4x4? current)
+        {
+            if (!record.ContainsKey("worldBits")) return !current.HasValue || Placement(current.Value) == placement;
+            var words = Items(record, "worldBits");
+            if (words.Count != 16) return false;
+            var source = new Matrix4x4();
+            for (int i = 0; i < 16; ++i)
+            {
+                if (!(words[i] is double word) || !(word >= 0 && word <= uint.MaxValue) ||
+                    word != Math.Truncate(word)) return false;
+                source[i] = BitConverter.ToSingle(BitConverter.GetBytes((uint)word), 0);
+                if (!(Math.Abs(source[i]) <= float.MaxValue) ||
+                    (current.HasValue && !(Math.Abs(source[i] - current.Value[i]) <= .00001f))) return false;
+            }
+            float a = source.determinant, b = current.HasValue ? current.Value.determinant : a;
+            return ((a > 0 && b > 0) || (a < 0 && b < 0)) &&
+                Math.Abs(a) <= float.MaxValue && Math.Abs(b) <= float.MaxValue &&
+                Placement(source) == placement;
+        }
+
         static Dictionary<ulong, byte[]> Records(Json body, string key, BinaryReader input)
         {
             var records = new Dictionary<ulong, byte[]>();
@@ -497,7 +535,7 @@ namespace Blendity.LiveLink
                 BitConverter.ToUInt32(bytes, 12) == (direct.Length > 0 ? 4u : 0u), "Unsupported page layout");
             for (int i = 16; i < 48; i++) RequireBulk(bytes[i] == 0, "Unqualified shadow mask");
             for (int i = 48; i < bytes.Length; i += 4)
-                RequireBulk(BitConverter.ToSingle(bytes, i) >= 0, "Invalid radiance");
+                RequireBulk(BitConverter.ToSingle(bytes, i) >= 0 && BitConverter.ToSingle(bytes, i) <= float.MaxValue, "Invalid radiance");
             string key = id.ToString();
             var rgb = new byte[bytes.Length - 48];
             Buffer.BlockCopy(bytes, 48, rgb, 0, rgb.Length);
@@ -507,14 +545,18 @@ namespace Blendity.LiveLink
         }
 
         // Match oriented triangles by source vertex rather than assuming GLB primitive order.
-        static Vector2[] ReadCorners(Mesh mesh, GlbMesh source, byte[] bytes, bool mirror)
+        static Vector2[] ReadCorners(Mesh mesh, GlbMesh source, byte[] bytes, bool mirror,
+                                     out (GlbMesh geometry, Vector4[] tangents) expanded)
         {
+            expanded = default;
             var indices = mesh.triangles;
             var points = mesh.vertices;
             RequireBulk(indices.Length > 0 && indices.Length <= 300000 && indices.Length * 28 == bytes.Length &&
                 points.Length == source.VertexCount, "Corner count mismatch");
             var faces = new Dictionary<(int,int,int), Queue<int>>();
-            var uv = new Vector2[points.Length];
+            var uv = new List<Vector2>(new Vector2[points.Length]);
+            var split = new Dictionary<(int, Vector2), int>();
+            var vertices = new List<Vector3>(points);
             var seen = new bool[points.Length];
             for (int i = 0; i < indices.Length; i += 3)
             {
@@ -539,40 +581,163 @@ namespace Blendity.LiveLink
                     float F(int offset) => BitConverter.ToSingle(bytes, at + offset);
                     RequireBulk((points[v] - new Vector3(F(8), F(12), F(16))).sqrMagnitude <= 1e-10f, "Stale corner");
                     var chart = new Vector2(F(20), F(24));
-                    RequireBulk(chart.x >= 0 && chart.x <= 1 && chart.y >= 0 && chart.y <= 1 &&
-                        (!seen[v] || uv[v].Equals(chart)), "Missing chart split or invalid UV2");
-                    seen[v] = true;
-                    uv[v] = chart;
+                    RequireBulk(chart.x >= 0 && chart.x <= 1 && chart.y >= 0 && chart.y <= 1, "Invalid UV2");
+                    if (!seen[v] || uv[v].Equals(chart))
+                    {
+                        seen[v] = true;
+                        uv[v] = chart;
+                    }
+                    else
+                    {
+                        // A GLB vertex can be shared by adjacent UV2 islands. Only
+                        // split that vertex, and reuse each exact chart coordinate.
+                        if (!split.TryGetValue((v, chart), out int copy))
+                        {
+                            copy = uv.Count;
+                            split.Add((v, chart), copy);
+                            uv.Add(chart);
+                            vertices.Add(points[v]);
+                        }
+                        indices[face + j] = copy;
+                    }
                     if (j == 0) a = chart;
                     else if (j == 1) b = chart;
                     else RequireBulk(Math.Abs((b.x-a.x)*(chart.y-a.y)-(b.y-a.y)*(chart.x-a.x)) > 0, "Degenerate UV2");
                 }
             }
-            return uv;
+            if (split.Count != 0)
+                expanded = SplitAtlasMesh(mesh, source, vertices.ToArray(), indices);
+            return uv.ToArray();
         }
 
-        void ImportAtlas(Json body, byte[] attachment)
+        static (GlbMesh geometry, Vector4[] tangents) SplitAtlasMesh(Mesh mesh, GlbMesh source,
+                                                                  Vector3[] vertices, int[] indices)
         {
+            RequireBulk(source.Joints == null && source.Targets.Count == 0 && MatchingMesh(mesh, source) &&
+                mesh.GetVertexAttributes().All(a => a.attribute == UnityEngine.Rendering.VertexAttribute.Position ||
+                    a.attribute == UnityEngine.Rendering.VertexAttribute.Normal ||
+                    a.attribute == UnityEngine.Rendering.VertexAttribute.Tangent ||
+                    a.attribute == UnityEngine.Rendering.VertexAttribute.TexCoord0 ||
+                    a.attribute == UnityEngine.Rendering.VertexAttribute.TexCoord1), "Keeping edited mesh channels");
+            var expanded = new GlbMesh { Positions = source.Positions, Normals = source.Normals, Uvs = source.Uvs,
+                VertexOf = source.VertexOf, NormalGroup = source.NormalGroup };
+            expanded.Slots.AddRange(source.Slots);
+            expanded.Submeshes.AddRange(source.Submeshes);
+            var triangles = new int[source.Submeshes.Count][];
+            int offset = 0;
+            for (int i = 0; i < triangles.Length; ++i)
+            {
+                triangles[i] = new int[source.Submeshes[i].Length];
+                Array.Copy(indices, offset, triangles[i], 0, triangles[i].Length);
+                offset += triangles[i].Length;
+            }
+            RequireBulk(AlignNativeOrder(expanded, vertices, triangles), "Stale chart topology");
+            return (expanded, SplitTangents(mesh, source, indices, vertices.Length));
+        }
+
+        // A UV2 seam must not change the normal map's frame. Validate the original
+        // material channel and copy by triangle corner, even for coincident positions.
+        static Vector4[] SplitTangents(Mesh mesh, GlbMesh source, int[] indices, int count)
+        {
+            if (!mesh.HasVertexAttribute(UnityEngine.Rendering.VertexAttribute.Tangent)) return null;
+            var tangents = mesh.tangents;
+            var generated = BuildMesh(source, mesh.name);
+            try
+            {
+                RequireBulk(tangents.Length == mesh.vertexCount && tangents.SequenceEqual(generated.tangents),
+                    "Keeping edited mesh tangents");
+            }
+            finally { UObj.DestroyImmediate(generated); }
+            var originals = mesh.triangles;
+            var result = new Vector4[count];
+            for (int i = 0; i < indices.Length; ++i) result[indices[i]] = tangents[originals[i]];
+            return result;
+        }
+
+        static string BakeContent(Dictionary<ulong, byte[]> pages, Dictionary<ulong, byte[]> bindings,
+                                  Dictionary<ulong, byte[]> corners, ulong[] clears, long[] lights)
+        {
+            ulong hash = 14695981039346656037UL;
+            void Feed(byte value) => hash = unchecked((hash ^ value) * 1099511628211UL);
+            void Word(ulong value)
+            {
+                for (int i = 0; i < 8; ++i) Feed(unchecked((byte)(value >> (8 * i))));
+            }
+            foreach (var records in new[] { pages, bindings, corners })
+            {
+                Word((ulong)records.Count);
+                foreach (var item in records.OrderBy(p => p.Key))
+                {
+                    Word(item.Key);
+                    Word((ulong)item.Value.Length);
+                    if (records != pages)
+                        foreach (var value in item.Value) Feed(value);
+                    else
+                    {
+                        ulong page = 14695981039346656037UL;
+                        foreach (var value in item.Value) page = unchecked((page ^ value) * 1099511628211UL);
+                        RequireBulk(page == item.Key, "Invalid revision page");
+                    }
+                }
+            }
+            Word((ulong)clears.Length);
+            foreach (var id in clears) Word(id);
+            Word((ulong)lights.Length);
+            foreach (var id in lights) Word((ulong)id);
+            return hash.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        }
+
+        void ImportAtlas(Json body, byte[] attachment, bool replay = false)
+        {
+            var clock = System.Diagnostics.Stopwatch.StartNew();
             using var input = new BinaryReader(new MemoryStream(attachment));
             var incoming = Records(body, "pages", input);
             var changes = Records(body, "bindings", input);
+            var records = Items(body, "bindings").Cast<Json>().ToDictionary(r => BulkId(r.Get("owner")));
             var streams = Records(body, "corners", input);
             RequireBulk(input.BaseStream.Position == attachment.Length && streams.Keys.All(changes.ContainsKey), "Atlas framing");
             var direct = Items(body, "directLights").Select(x => checked((long)BulkId(x))).ToArray();
             RequireBulk(direct.Distinct().Count() == direct.Length && CompatiblePipeline(direct.Length != 0), "Unsupported direct lights");
+            bool complete = body.ContainsKey("bake127");
+            RequireBulk(complete || records.Values.All(r => !r.ContainsKey("worldBits")), "Unexpected placement proof");
+            RequireBulk(scope == null || (complete && receiver.Features.ContainsKey("bake127") && seen == null),
+                        "Incomplete paired revision");
+            if (complete)
+            {
+                var clears = Items(body, "clears").Select(x => BulkId(x)).ToArray();
+                RequireBulk((changes.Count != 0 || (clears.Length != 0 && direct.Length == 0)) &&
+                    changes.Count == streams.Count &&
+                    BakeContent(incoming, changes, streams, clears, direct) == body.GetString("bake127"),
+                    "Incomplete or corrupt bake revision");
+                if (replay)
+                {
+                    // The content ID covers BAB1 but not optional JSON fields.
+                    foreach (var item in changes)
+                        RequireBulk(item.Value.Length == 56 &&
+                            MatchesPlacement(records[item.Key], BitConverter.ToUInt64(item.Value, 20), null),
+                            "Invalid replay placement");
+                    return;
+                }
+            }
             bool replace = changes.Count > 0 && OverrideEnabled(root.gameObject.scene);
             var next = new Dictionary<long, Chart>(charts);
+            var splits = new Dictionary<long, (GlbMesh geometry, Vector4[] tangents)>();
+            var changed = new Dictionary<long, NativeMesh>();
             var touched = new HashSet<long>();
             foreach (var raw in Items(body, "clears"))
             {
                 long id = checked((long)BulkId(raw));
                 RequireBulk(touched.Add(id), "Duplicate clear");
+                if (scope != null && charts.ContainsKey(id))
+                    RequireBulk(!Unlinked(id) && !removals.ContainsKey(id), "Unlinked renderer");
                 next.Remove(id);
             }
             foreach (var pair in changes)
             {
                 long id = checked((long)pair.Key);
                 RequireBulk(touched.Add(id) && pair.Value.Length == 56, "Binding conflict");
+                if (scope != null)
+                    RequireBulk(!Unlinked(id) && !removals.ContainsKey(id) && participants.Contains(id), "Foreign renderer");
                 var mesh = TargetMesh(id, out var go);
                 var matrix = go.transform.localToWorldMatrix;
                 using var r = new BinaryReader(new MemoryStream(pair.Value));
@@ -582,25 +747,40 @@ namespace Blendity.LiveLink
                 var placement = r.ReadUInt64();
                 var lighting = r.ReadUInt64();
                 float density = r.ReadSingle();
-                RequireBulk(page != 0 && geometry != 0 && lighting != 0 && placement == Placement(matrix) &&
-                    density > 0 && density <= float.MaxValue && r.ReadSingle() == 1 && r.ReadSingle() == 1 &&
-                    r.ReadSingle() == 0 && r.ReadSingle() == 0, "Stale placement or unsupported atlas transform");
+                RequireBulk(page != 0 && geometry != 0 && lighting != 0 && MatchesPlacement(records[pair.Key], placement, matrix) &&
+                    density > 0 && density <= float.MaxValue, "Stale placement or invalid density");
+                var scale = new Vector2(r.ReadSingle(), r.ReadSingle());
+                var offset = new Vector2(r.ReadSingle(), r.ReadSingle());
+                for (int axis = 0; axis < 2; ++axis)
+                    RequireBulk(scale[axis] > 0 && offset[axis] >= 0 && scale[axis] <= 1 - offset[axis] &&
+                        scale[axis] + offset[axis] > offset[axis], "Invalid atlas rectangle");
+                RequireBulk(complete || (scale.Equals(Vector2.one) && offset.Equals(Vector2.zero)),
+                    "Legacy atlas requires prepacked UVs");
                 Vector2[] uv;
                 if (streams.TryGetValue(pair.Key, out var bytes))
-                    uv = ReadCorners(mesh, meshes[id], bytes, matrix.determinant < 0);
+                {
+                    uv = ReadCorners(mesh, meshes[id], bytes, matrix.determinant < 0, out var expanded);
+                    if (expanded.geometry != null) splits.Add(id, expanded);
+                }
                 else if (charts.TryGetValue(id, out var prior) && prior.Geometry == geometry &&
                     GeometrySignature(mesh) == prior.Signature) uv = prior.UV;
                 else throw new FormatException("Missing current UV2 geometry");
+                if (complete)
+                    for (int i = 0; i < uv.Length; ++i) uv[i] = Vector2.Scale(uv[i], scale) + offset;
                 next[id] = new Chart { Geometry = geometry, Lighting = lighting, Page = page.ToString(), UV = uv };
             }
             RequireBulk(next.Values.Select(c => c.Lighting).Distinct().Count() <= 1, "Mixed lighting revisions");
             var needed = new HashSet<string>(next.Values.Select(c => c.Page));
+            if (complete) RequireBulk(next.Count == changes.Count && incoming.Count == needed.Count,
+                "Missing renderer, clear or page");
             RequireBulk(incoming.Keys.All(id => needed.Contains(id.ToString())), "Unreferenced atlas page");
             foreach (var key in needed)
                 if (!incoming.ContainsKey(ulong.Parse(key)))
                     RequireBulk(bulkPages.ContainsKey(key) && pages.TryGetValue(key, out var tex) && tex &&
                         directLights[key].OrderBy(x => x).SequenceEqual(direct.OrderBy(x => x)) &&
                         SupportsDirect(key, replace), "Missing or incompatible atlas page");
+            long geometryMs = clock.ElapsedMilliseconds;
+            var writes = new Dictionary<long, (BlendityLink link, Mesh mesh)>();
             var undo = new HashSet<UObj>();
             foreach (long id in touched)
             {
@@ -621,6 +801,8 @@ namespace Blendity.LiveLink
                     RequireBulk(renderer.enabled && go.activeInHierarchy &&
                         (GameObjectUtility.GetStaticEditorFlags(go) & StaticEditorFlags.ContributeGI) != 0, "Not a static GI target");
                     var existing = mesh.uv2;
+                    if (splits.ContainsKey(id) || !existing.SequenceEqual(target.UV))
+                        writes.Add(id, (link, mesh));
                     RequireBulk(existing.Length == 0 || link.BakedPage ||
                         (existing.Length == target.UV.Length && existing.Zip(target.UV, (a,b) => a == b).All(x => x)),
                         "Keeping local UV2");
@@ -630,7 +812,12 @@ namespace Blendity.LiveLink
                 undo.Add(mesh);
                 if (link.BakedDirectLights != null)
                     foreach (var lamp in link.BakedDirectLights)
-                        if (lamp) { undo.Add(lamp); undo.Add(lamp.GetComponent<Light>()); }
+                        if (lamp)
+                        {
+                            undo.Add(lamp);
+                            undo.Add(lamp.GetComponent<Light>());
+                            foreach (var copy in PlacementLights(lamp)) undo.Add(copy);
+                        }
             }
             foreach (long id in direct)
             {
@@ -638,41 +825,85 @@ namespace Blendity.LiveLink
                     "Missing or locally baked direct light");
                 undo.Add(Objects[id].GetComponent<BlendityLink>());
                 undo.Add(Objects[id].GetComponent<Light>());
+                foreach (var copy in PlacementLights(Objects[id].GetComponent<BlendityLink>())) undo.Add(copy);
             }
+            // Gather every prospective write before asking for the dependency
+            // union. A read-only atlas never needs a project scan.
+            long validationMs = clock.ElapsedMilliseconds;
+            long dependencyMs = 0;
+            var dependencies = new Lazy<HashSet<string>>(() =>
+            {
+                long start = clock.ElapsedMilliseconds;
+                var targets = new HashSet<string>(StringComparer.Ordinal);
+                foreach (var item in writes.Values)
+                {
+                    string path = AssetDatabase.GetAssetPath(item.mesh);
+                    RequireBulk(!string.IsNullOrEmpty(path), "Missing atlas mesh path");
+                    targets.Add(path);
+                }
+                var used = AtlasDependencies(root.gameObject.scene.path, targets);
+                dependencyMs = clock.ElapsedMilliseconds - start;
+                return used;
+            });
+            foreach (var item in writes)
+                changed[item.Key] = CheckedMeshSlot(item.Value.link, 0, item.Value.mesh, dependencies);
+            long ownershipMs = clock.ElapsedMilliseconds;
+            var oldBindings = bindings.ToArray();
             var oldPages = new Dictionary<string, Texture2D>(pages);
             var oldDirect = new Dictionary<string, long[]>(directLights);
             var oldMaps = LightmapSettings.lightmaps;
             if (replace && !NeedsSceneDetach())
                 RequireBulk(oldMaps.Length + needed.Count <= 65534, "Insufficient lightmap slots");
-            var native = replace ? new NativeLightingSnapshot(root.gameObject.scene) : null;
+            var native = new NativeLightingSnapshot(root.gameObject.scene);
+            foreach (var renderer in undo.OfType<Renderer>()) native.Capture(renderer);
             var oldUsers = new Dictionary<BlendityLink,int>(lightUsers);
             if (undo.Count > 0) Undo.RegisterCompleteObjectUndo(undo.Where(o => o).ToArray(), "Import Blendity lighting");
+            long undoMs = clock.ElapsedMilliseconds;
+            long pagesMs, applyMs;
             try
             {
                 foreach (var record in incoming) StagePage(record.Key, record.Value, direct);
+                pagesMs = clock.ElapsedMilliseconds;
+                // A page shared by two targets is still in use until both have detached.
+                // Release all validated assignments before allocating any replacement.
                 foreach (long id in touched)
                 {
                     if (!next.ContainsKey(id) && (!charts.ContainsKey(id) || !Objects.ContainsKey(id))) continue;
-                    var go = Objects[id];
-                    ClearPage(go);
+                    ClearPage(Objects[id]);
+                }
+                ReuseAtlasSlots(root.gameObject.scene, needed);
+                foreach (long id in touched)
+                {
                     if (!next.TryGetValue(id, out var chart)) continue;
+                    var go = Objects[id];
                     var mesh = OwnMesh(go);
-                    mesh.uv2 = chart.UV;
-                    MeshChanged(mesh);
+                    if (splits.TryGetValue(id, out var expanded))
+                    {
+                        var staged = BuildMesh(expanded.geometry, mesh.name, expanded.tangents);
+                        try { EditorUtility.CopySerialized(staged, mesh); }
+                        finally { UObj.DestroyImmediate(staged); }
+                    }
+                    if (changed.ContainsKey(id)) mesh.uv2 = chart.UV;
                     if (replace) OverrideNativeLighting(go, direct);
                     ApplyPage(go, mesh, chart.Page);
                     RequireBulk(go.GetComponent<BlendityLink>().BakedPage == pages[chart.Page], "Failed atlas application");
                     chart.Signature = GeometrySignature(mesh);
                 }
+                applyMs = clock.ElapsedMilliseconds;
+                // Keep the managed fingerprint in step with the saved UV2. Publish
+                // expanded source indices only after all owners passed admission.
+                foreach (var item in changed) PersistChange(item.Value, OwnMesh(Objects[item.Key]));
+                foreach (var item in splits) meshes[item.Key] = item.Value.geometry;
             }
             catch
             {
+                bindings.Clear();
+                foreach (var item in oldBindings) bindings.Add(item.Key, item.Value);
                 pages.Clear();
                 foreach (var item in oldPages) pages.Add(item.Key, item.Value);
                 directLights.Clear();
                 foreach (var item in oldDirect) directLights.Add(item.Key, item.Value);
-                if (native != null) native.Restore();
-                else LightmapSettings.lightmaps = oldMaps;
+                native.Restore();
                 lightUsers.Clear();
                 foreach (var item in oldUsers) lightUsers.Add(item.Key, item.Value);
                 throw;
@@ -688,6 +919,12 @@ namespace Blendity.LiveLink
             foreach (var key in bulkPages.Keys) if (!needed.Contains(key)) DropPage(key);
             bulkPages.Clear();
             foreach (var key in needed) bulkPages.Add(key, true);
+            long totalMs = clock.ElapsedMilliseconds;
+            if (totalMs >= 100)
+                Debug.Log($"Blendity atlas ms total={totalMs} geometry={geometryMs} validation={validationMs - geometryMs} " +
+                    $"dependencies={dependencyMs} ownership={ownershipMs - validationMs - dependencyMs} undo={undoMs - ownershipMs} " +
+                    $"stage={pagesMs - undoMs} apply={applyMs - pagesMs} persist={totalMs - applyMs} " +
+                    $"targets={changes.Count} writes={changed.Count} pages={incoming.Count}");
         }
     }
 }

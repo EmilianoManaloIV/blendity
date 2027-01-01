@@ -39,7 +39,7 @@ static void history_row(ui::Context &u, const Recti &row, const std::string &lab
   const Recti dot{row.x + u.px(8), row.y + (row.h - u.px(6)) / 2, u.px(6), u.px(6)};
   u.canvas.fill_round_rect(dot, u.px(3), future ? u.theme.text_dim : u.theme.accent);
   u.canvas.text_ellipsis(u.font, row.x + u.px(22), row.y + (row.h - lh) / 2, row.w - u.px(30), label, future ? u.theme.text_dim : u.theme.text);
-  if (u.record_buttons) u.button_rects[key] = row;
+  if (u.record_buttons) u.button_rects[key] = row.intersect(u.canvas.clip());
 }
 
 void Editor::draw_history_window(const Recti &r) {
@@ -47,6 +47,16 @@ void Editor::draw_history_window(const Recti &r) {
   ui::Layout lay{{r.x, r.y + u.px(4), r.w, r.h - u.px(8)}, r.y + u.px(4)};
   lay.row_h = u.row_h();
   const int rh = u.row_h() + u.px(2);
+  if (r.empty()) return;
+  const bool has_steps = !undo_.empty() || !redo_.empty();
+  const int fixed = (edit_doc_.is_open() ? 4 : 2) * (rh + lay.spacing);
+  const int height = has_steps ? (int)(1 + undo_.size() + redo_.size()) * (rh + lay.spacing) : 0;
+  // Keep the headings pinned while the list has room for a full row (ADR 0085 F6).
+  const bool compact = r.h - u.px(4) - fixed < (has_steps ? rh : 0);
+  if (compact) {
+    lay.y -= u.begin_scroll(u.id("history_all"), r, u.px(4) + fixed + height);
+    lay.area.w -= u.px(10);
+  }
   const auto target = undo_target();
   const std::string destination = target == UndoTarget::Image ? "Editing" : target == UndoTarget::Board ? "Board" :
                                   target == UndoTarget::Paper ? "Paper" : "Scene";
@@ -54,7 +64,7 @@ void Editor::draw_history_window(const Recti &r) {
   const Recti header = lay.row(rh);
   u.label(header.shrink(u.px(1)), "Undo: " + destination + (binding.empty() ? "" : " (" + binding + ")"), u.theme.text_bright);
   u.tooltip("The pointer chooses the shortcut's history. The scene list and image buttons always use their own histories.");
-  if (u.record_buttons) u.button_rects["history:target:" + destination] = header;
+  if (u.record_buttons) u.button_rects["history:target:" + destination] = header.intersect(u.canvas.clip());
   // The image's history is independent, even before the first scene edit.
   if (edit_doc_.is_open()) {
     const Recti head = lay.row(rh);
@@ -65,23 +75,24 @@ void Editor::draw_history_window(const Recti &r) {
     if (u.button_enabled(back, "Undo", edit_doc_.can_undo(), "Nothing to undo in the Editing window.")) edit_doc_.undo();
     if (u.button_enabled(forward, "Redo", edit_doc_.can_redo(), "Nothing to redo in the Editing window.")) edit_doc_.redo();
     if (u.record_buttons) {
-      u.button_rects["history:image:undo"] = back;
-      u.button_rects["history:image:redo"] = forward;
+      u.button_rects["history:image:undo"] = back.intersect(u.canvas.clip());
+      u.button_rects["history:image:redo"] = forward.intersect(u.canvas.clip());
     }
     if (forward.right() + pad < row.right())
       u.label({forward.right() + pad, row.y, row.right() - forward.right() - pad, row.h},
               strprintf("%zu back, %zu forward", edit_doc_.undo_count(), edit_doc_.redo_count()), u.theme.text_dim);
   }
-  if (undo_.empty() && redo_.empty()) {
+  if (!has_steps) {
     u.label(lay.row(rh), "Scene: no steps yet.", u.theme.text_dim);
+    if (compact) u.end_scroll();
     return;
   }
   u.label(lay.row(rh), "Scene history", u.theme.text_bright);
-  Recti list{r.x, lay.y, r.w, r.bottom() - lay.y};
-  if (list.empty()) return;
-  const int height = (int)(1 + undo_.size() + redo_.size()) * (rh + lay.spacing);
-  lay.y -= u.begin_scroll(u.id("history_steps"), list, height);
-  if (height > list.h) lay.area.w -= u.px(10);
+  if (!compact) {
+    const Recti list{r.x, lay.y, r.w, r.bottom() - lay.y};
+    lay.y -= u.begin_scroll(u.id("history_steps"), list, height);
+    if (height > list.h) lay.area.w -= u.px(10);
+  }
   /* The steps taken, oldest first; a row is the state after that step; the last is where we are. */
   const size_t n = undo_.size();
   size_t jump = (size_t)-1;  // (a click's target: taken after the rows are drawn, so no row reads a state that is gone)

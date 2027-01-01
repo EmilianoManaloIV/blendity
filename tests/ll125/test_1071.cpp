@@ -64,6 +64,34 @@ struct Observation1071 {
 }  // namespace
 
 void run_ll125_1071_tests() {
+  test("1600: compact Unity reflection transfer leaves the ordinary light on its existing route", [] {
+    Scene scene;
+    scene.create("Lamp")->add<Light>();
+    scene.create("Reflection")->add<ReflectionProbeComponent>();
+    livelink::Link link;
+    CHECK(link.start(0));
+    if (!link.running()) return;
+    link.set_interval_for_test(0);
+    net::LineClient client;
+    CHECK(client.connect(link.port()));
+    CHECK(client.send(R"({"t":"client","app":"Unity","ll125":"1|roomtest|ready|rp=1"})"));
+    int reflections = 0, lights = 0;
+    for (int i = 1; i <= 30; ++i) {
+      link.tick(scene, false, i * .05, nullptr, 7, "room");
+      std::string line, bin;
+      while (client.read(line, bin, 3)) {
+        JsonParser parser{line.data(), line.data() + line.size()};
+        const auto j = parser.value();
+        if (j["t"].str == "light") ++lights;
+        if (j["t"].str != "ll125_lights") continue;
+        CHECK(j["body"]["type"].str == "probe" && j["body"]["kind"].integer() == 1);
+        ++reflections;
+      }
+    }
+    CHECK(reflections == 1);
+    CHECK(lights == 1);
+    link.stop();
+  });
   test("Live Link 1071: world survives mixed preview capabilities and an environment rejection", [] {
     Scene scene;
     scene.environment.mode = 0;  // Gradient in every db998174b four-receiver capture.

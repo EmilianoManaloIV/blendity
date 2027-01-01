@@ -453,6 +453,8 @@ static void tests_round515_leaves() {
     const R499Scene s = r499_make(ed, "");
     CHECK(s.room != nullptr);
     if (!s.room) return;
+    // Give the three new styles space beside the fixture's existing door.
+    s.room->get<BlockoutPiece>()->size.z = 6.0f;
     r496_panel(ed);
     for (const std::pair<int, size_t> &w : {std::pair<int, size_t>{kDoorSingle, 1}, {kDoorDouble, 2}, {kDoorOpeningOnly, 0}}) {
       ed.select_for_test(s.room->id, false);
@@ -1981,7 +1983,102 @@ void tests_round515_te() {
  * the opened scene could land where the closed one had been, so the sync kept the closed scene's leaf ids, found the
  * reopened door (the same saved id) missing a leaf it remembered, and turned its Leaf off as if the user had deleted it.
  * Here the same place is made on purpose - the scene read into the very Scene object - so the case runs every time. */
+static void tests_round1674_leaf() {
+  test("1674 Turning off a door in the Inspector and reopening preserves its named leaf, physics and bevel", [] {
+    Editor ed;
+    const R499Scene s = r515_door(ed, kDoorSingle);
+    if (!s.door) { CHECK(false); return; }
+    const auto leaves = r515_leaves(*s.door);
+    CHECK(leaves.size() == 1);
+    if (leaves.empty()) return;
+    GameObject &leaf = *leaves[0];
+    const uint64_t id = leaf.id, door_id = s.door->id;
+    leaf.name = "Entrance panel";
+    CHECK(artist126::components::apply_choice(leaf, "Physics Door", false));
+    auto *collider = leaf.get<ColliderComponent>();
+    if (!collider) { CHECK(false); return; }
+    collider->fit = false;
+    collider->shape = (int)ColliderShape::Sphere;
+    collider->radius = 0.31f;
+    leaf.add<BevelModifier>()->width = 0.004f;
+    ed.mark_changed_for_test("Customize leaf");
+    ed.record_buttons_for_test(true);
+    auto toggle = [&](bool enabled) {
+      auto *door = ed.scene().find(door_id);
+      if (!door || !door->get<BlockoutPiece>()) return false;
+      ed.select_for_test(door_id, false);
+      r477_settle(ed, 3);
+      size_t index = 0;
+      while (index < door->components.size() && door->components[index].get() != door->get<BlockoutPiece>()) ++index;
+      const Recti menu = ed.inspector_menu_rect_for_test("BlockoutPiece" + std::to_string(index));
+      if (menu.empty()) return false;
+      const int y = menu.y + menu.h / 2;
+      Recti box;
+      for (const auto &c : ed.ui_for_test().controls)
+        if (std::string(c.kind) == "checkbox" && c.r.x < menu.x && c.r.contains(c.r.x, y) && c.clip.contains(c.r.x, y))
+          box = c.r;
+      if (box.empty()) return false;
+      r477_click(ed, box.x + box.w / 2, y);
+      r515_settle(ed);
+      return door->get<BlockoutPiece>()->enabled == enabled;
+    };
+    auto check = [&](bool active) {
+      auto *panel = ed.scene().find(id);
+      CHECK(panel && panel->parent == ed.scene().find(door_id) && panel->name == "Entrance panel");
+      if (!panel) return;
+      CHECK(panel->active == active && panel->get<BlockoutLeaf>() && panel->get<BlockoutLeaf>()->hidden == !active);
+      CHECK(panel->get<Rigidbody>() && panel->get<ColliderComponent>() && !panel->get<ColliderComponent>()->fit);
+      if (panel->get<ColliderComponent>()) CHECK_NEAR(panel->get<ColliderComponent>()->radius, 0.31f, 1e-5f);
+      CHECK(panel->get<BevelModifier>() && panel->get<BevelModifier>()->width == 0.004f);
+    };
+    CHECK(toggle(false));
+    check(false);
+    Scene loaded;
+    std::string error;
+    CHECK(load_scene_text(save_scene_text(ed.scene()), loaded, error));
+    ed.scene() = std::move(loaded);
+    ed.mark_changed_for_test("Reopen disabled door");
+    r515_settle(ed);
+    check(false);
+    CHECK(toggle(true));
+    check(true);
+  });
+
+  test("1674 Deleting a hidden door leaf turns Leaf off and moving one away returns it to ordinary use", [] {
+    for (bool remove : {true, false}) {
+      Editor ed;
+      const R499Scene s = r515_door(ed, kDoorSingle);
+      CHECK(s.door != nullptr);
+      if (!s.door) continue;
+      const auto leaves = r515_leaves(*s.door);
+      CHECK(leaves.size() == 1);
+      if (leaves.empty()) continue;
+      const uint64_t id = leaves[0]->id;
+      auto *piece = s.door->get<BlockoutPiece>();
+      piece->enabled = false;
+      ed.mark_changed_for_test("Disable door");
+      r515_settle(ed);
+      auto *leaf = ed.scene().find(id);
+      CHECK(leaf && !leaf->active);
+      if (!leaf) continue;
+      if (remove) ed.scene().destroy({leaf});
+      else ed.scene().set_parent(leaf, nullptr);
+      ed.mark_changed_for_test("Edit hidden leaf");
+      r515_settle(ed);
+      piece->enabled = true;
+      ed.mark_changed_for_test("Enable door");
+      r515_settle(ed);
+      CHECK(piece->leaf == !remove);
+      CHECK(r515_leaves(*s.door).size() == (remove ? 0u : 1u));
+      auto *moved = ed.scene().find(id);
+      if (remove) CHECK(!moved);
+      else CHECK(moved && moved->active && !moved->get<BlockoutLeaf>() && !moved->parent);
+    }
+  });
+}
+
 void tests_round552() {
+  tests_round1674_leaf();
   test("blockout door leaf (552): a scene opened where the closed one was (the same address) still makes its door's leaf, and the door's Leaf stays on", [] {
     Editor ed;
     const R499Scene s = r515_door(ed, kDoorSingle);

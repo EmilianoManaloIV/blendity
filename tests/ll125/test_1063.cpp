@@ -68,6 +68,17 @@ void run_ll125_1063_tests() {
     reject(client_line("1|p|ready|" + feature + "f=1"));
   });
 
+  test("1600: compact reflection offers retain existing paired features and reject aliases", [] {
+    const auto offer = ll125::parse_offer(client_line("1|p|ready|ack=1,atlas=1,bake127=1,rp=1"));
+    CHECK(offer.ready && offer.peer == "p");
+    for (const auto *name : {"ack", "atlas", "bake127", "lights", "probes", "lighting126"})
+      CHECK(ll125::check(offer, name, 1).supported);
+    CHECK(!ll125::check(offer, "environment", 1).supported);
+    CHECK(!ll125::check(ll125::parse_offer(client_line("1|p|ready|rp=2")), "lighting126", 1).supported);
+    for (const auto *value : {"rp=1,lights=1", "probes=1,rp=1", "rp=1,lighting126=2", "rp=1,rp=1"})
+      CHECK(!ll125::parse_offer(client_line(std::string("1|p|ready|") + value)).extended);
+  });
+
   test("Live Link 1063: readiness and reconnect bind to one peer, scene and session", [] {
     const auto busy = ll125::parse_offer(client_line("1|p|busy|lights=1"));
     const auto ready = ll125::parse_offer(client_line("1|p|ready|lights=1"));

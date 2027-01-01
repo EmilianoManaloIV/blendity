@@ -162,6 +162,7 @@ struct Msg {
 
 struct Client {
   int id = 0;
+  std::chrono::steady_clock::time_point accepted;
   sock_t s = kBad;
   std::thread th;
   std::mutex m;
@@ -175,6 +176,8 @@ struct Client {
   std::chrono::steady_clock::time_point next_read{};  // sender only
   std::string first;   // the client's first line, read by its thread (task 0274); `hello` holds it once whole
   bool first_done = false;
+  enum class Probe { None, Requested, Done };
+  Probe final_probe = Probe::None;  // guarded by m
   std::string hello;   // (guarded by m)
   bool returns = false, discard = false;
   std::string partial;
@@ -223,9 +226,10 @@ struct Server::Impl {
   int port = 0;
   std::thread accept_th;
   std::atomic<bool> stopping{false}, paused{false};
+  std::atomic<bool> activity{false};
   mutable std::mutex m;
   std::vector<std::shared_ptr<Client>> clients;
-  std::vector<int> fresh;
+  std::vector<std::shared_ptr<Client>> fresh;
   int next_id = 1;
   std::atomic<size_t> limit{(size_t)256 << 20};
   std::atomic<uint64_t> messages{0}, bytes{0}, coalesced{0}, dropped{0}, accepted{0};
@@ -249,11 +253,13 @@ void Server::Impl::accept_loop() {
     keep_private(s);
     set_socket_options(s);
     auto c = std::make_shared<Client>();
+    c->accepted = std::chrono::steady_clock::now();
     c->s = s;
     std::lock_guard<std::mutex> lk(m);
     c->id = next_id++;
     clients.push_back(c);
-    fresh.push_back(c->id);
+    fresh.push_back(c);
+    activity = true;
     accepted++;
     c->th = std::thread([this, c] { sender(c); });
   }
@@ -272,12 +278,15 @@ bool Server::Impl::drain(Client &c) {
     const int n = (int)::recv(c.s, buf, sizeof(buf), 0);
     if (n < 0 && would_block()) return true;
     if (n <= 0) return false;
+    const bool had_hello = c.first_done;
+    const auto queued = c.lines.size();
     if (!accept_bytes(c, buf, n)) {
       ++dropped;
       ++c.stats.dropped;
       c.alive = false;
       return false;
     }
+    if (c.first_done != had_hello || c.lines.size() != queued) activity = true;
   }
   return true;
 }
@@ -286,13 +295,17 @@ bool Server::Impl::take_next(Client &c, Msg &out) {
   using Clock = std::chrono::steady_clock;
   for (;;) {
     std::unique_lock<std::mutex> lk(c.m);
-    c.cv.wait_for(lk, std::chrono::milliseconds(c.returns ? 10 : 100), [&] { return (!c.q.empty() && !paused) || !c.alive || stopping; });
+    c.cv.wait_for(lk, std::chrono::milliseconds(c.returns ? 10 : 100), [&] {
+      return c.final_probe == Client::Probe::Requested || (!c.q.empty() && !paused) || !c.alive || stopping;
+    });
     if (!c.alive || stopping) return false;
-    if (c.q.empty() || paused || Clock::now() >= c.next_read) {
+    const bool final = c.final_probe == Client::Probe::Requested;
+    if (final || c.q.empty() || paused || Clock::now() >= c.next_read) {
       lk.unlock();
       if (!drain(c)) return false;
       lk.lock();
       if (!c.alive || stopping) return false;
+      if (final) c.final_probe = Client::Probe::Done;
     }
     if (!c.q.empty() && !paused) {
       out = std::move(c.q.front());
@@ -329,6 +342,7 @@ void Server::Impl::sender(const std::shared_ptr<Client> &c) {
   shut_sock(c->s);
   close_sock(c->s);
   c->done = true;
+  activity = true;
 }
 
 void Server::Impl::enqueue(Client &c, const std::shared_ptr<const std::string> &data, uint64_t key) {
@@ -455,17 +469,43 @@ void Server::stop() {
   for (auto &c : all)
     if (c->th.joinable()) c->th.join();
   d_->port = 0;
+  d_->activity = false;
 }
 
 bool Server::running() const { return d_->listen != kBad; }
 int Server::port() const { return d_->port; }
 
-std::vector<int> Server::take_new_clients() {
+bool Server::take_activity() { return d_->activity.exchange(false); }
+
+std::vector<int> Server::take_new_clients(int grace_ms) {
   std::lock_guard<std::mutex> lk(d_->m);
   d_->reap_locked();
   std::vector<int> out;
-  out.swap(d_->fresh);
+  const auto now = std::chrono::steady_clock::now();
+  auto &fresh = d_->fresh;
+  fresh.erase(std::remove_if(fresh.begin(), fresh.end(), [&](const std::shared_ptr<Client> &c) {
+    if (grace_ms > 0) {
+      if (!c->alive) return true;
+      std::lock_guard<std::mutex> lock(c->m);
+      if (!c->first_done && c->final_probe != Client::Probe::Done) {
+        // A hello may already be in the socket between reader polls. Ask for
+        // one bounded drain after the deadline, even for a partial first line.
+        if (c->final_probe == Client::Probe::None && now - c->accepted >= std::chrono::milliseconds(grace_ms)) {
+          c->final_probe = Client::Probe::Requested;
+          c->cv.notify_one();
+        }
+        return false;
+      }
+    }
+    out.push_back(c->id);
+    return true;
+  }), fresh.end());
   return out;
+}
+
+bool Server::has_new_clients() const {
+  std::lock_guard<std::mutex> lk(d_->m);
+  return !d_->fresh.empty();
 }
 
 void Server::ready(int client) {
@@ -521,11 +561,18 @@ void Server::send_to(int client, const std::string &line, const std::string &bin
   send_to(std::vector<int>{client}, false, line, bin, coalesce);
 }
 
-void Server::send_to(const std::vector<int> &clients, bool and_ready, const std::string &line, const std::string &bin, uint64_t coalesce) {
+bool Server::send_to(const std::vector<int> &clients, bool and_ready, const std::string &line, const std::string &bin, uint64_t coalesce) {
   const auto to = d_->targets(clients, and_ready);
-  if (to.empty()) return;
+  if (to.empty()) return false;
   const auto data = frame(line, bin);
-  for (const auto &c : to) d_->enqueue(*c, data, coalesce);
+  bool accepted = false;
+  for (const auto &c : to) {
+    std::lock_guard<std::mutex> lock(c->m);
+    d_->enqueue_locked(*c, data, coalesce);
+    accepted |= c->alive;
+    c->cv.notify_one();
+  }
+  return accepted;
 }
 
 void Server::send_batch(const std::vector<int> &clients, bool and_ready, const std::vector<Out> &msgs) {

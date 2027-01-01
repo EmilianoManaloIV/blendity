@@ -43,12 +43,39 @@ inline bool adopt(std::string& previous, bool populated, const std::string& requ
 inline std::string offer(ReceiverSession& session, const std::string& app, const std::string& peer,
                          ReceiverSession::Features features, const std::string& pair) {
   if (!valid_pair(pair)) return {};
-  features.insert(features.end(), {{"geometry126",1},{"texture126",1},{"recovery126",1}});
-  auto line = session.offer(app, peer, features);
-  if (line.empty()) return {};
-  line.resize(line.size()-2);
-  line += ",\"png126\":true,\"pair126\":\"" + pair + "\"}\n";
-  return line.size() < 512 ? line : std::string{};
+  features.insert(features.end(), {{"geometry126",1},{"texture126",1},{"recovery126",1},{"managed127",1}});
+  features.emplace_back("references127",1);
+  features.emplace_back("save1549",1);
+  const auto suffix = ",\"png126\":true,\"pair126\":\"" + pair + "\"}\n";
+  features.emplace_back("auto127",1);
+  features.emplace_back("enforce127",1);
+  features.emplace_back("history127",1);
+  auto paired = [&]() -> std::string {
+    auto line = session.offer(app, peer, features);
+    if ((line.empty() || line.size() - 2 + suffix.size() >= 512) && app.rfind("Unreal ",0) == 0)
+      line = session.offer("Unreal", peer, features);
+    if (line.empty()) return {};
+    line.resize(line.size()-2);
+    line += suffix;
+    // The optional bridge version is display-only. Keep history, saved changes
+    // and the actor reference channel available together on long pair codes.
+    if (line.size() >= 512) {
+      const auto label = std::string(",\"bridge\":\"") + kBridgeVersion + "\"";
+      const auto at = line.find(label);
+      if (at != std::string::npos) line.erase(at, label.size());
+    }
+    return line.size() < 512 ? line : std::string{};
+  };
+  auto line = paired();
+  // Keep the session's actual permissions in sync with the bounded hello.
+  for (const char* key : {"environment", "probes", "lights", "edits", "history127", "save1549", "references127", "bake127"}) {
+    if (!line.empty()) break;
+    auto it = std::find_if(features.begin(), features.end(), [&](const auto& f) { return f.first == key; });
+    if (it == features.end()) continue;
+    features.erase(it);
+    line = paired();
+  }
+  return line;
 }
 struct Change {
   int64_t id = 0;
@@ -223,6 +250,9 @@ inline bool map_matches(const Json& material, const Change& c, int32_t key) {
 }
 inline bool png(const Message& m, const Change& c) {
   const auto& j = m.json;
+  const auto& mode = j["import_mode"].str;
+  if (!unique(j) || (j.has("import_mode") && (c.op != "final" ||
+      (mode != "automatic" && mode != "enforce" && mode != "export_only")))) return false;
   if (j["format"].str != "png" || !owner(j["width"]) || !owner(j["height"]) ||
       j["width"].num > 16384 || j["height"].num > 16384 || j["width"].num*j["height"].num > 67108864 ||
       j["non_color"].type != Json::Bool || m.bin.empty()) return false;

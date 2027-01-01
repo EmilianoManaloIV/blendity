@@ -139,27 +139,18 @@ void light_volume_fit(const ProbeVolumeData &d, const Environment &env, const in
   }
 }
 
-namespace {
-
-LightVolumeSH mirror_x(const LightVolumeSH &sh, bool to_unity) {
+/* The package reads native Unity coordinates directly. Only transform metadata crosses the glTF axis boundary. */
+LightVolumeSH light_volume_to_unity(const LightVolumeSH &sh) {
   LightVolumeSH out = sh;
-  out.unity_axes = to_unity;
-  for (int z = 0; z < sh.res[2]; z++)
-    for (int y = 0; y < sh.res[1]; y++)
-      for (int x = 0; x < sh.res[0]; x++) {
-        const size_t from = index_of(sh.res, x, y, z), to = index_of(sh.res, sh.res[0] - 1 - x, y, z);
-        out.l0[to] = sh.l0[from], out.validity[to] = sh.validity[from];
-        out.l1r[to] = Vec3(-sh.l1r[from].x, sh.l1r[from].y, sh.l1r[from].z);
-        out.l1g[to] = Vec3(-sh.l1g[from].x, sh.l1g[from].y, sh.l1g[from].z);
-        out.l1b[to] = Vec3(-sh.l1b[from].x, sh.l1b[from].y, sh.l1b[from].z);
-      }
+  out.unity_axes = true;
   return out;
 }
 
-}  // namespace
-
-LightVolumeSH light_volume_to_unity(const LightVolumeSH &sh) { return mirror_x(sh, true); }
-LightVolumeSH light_volume_from_unity(const LightVolumeSH &sh) { return mirror_x(sh, false); }
+LightVolumeSH light_volume_from_unity(const LightVolumeSH &sh) {
+  LightVolumeSH out = sh;
+  out.unity_axes = false;
+  return out;
+}
 
 bool save_light_volume_bakes(const std::string &path, const std::map<uint64_t, LightVolumeSH> &bakes, std::string &error) {
   std::string out;
