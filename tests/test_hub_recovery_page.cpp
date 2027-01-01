@@ -251,17 +251,20 @@ void run_hub_recovery_page_tests() {
   });
   enum class Refusal { None, Clean, Edited, Saved };
   auto connected_restore = [](bool drop_prepare, bool drop_final, Refusal refusal = Refusal::None) {
-    const auto root = recovery_path();
+    const auto scratch = recovery_path();
     struct LocalPrefs {
       std::string old = std::getenv("BLENDITY_PREFS_DIR") ? std::getenv("BLENDITY_PREFS_DIR") : "";
       ~LocalPrefs() { set_env("BLENDITY_PREFS_DIR", old); }
     } local;
     set_env("BLENDITY_PREFS_DIR", recovery_path());
     const auto prefs = hub_projects::preferences();
+    std::string error;
+    CHECK(project_files::create(scratch, error));
+    // Hub opens a canonical project. An absolute temp path can still contain
+    // an alias such as /var on macOS, which would hash to another history cache.
+    const auto root = disk::canonical(disk::u8path(scratch)).u8string();
     const auto file = fs::join(root, "Assets/Scenes/room.scene");
     const auto storage = fs::join(prefs, "ll126-revisions");
-    std::string error;
-    CHECK(project_files::create(root, error));
     Scene scene;
     scene.path = file;
     auto *wall = scene.create("Wall");
@@ -286,6 +289,7 @@ void run_hub_recovery_page_tests() {
     const auto bytes = export_gltf({item}, options, true, "", nullptr);
     auto access = hub::closed_scene::select(prefs, file);
     CHECK(!access.mesh && !access.cache.empty() && !bytes.empty());
+    CHECK(access.cache == history_session::cache(fs::parent(storage), root));
     LinkHistory history(access.cache);
     CHECK(history.store({key, 1, net::sha256(bytes)}, bytes));
     const auto exe = recovery_path();
@@ -381,6 +385,7 @@ void run_hub_recovery_page_tests() {
         if (frame["history127"].b) break;
       }
     }
+    if (!frame["history127"].b) std::printf("    Mesh restore: %s\n", link.restore_status().c_str());
     CHECK(frame["history127"].b && payload == bytes && wall->mesh_filter()->mesh == original);
     if (!frame["history127"].b) return;
     CHECK(frame["prepare127"].b && frame["revision126"]["op"].str == "preview");
