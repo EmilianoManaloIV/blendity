@@ -6,6 +6,7 @@
 
 #include "../image/image.h"
 
+#include <array>
 #include <cmath>
 #include <cstdlib>
 #include <ctime>
@@ -93,26 +94,46 @@ void Editor::edit_opened(const std::string &path, bool is_edit) {
 }
 
 bool Editor::edit_open_render() {
-  if (!render_has_result_ || render_img_.width <= 0) {
+  const int w = render_img_.width, h = render_img_.height;
+  const size_t n = (size_t)w * h;
+  if (!render_has_result_ || w <= 0 || h <= 0 || render_img_.pixels.size() != n) {
     Log::warn("Editing: nothing rendered yet (Render > Render, F12, first)");
     return false;
   }
-  const int w = render_img_.width, h = render_img_.height;
-  const size_t n = (size_t)w * h;
-  edit::Image img;
-  img.resize(w, h);
   const bool linear = render_linear_.size() == n * 3;  // (the finished render's light; else its 8-bit picture)
-  for (size_t i = 0; i < n; i++) {
+  auto pixel = [&](size_t i) {
     const uint32_t p = render_img_.pixels[i];
-    for (int k = 0; k < 3; k++) img.px[i * 4 + k] = linear ? render_linear_[i * 3 + k] : srgb_to_linear(((p >> (16 - 8 * k)) & 255) / 255.0f);
-    img.px[i * 4 + 3] = render_transparent_ ? (p >> 24) / 255.0f : 1.0f;
+    std::array<float, 4> rgba;
+    for (int k = 0; k < 3; k++) rgba[k] = linear ? render_linear_[i * 3 + k] : srgb_to_linear(((p >> (16 - 8 * k)) & 255) / 255.0f);
+    rgba[3] = render_transparent_ ? (p >> 24) / 255.0f : 1.0f;
+    return rgba;
+  };
+  // Saving a render gives it a source path. Its live label still distinguishes it from an opened file or texture.
+  const edit::Image &src = edit_doc_.source();
+  bool same = edit_doc_.label() == "Render" && src.w == w && src.h == h && src.px.size() == n * 4;
+  for (size_t i = 0; same && i < n; i++) {
+    const auto rgba = pixel(i);
+    same = std::equal(rgba.begin(), rgba.end(), src.px.data() + i * 4);
   }
-  edit_doc_.open_pixels(std::move(img), "Render");
-  if (linear) edit_doc_.set_view(view_transform_from_setting(scene_->render.view_transform), scene_->render.exposure);
-  edit_opened_++;
-  edit_mask_select(-1, -1);  // (the masks selected belonged to the last picture)
-  edit_texture_asset_.clear();
-  edit_zoom_ = 0, edit_pan_ = Vec2(0, 0);
+  if (same) {
+    edit_doc_.cancel_open();  // The latest request wins even when it keeps the document.
+  } else {
+    edit::Image img;
+    img.resize(w, h);
+    for (size_t i = 0; i < n; i++) {
+      const auto rgba = pixel(i);
+      std::copy(rgba.begin(), rgba.end(), img.px.data() + i * 4);
+    }
+    edit_doc_.open_pixels(std::move(img), "Render");
+    edit_opened_++;
+    edit_mask_select(-1, -1);
+    edit_texture_asset_.clear();
+    edit_zoom_ = 0, edit_pan_ = Vec2(0, 0);
+  }
+  edit_doc_.set_view(linear ? view_transform_from_setting(scene_->render.view_transform) : ViewTransform::Standard,
+                     linear ? scene_->render.exposure : 0.0f);
+  dock_open(WindowKind::Editing);
+  ui_.redraw = true;
   Log::info("Editing: the render (%d x %d, %s)", w, h, linear ? "its light, through the render's view transform" : "its 8-bit picture");
   return true;
 }
@@ -560,22 +581,22 @@ void Editor::draw_edit_panel(const Recti &left) {
   if (u.button_enabled(cells[3], "Save", open, "Nothing open: Open an image or Render first.", false, ui::Icon::Check) && open) edit_save("");
   u.tooltip("Save the adjustments as an .edit file beside the image (the image itself is never changed).");
   if (open) {
-    Recti row = lay.row();
-    const int hw = (row.w - u.px(8)) / 3;
+    // Reserve the combo's arrow as well as its caption when deciding how many controls fit.
+    const auto actions = u.button_cells(lay, {"Preset...", "Before / After", "Undo", "Redo"}, u.row_h(), 4, u.row_h());
     static std::vector<const char *> preset_names;
     if (preset_names.empty()) {
       preset_names.push_back("Preset...");
       for (const edit::Preset &p : edit::builtin_presets()) preset_names.push_back(p.name);
     }
     int pick = 0;
-    if (u.combo(u.id("edit_preset"), {row.x, row.y, hw, row.h}, pick, preset_names.data(), (int)preset_names.size()) && pick > 0)
+    if (u.combo(u.id("edit_preset"), actions[0], pick, preset_names.data(), (int)preset_names.size()) && pick > 0)
       edit_doc_.apply_preset(preset_names[(size_t)pick]);
     u.tooltip("Replace the adjustments with a preset's (undoable).");
-    if (u.button({row.x + hw + u.px(4), row.y, hw, row.h}, "Before / After", edit_split_ >= 0.0f)) edit_split_ = edit_split_ >= 0.0f ? -1.0f : 0.5f;
+    if (u.button(actions[1], "Before / After", edit_split_ >= 0.0f)) edit_split_ = edit_split_ >= 0.0f ? -1.0f : 0.5f;
     u.tooltip("Split the picture: the source left of the line, the result right (drag the line).");
     const bool can_undo = edit_doc_.can_undo();
-    if (u.button_enabled({row.x + 2 * (hw + u.px(4)), row.y, hw / 2 - u.px(2), row.h}, "Undo", can_undo, "Nothing to undo in the Editing window.") && can_undo) edit_doc_.undo();
-    if (u.button_enabled({row.x + 2 * (hw + u.px(4)) + hw / 2, row.y, hw / 2, row.h}, "Redo", edit_doc_.can_redo(), "Nothing to redo in the Editing window.")) edit_doc_.redo();
+    if (u.button_enabled(actions[2], "Undo", can_undo, "Nothing to undo in the Editing window.") && can_undo) edit_doc_.undo();
+    if (u.button_enabled(actions[3], "Redo", edit_doc_.can_redo(), "Nothing to redo in the Editing window.")) edit_doc_.redo();
     draw_edit_targets(lay);
     static std::vector<const char *> add_names;
     if (add_names.empty()) {

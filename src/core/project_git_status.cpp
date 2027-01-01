@@ -59,6 +59,22 @@ bool parse_status(std::string_view bytes, std::vector<StatusEntry> &entries, std
   return true;
 }
 
+void group_status(const std::vector<StatusEntry> &entries, std::vector<size_t> &staged,
+                  std::vector<size_t> &unstaged, std::vector<size_t> &conflicts) {
+  staged.clear();
+  unstaged.clear();
+  conflicts.clear();
+  for (size_t i = 0; i < entries.size(); ++i) {
+    const auto &entry = entries[i];
+    if (entry.conflicted()) {
+      conflicts.push_back(i);
+      continue;
+    }
+    if (entry.index != ' ' && entry.index != '?' && entry.index != '!') staged.push_back(i);
+    if (entry.working_tree != ' ' && entry.working_tree != '!') unstaged.push_back(i);
+  }
+}
+
 bool same_root(const std::filesystem::path &project, const std::filesystem::path &top_level) {
   if (!project.is_absolute() || !top_level.is_absolute()) return false;
   std::error_code error;

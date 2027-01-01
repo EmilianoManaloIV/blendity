@@ -145,7 +145,9 @@ bool matches_checkpoint(const Path &path, const std::string &bytes) {
 std::string header(const Path &p) {
   std::string text;
   if (!disk::is_regular_file(disk::symlink_status(p)) || disk::file_size(p) > 4096 ||
-      !fs::read_file(p.u8string(), text) || text.find('\0') != text.npos || text.compare(0, sizeof(signature)-1, signature)) return {};
+      !fs::read_file(p.u8string(), text) || text.find('\0') != text.npos) return {};
+  normalize_manifest_lines(text);
+  if (text.compare(0, sizeof(signature)-1, signature)) return {};
   return text;
 }
 
@@ -290,6 +292,16 @@ bool remember(const std::string &folder, const std::string &scene, std::string &
   auto file = root / manifest;
   auto data = header(file);
   if (data.empty() && disk::exists(disk::symlink_status(file))) return error = "Unknown Blendity.project file. Left it unchanged.", false;
+  if (!data.empty() && data != signature) {
+    // A missing scene can be replaced, but never overwrite a malformed marker.
+    const auto previous = data.substr(sizeof(signature) - 1, data.size() - sizeof(signature));
+    if (previous.find_first_of(":\\\r\n") != previous.npos)
+      return error = "Invalid entry in Blendity.project. Left it unchanged.", false;
+    const auto path = disk::u8path(previous);
+    if (data.back() != '\n' || previous.rfind("Assets/", 0) != 0 ||
+        !safe_relative(path) || to_lower(path.extension().u8string()) != ".scene")
+      return error = "Invalid entry in Blendity.project. Left it unchanged.", false;
+  }
   std::string next = signature + rel + "\n";
   if (next != data) publish(file, next);
   return true;
@@ -301,7 +313,9 @@ std::string entry(const std::string &folder, std::string *unavailable) try {
   auto data = header(root / manifest);
   if (unavailable && !data.empty() && data != signature) *unavailable = "Invalid entry in Blendity.project";
   if (data.size() <= sizeof(signature) || data.back() != '\n') return {};
-  Path rel = disk::u8path(data.substr(sizeof(signature)-1, data.size()-sizeof(signature)));
+  const auto raw = data.substr(sizeof(signature)-1, data.size()-sizeof(signature));
+  if (raw.rfind("Assets/", 0) || raw.find_first_of(":\\\r\n") != raw.npos) return {};
+  Path rel = disk::u8path(raw);
   if (!safe_relative(rel)) return {};
   if (unavailable) *unavailable = rel.generic_u8string();
   if (relative_scene(root, root / rel) != rel.generic_u8string()) return {};

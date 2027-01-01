@@ -3,6 +3,13 @@
 // snapshot, built on a worker (a thread inside JobSystem::run_background, as eval_job_request does) and adopted when it
 // is still wanted - and the ways to make, see, pick and refuse to edit one.
 #include "editor.h"
+#include "blockout_join_offer.h"
+#include "../scene/blockout_sections.h"
+#include "blockout_snap.h"
+#include "../scene/curve.h"
+#include "../scene/blockout_pair.h"
+#include "../scene/blockout_diagnostics.h"
+#include "blockout_history.h"
 #include "vg124/remap.h"
 #include "../scene/blockout_piece_stack.h"  // (round 514)
 
@@ -14,6 +21,7 @@
 #include <algorithm>
 #include <cctype>
 #include <cmath>
+#include <cstdlib>
 #include <unordered_set>
 
 namespace bl {
@@ -86,11 +94,11 @@ BlockoutStatus make_status(const blockout::Report &r, size_t piece_count, bool o
 
 bool build_with_stacks(std::vector<blockout::Piece> &pieces, const blockout::Settings &settings, const BlockoutSurface &surface,
                        Mesh &mesh, blockout::Faces &faces, blockout::Report &report, blockout::Cache *cache,
-                       const std::atomic<bool> *cancel, bool have_previous_mesh) {
+                       const std::atomic<bool> *cancel, bool have_previous_mesh, std::vector<std::string> &slots) {
   std::vector<blockout::Skipped> failures;
   std::string refusal;
   blockout_piece_stacks_apply(pieces, surface, have_previous_mesh ? &refusal : nullptr, &failures);
-  const bool built = refusal.empty() && blockout::build(pieces, settings, mesh, &faces, &report, cache, cancel);
+  const bool built = refusal.empty() && blockout::build_surface(pieces, settings, surface, mesh, faces, report, slots, cache, cancel);
   if (!refusal.empty()) report.why = std::move(refusal);
   report.stack_failures = std::move(failures);
   if (!built) return false;
@@ -123,12 +131,24 @@ void Editor::update_blockouts(bool force) {
     return;
   }
   WalkScope scope{*this, blockout_walk_};
+  bool repeat_landed = false;
   blockout_sync_leaves();  // (round 515: a door's leaves are objects - made, kept in step with the door and turned, before the walk below reads the scene)
   std::vector<uint64_t> sources;  // (the objects the enabled pieces of enabled Blockouts use as meshes: not drawn, collided with, baked or exported)
   scene_->for_each([&](GameObject &g) {
     Blockout *b = g.get<Blockout>();
     if (!b) {  // (round 482: a baked Blockout's mesh pieces still use their objects: the baked mesh holds them)
       if (g.get<BlockoutBaked>() && g.active_in_hierarchy()) blockout_baked_sources(g, sources);
+      // Editing a converted mesh can move a seam without invalidating its
+      // owner's CSG snapshot. Use the changed-scene walk above, never a draw
+      // or an unrelated synchronous wait, to refresh the selected surface.
+      if (!force && edit_mode_ && g.blockout_peer && g.active && edit_object() == &g) {
+        auto *policy = g.get<seam::Protection>();
+        auto *owner = g.parent;
+        if (policy && owner && owner->get<Blockout>()) {
+          const int diagnostic = blockout_history::diagnostics(project_root_);
+          if (diagnostic != 2) policy->status.p = std::make_shared<std::string>(seam::scan(*owner, diagnostic == 1));
+        }
+      }
       return;
     }
     MeshFilter *mf = g.get<MeshFilter>();
@@ -138,14 +158,19 @@ void Editor::update_blockouts(bool force) {
     blockout::Settings settings;
     BlockoutSnapshotNotes notes;
     blockout_snapshot(g, pieces, settings, &notes);
-    if (b->enabled && g.active_in_hierarchy()) sources.insert(sources.end(), notes.sources.begin(), notes.sources.end());
+    const auto pair = blockout_pair::resolve(*scene_, g);
+    if (b->enabled && (g.active_in_hierarchy() || (pair.mesh && pair.mesh->active_in_hierarchy())))
+      sources.insert(sources.end(), notes.sources.begin(), notes.sources.end());
     const uint64_t h = blockout_snapshot_hash(pieces, settings, &notes);
     b->state.refused = std::move(notes.refused);
     b->state.window_fits = std::move(notes.window_fits);
     b->state.swing_cuts = std::move(notes.swing_cuts);
     if (b->state.hash_valid && b->state.hash == h && mf->mesh) return blockout_unwant(g.id);
+    const auto before = blockout_landed_;
     blockout_request(g, *b, std::move(pieces), settings, h, std::move(notes.surface));
+    if (before != blockout_landed_ && g.get<ArrayModifier>()) repeat_landed = true;
   });
+  if (repeat_landed) blockout_sync_leaves();
   blockout_publish_piece_sources(std::move(sources));
 }
 
@@ -171,11 +196,11 @@ void Editor::blockout_request(GameObject &g, Blockout &b, std::vector<blockout::
     blockout::Faces faces;
     blockout::Report report;
     if (!b.state.cache) b.state.cache = std::make_unique<blockout::Cache>();
-    const bool ok = build_with_stacks(pieces, settings, surface, *mesh, faces, report, b.state.cache.get(), nullptr,
-                                      b.state.faces_mesh != nullptr);
     std::vector<std::string> slots;
-    if (ok) slots = blockout_finish_mesh(*mesh, faces, pieces, surface);
+    const bool ok = build_with_stacks(pieces, settings, surface, *mesh, faces, report, b.state.cache.get(), nullptr,
+                                      b.state.faces_mesh != nullptr, slots);
     blockout_land(g, b, hash, blockout_user_piece_count(pieces), mesh, std::move(faces), report, ok, std::move(slots));
+    if (ok && b.state.status.built) blockout::land_section_colliders(g, pieces);
     return;
   }
   for (const auto &j : blockout_jobs_) {
@@ -203,9 +228,8 @@ void Editor::blockout_start(GameObject &g, Blockout &b, std::vector<blockout::Pi
     JobSystem::global().run_background([raw, have_previous_mesh] {
       MeshPtr mesh = std::make_shared<Mesh>();
       raw->ok = build_with_stacks(raw->pieces, raw->settings, raw->surface, *mesh, raw->faces, raw->report, raw->cache.get(),
-                                  &raw->cancel, have_previous_mesh);
+                                  &raw->cancel, have_previous_mesh, raw->slots);
       if (!raw->ok) return;
-      raw->slots = blockout_finish_mesh(*mesh, raw->faces, raw->pieces, raw->surface);  // (round 482: slots, UVs and shading on the worker too)
       raw->mesh = std::move(mesh);
     });
     raw->done.store(true, std::memory_order_release);
@@ -226,7 +250,10 @@ void Editor::blockout_set_slots(MeshRenderer &mr, Blockout &b, const std::vector
     return;
   }
   mr.materials.clear();
-  for (const std::string &path : slots) mr.materials.push_back(path.empty() ? nullptr : material_asset(path));
+  for (const std::string &path : slots) {
+    auto material = mr.owner ? blockout::section_material(*mr.owner, path) : nullptr;
+    mr.materials.push_back(path.compare(0, 9, "#section/") == 0 ? material : path.empty() ? nullptr : material_asset(path));
+  }
   b.slots_set = true;
 }
 
@@ -241,6 +268,10 @@ void Editor::blockout_land(GameObject &g, Blockout &b, uint64_t hash, size_t pie
   if (!mr) mr = g.add<MeshRenderer>(), mr->contribute_gi = true;
   BlockoutState &s = b.state;
   s.status = make_status(report, piece_count, ok, s.refused);
+  if (ok && mesh && !partition_blockout_surface(g, mesh, faces, slots, s.status.refusal)) {
+    ok = false;
+    s.status.built = false;
+  }
   if (ok && mesh) {
     mf->mesh = mesh;
     blockout_set_slots(*mr, b, slots);  // (the same step as the mesh: a face's slot number always means what the list says)
@@ -249,6 +280,17 @@ void Editor::blockout_land(GameObject &g, Blockout &b, uint64_t hash, size_t pie
     s.status.faces = mesh->face_count();
     s.logged_why.clear();
     blockout_landed_++;
+    for (auto *child : g.children) {
+      auto *policy = child->get<seam::Protection>();
+      if (!policy || !child->blockout_peer) continue;
+      const int diagnostic = blockout_history::diagnostics(project_root_);
+      if (diagnostic != 2) {
+        const auto report_text = seam::scan(g, diagnostic == 1);
+        for (auto *peer : g.children)
+          if (auto *target = peer->get<seam::Protection>()) target->status.p = std::make_shared<std::string>(report_text);
+      }
+      break;
+    }
   }
   else {
     if (!mf->mesh) mf->mesh = std::make_shared<Mesh>();
@@ -259,6 +301,11 @@ void Editor::blockout_land(GameObject &g, Blockout &b, uint64_t hash, size_t pie
     }
   }
   s.hash = hash, s.hash_valid = true;
+  if (g.blockout_peer && ok && mesh) {
+    if (s.reapply.refresh(*scene_, g) == blockout_reapply::Result::Conflict)
+      Log::warn("Blockout '%s': %s", g.name.c_str(), s.reapply.reason().c_str());
+  }
+  else s.reapply.cancel();
   edit_epoch::bump();  // (the kernel's touch() ran on the worker, maybe before this frame's hash: the views draw the mesh that landed)
   ui_.redraw = true;
 }
@@ -290,8 +337,11 @@ void Editor::blockout_finish(size_t index) {
     return b->state.hash_valid && b->state.hash == now && mf && mf->mesh;
   };
   const bool wanted = now == job->hash || (!blockout_cancel_stale_ && !mesh_is_now());
-  if (wanted && !job->cancel.load())
+  if (wanted && !job->cancel.load()) {
     blockout_land(*g, *b, job->hash, blockout_user_piece_count(job->pieces), job->mesh, std::move(job->faces), job->report, job->ok, std::move(job->slots));
+    if (job->ok && b->state.status.built) blockout::land_section_colliders(*g, job->pieces);
+    if (job->ok && g->get<ArrayModifier>()) blockout_sync_leaves();
+  }
   if (mesh_is_now()) return;
   blockout_start(*g, *b, std::move(pieces), settings, now, std::move(notes.surface));
 }
@@ -328,10 +378,11 @@ void Editor::blockout_jobs_wait(uint64_t obj) {
 
 namespace {
 
-/* "[subtract|intersect] box|cylinder|sphere|wedge|stairs|arch|outline [numbers]", "mesh <object>", "room [box|cylinder|wedge|outline]
+/* "[subtract|intersect] box|cylinder|sphere|wedge|stairs|arch|outline [numbers]", "mesh <object>", "room [box|cylinder|sphere|hemisphere|wedge|outline]
  * [numbers]", "door|window [width head [sill]]" - a piece's kind, operation and sizes as the menus and the console say them. */
 struct PieceWords {
   int shape = 0, op = 0;
+  enum SphereStart { Full, Hemisphere, Dome, Observatory } sphere = Full;
   int opening = 0;     // 1 door, 2 window
   int preset = 0;      // round 500: a BlockoutPreset ("column", "roof", "stairs l", ...): one piece that makes its own solids
   int style = 0;       // a window's style (round 498; BlockoutWindowStyle): "window grid 1.2 1.1 0.9"; a door's (round 499; BlockoutDoorStyle): "door sliding 1.6 2.1"
@@ -366,6 +417,12 @@ PieceWords parse_piece_words(const std::string &what) {
     }
     else if (!shape_seen && w == "room") p.room = true, numbers_ok = true;
     else if (!shape_seen && (w == "door" || w == "window")) p.opening = w == "door" ? 1 : 2, numbers_ok = true;
+    else if (!shape_seen && !p.opening && (w == "hemisphere" || w == "dome" || w == "observatory")) {
+      p.sphere = w == "hemisphere" ? PieceWords::Hemisphere : w == "dome" ? PieceWords::Dome : PieceWords::Observatory;
+      if (p.sphere != PieceWords::Hemisphere) p.room = true;
+      p.shape = 2;
+      shape_seen = numbers_ok = true;
+    }
     else if (!shape_seen && shape == 7) {
       /* The rest of the line is the object's name (it may hold spaces and digits). */
       p.shape = 7, shape_seen = true;
@@ -373,7 +430,12 @@ PieceWords parse_piece_words(const std::string &what) {
       break;
     }
     else if (!shape_seen && shape >= 0) p.shape = shape, shape_seen = numbers_ok = true;
-    else if (numbers_ok && is_number_word(w)) p.numbers.push_back((float)std::atof(w.c_str()));
+    else if (numbers_ok && is_number_word(w)) {
+      char *end = nullptr;
+      const double value = std::strtod(w.c_str(), &end);
+      if (p.shape == 2 && (end == w.c_str() || *end)) return p;
+      p.numbers.push_back((float)value);
+    }
     else return p;  // (a word it does not know: not ok)
   }
   /* A negative size is not a piece the console makes. (A size of 0 is made, as in round 477: the Inspector's status
@@ -382,7 +444,12 @@ PieceWords parse_piece_words(const std::string &what) {
     if (!finite_bits(n) || (n < 0.0f && p.shape != 6 && p.preset != kPresetSpiral)) return p;
   if (p.opening) p.room = false, p.shape = 0, p.op = 1;  // (an opening is a box that cuts, whatever else was said)
   if (p.preset) p.room = false, p.shape = 0, p.op = 0;   // (round 500: a preset is added, whatever else was said)
-  if (p.room && (p.shape == 2 || p.shape == 4 || p.shape == 5 || p.shape == 7)) return p;  // (no rooms of spheres from the menus and the console yet; stairs, arches and meshes are never rooms)
+  if (p.room && (p.shape == 4 || p.shape == 5 || p.shape == 7)) return p;
+  if (p.shape == 2) {
+    const auto &n = p.numbers;
+    if (n.size() > 3 || (n.size() == 3 && (n[2] < 1 || n[2] > 180))) return p;
+    if ((p.room || p.sphere != PieceWords::Full) && !n.empty() && n[0] == 0) return p;
+  }
   p.ok = shape_seen || p.room || p.opening;
   return p;
 }
@@ -391,6 +458,10 @@ PieceWords parse_piece_words(const std::string &what) {
 std::string piece_base_name(const PieceWords &w) {
   if (w.preset) return kBlockoutPresetNames[std::min(kBlockoutPresets - 1, std::max(0, w.preset))];
   if (w.opening) return w.opening == 1 ? "Door" : "Window";
+  if (w.sphere == PieceWords::Dome) return "Domed Ceiling";
+  if (w.sphere == PieceWords::Observatory) return "Observatory";
+  if (w.sphere == PieceWords::Hemisphere) return w.room ? "Room Hemisphere" : "Hemisphere";
+  if (w.room && w.shape == 2) return "Room Sphere";
   if (w.room) return w.shape == 1 ? "Room Cylinder" : w.shape == 3 ? "Room Wedge" : w.shape == 6 ? "Room Outline" : "Room";
   const std::string shape = kBlockoutShapeNames[std::min(7, std::max(0, w.shape))];
   return w.op == 1 ? "Subtract " + shape : w.op == 2 ? "Intersect " + shape : shape;
@@ -445,7 +516,15 @@ static GameObject *add_piece(Scene &scene, GameObject &parent, const std::string
   if (w.shape == 4 && n.size() >= 4) bp->steps = std::max(1, std::min(256, (int)std::lround(n[3])));
   if (w.shape == 1 && n.size() >= 1) bp->radius = n[0];
   if (w.shape == 1 && n.size() >= 2) bp->height = n[1];
-  if (w.shape == 2 && n.size() >= 1) bp->radius = n[0];
+  if (w.shape == 2) {
+    // Keep these starting shapes editable through the ordinary sphere fields.
+    if (w.sphere != PieceWords::Full) bp->sphere_cut = 90.0f;
+    if (w.sphere == PieceWords::Dome) bp->sphere_open_rim = true;
+    if (w.sphere == PieceWords::Observatory) bp->radius = 4.0f, bp->sphere_opening = 15.0f;
+    if (!n.empty()) bp->radius = n[0];
+    if (n.size() >= 2) bp->sphere_height = n[1];
+    if (n.size() >= 3) bp->sphere_cut = n[2];
+  }
   if (w.shape == 5 && n.size() >= 1) bp->radius = n[0];            // arch: outer radius, inner radius, angle, depth, segments
   if (w.shape == 5 && n.size() >= 2) bp->inner_radius = n[1];
   if (w.shape == 5 && n.size() >= 3) bp->angle = n[2];
@@ -802,6 +881,21 @@ void Editor::refresh_blockout_last() {
 void Editor::blockout_menu_items(bool child) {
   (void)child;  // (a piece goes under the selected Blockout whatever the menu: there is nothing else to be a child of)
   auto &u = ui_;
+  const bool eligible = !playing_ && !edit_mode_ && has_blockout_selection();
+  if (u.menu_item("Combine...", key("object.join").c_str(), false, eligible))
+    defer([this] { open_blockout_review(false); });
+  u.tooltip("Join pieces inside their existing Blockout or preview other combine modes.");
+  if (!playing_ && !edit_mode_ && scene_) {
+    auto *active = active_object();
+    const auto id = blockout_repair_offer(*scene_, notice_revision_, active ? active->id : 0);
+    if (id && u.menu_item("Review detached join..."))
+      defer([this, id] { select_object(id); open_blockout_review(false); });
+  }
+  if (eligible && selection_.size() == 1 && active_object() && !blockout_cut_targets(*active_object()).empty())
+    if (u.menu_item("Cut Sections...")) defer([this] { open_blockout_review(false); });
+  if (u.menu_item("Convert to Mesh...", nullptr, false, eligible))
+    defer([this] { open_blockout_review(true); });
+  u.tooltip("Preview a linked editable mesh for the selection, including individual pieces.");
   if (u.menu_item("New Blockout", nullptr, false, true, ui::Icon::Cube)) create_object("Blockout");
   u.tooltip("An object whose mesh is built from the pieces below it, starting with one 2 m box.");
   for (const char *op : {"Add", "Subtract"})
@@ -818,6 +912,9 @@ void Editor::blockout_menu_items(bool child) {
   struct RoomEntry { const char *label, *kind, *tip; };
   for (const RoomEntry &e : {RoomEntry{"Room (Box)", "Room Box", "A room: its box is the air, with walls, a floor and a ceiling of its own that merge with the rooms it overlaps."},
                              {"Room (Cylinder)", "Room Cylinder", "A round room: its cylinder is the air, with a wall, a floor and a ceiling of its own."},
+                             {"Room (Sphere)", "Room Sphere", "A hollow sphere with adjustable wall thickness."},
+                             {"Hemisphere", "Hemisphere", "A solid half sphere. Set height, cut angle and orientation in the Inspector."},
+                             {"Room (Hemisphere)", "Room Hemisphere", "A hollow dome with a flat floor. Choose Open Rim to remove the floor."},
                              {"Room (Wedge)", "Room Wedge", "A room with a sloped ceiling: its wedge is the air."},
                              {"Room (Outline)", "Room Outline", "A room of any outline (an L, a corridor with a bend): its outline is the air, the walls are as thick all the way round."},
                              {"Door", "Door", "A door through the wall under the mouse in the Scene view, or the selected room's first wall: a cut from the floor up."},
@@ -839,6 +936,8 @@ void Editor::blockout_menu_items(bool child) {
                               {"Spiral Stairs", "Stairs Spiral", "Steps turning round a post."},
                               {"Arcade", "Arcade", "Arches on columns along a line."},
                               {"Portico", "Portico", "A solid canopy on two rows of square posts."},
+                              {"Domed Ceiling", "Dome", "An open-bottom dome. Adjust Sphere Height and Cut Angle to fit the room below."},
+                              {"Observatory", "Observatory", "A dome with a floor and an aperture. Adjust Pole Opening to size the aperture."},
                               {"Pergola", "Pergola", "Open rafters spanning beams on four posts."}}) {
       if (u.menu_item(e.label, nullptr, false, true, ui::Icon::Plus)) create_object(std::string("Blockout Piece: ") + e.kind);
       u.tooltip(e.tip);
@@ -861,7 +960,7 @@ GameObject *Editor::create_blockout_piece(const std::string &what) {
   PieceWords w = parse_piece_words(what);
   if (!w.ok) {
     Log::warn("Blockout piece: '%s' - say box, cylinder, sphere, wedge, stairs, arch, outline or mesh <object> (optionally 'subtract' or 'intersect' first), room "
-              "[box|cylinder|wedge|outline], or door|window, then its sizes (x y z | radius height | radius | width head [sill] | stairs: x y z steps | arch: radius "
+              "[box|cylinder|sphere|hemisphere|wedge|outline], or door|window, then its sizes (x y z | radius height | radius | width head [sill] | stairs: x y z steps | arch: radius "
               "inner angle depth | outline: [height] x z x z ...)", what.c_str());
     return nullptr;
   }
@@ -933,8 +1032,107 @@ bool Editor::blockout_stand_pilaster(GameObject &bo, GameObject &piece, const Ga
   return true;
 }
 
+static float blockout_matter_behind(const GameObject &bo, Vec3 point, Vec3 out_of, float fallback);
+
+// The entries of a revolving door are narrower than its ring. A sliding leaf
+// covers the jambs and moves away from the opening as Open Amount increases.
+static std::pair<float, float> opening_span(const BlockoutPiece &piece, float thickness) {
+  const float half = piece.width * 0.5f;
+  if (!piece.is_styled_door()) return {-half, half};
+  if (piece.style == kDoorRevolving) {
+    const float radius = std::clamp(std::fabs(piece.drum_radius), kBlockoutMinSize, 100.0f);
+    const float outer = std::max(half, radius + std::max(0.05f, thickness));
+    return {-outer, outer};
+  }
+  if (piece.style != kDoorSliding) return {-half, half};
+  std::vector<BlockoutLeafPlan> leaves;
+  blockout_leaf_plans(piece, leaves);
+  if (leaves.empty() || leaves.front().boxes.empty()) return {-half, half};
+  const auto &leaf = leaves.front();
+  Vec3 position;
+  float yaw = 0;
+  blockout_leaf_pose(leaf, blockout_door_open(piece), position, yaw);
+  const auto &slab = leaf.boxes.front();
+  return {std::min(-half, position.x + slab.first.x), std::max(half, position.x + slab.second.x)};
+}
+
+// Find the closest free centre on an upright box room's first wall. All dimensions
+// are in the Blockout frame, including openings in groups and their repeated copies.
+static bool clear_opening_position(const GameObject &bo, const GameObject &room, const BlockoutPiece &opening, BlockoutHit &wall) {
+  const auto &box = *room.get<BlockoutPiece>();
+  if (box.shape != 0 || wall.side > 3) return true;
+  const Mat4 frame = blockout_piece_matrix(room, bo);
+  const Vec3 up{0, 1, 0};
+  const Vec3 vertical = frame.dir(up);
+  if (!finite3_bits(vertical) || !finite3_bits(box.size) || !finite_bits(opening.width) ||
+      !finite_bits(opening.head) || !finite_bits(opening.sill)) return false;
+  if (dot(normalize(vertical), up) < 0.9999f) return true;
+  const Vec3 across = normalize(cross(up, wall.normal));
+  const Vec3 span = frame.dir(wall.side < 2 ? Vec3(0, 0, box.size.z) : Vec3(box.size.x, 0, 0));
+  if (!finite_bits(box.wall) || opening.width <= 0 || opening.head <= opening.sill) return false;
+  const bool revolving = opening.is_styled_door() && opening.style == kDoorRevolving;
+  if (revolving && !finite_bits(opening.drum_radius)) return false;
+  const float thickness = revolving ? blockout_matter_behind(bo, wall.point, wall.normal, std::fabs(box.wall)) : box.wall;
+  const auto bounds = opening_span(opening, thickness);
+  const float half_wall = 0.5f * std::fabs(dot(span, across));
+  const float start = -half_wall - bounds.first, limit = half_wall - bounds.second;
+  if (!finite_bits(start) || !finite_bits(limit) || start > limit) return false;
+  const float floor = frame.point({0, -0.5f * std::fabs(box.size.y), 0}).y;
+  if (!finite_bits(floor)) return false;
+  const float bottom = floor + opening.sill, top = floor + opening.head;
+  std::vector<std::pair<float, float>> blocked;
+  std::vector<const GameObject *> pieces;
+  blockout_piece_objects(bo, pieces);
+  for (const GameObject *piece : pieces) {
+    const auto &other = *piece->get<BlockoutPiece>();
+    if (!other.opening || &other == &opening) continue;
+    if (!finite_bits(other.width) || !finite_bits(other.depth) || !finite_bits(other.sill) || !finite_bits(other.head)) return false;
+    const Mat4 local = blockout_piece_matrix(*piece, bo);
+    const bool drum = other.is_styled_door() && other.style == kDoorRevolving;
+    if (drum && !finite_bits(other.drum_radius)) return false;
+    const auto occupied = opening_span(other, std::fabs(other.depth) - 0.2f);
+    // Use the actual reflection for an asymmetric sliding leaf.
+    for (const Mat4 &placement : blockout_opening_placements(*piece)) {
+      const Mat4 copy = local * placement;
+      const Vec3 centre = copy.point({(occupied.first + occupied.second) * 0.5f, (other.head + other.sill) * 0.5f, 0});
+      const Vec3 x = copy.dir({(occupied.second - occupied.first) * 0.5f, 0, 0});
+      const Vec3 y = copy.dir({0, (other.head - other.sill) * 0.5f, 0});
+      const Vec3 z = copy.dir({0, 0, drum ? occupied.second : other.depth * 0.5f});
+      if (!finite3_bits(centre) || !finite3_bits(x) || !finite3_bits(y) || !finite3_bits(z)) return false;
+      auto extent = [&](Vec3 axis) {
+        return std::fabs(dot(x, axis)) + std::fabs(dot(y, axis)) + std::fabs(dot(z, axis));
+      };
+      const float height = extent(up);
+      if (centre.y + height <= bottom || centre.y - height >= top) continue;
+      const Vec3 delta = centre - wall.point;
+      const float depth = dot(delta, wall.normal), reach = extent(wall.normal);
+      if (depth - reach > 0 || depth + reach < -std::fabs(box.wall)) continue;
+      const float offset = dot(delta, across);
+      const float clearance = extent(across) + 0.05f;
+      if (!finite_bits(offset) || !finite_bits(clearance)) return false;
+      blocked.emplace_back(offset - clearance - bounds.second, offset + clearance - bounds.first);
+    }
+  }
+  std::sort(blocked.begin(), blocked.end());
+  float left = start, best = 0;
+  bool found = false;
+  auto consider = [&](float right) {
+    if (right < left) return;
+    const float candidate = std::clamp(0.0f, left, right);
+    if (!found || std::fabs(candidate) < std::fabs(best)) best = candidate, found = true;
+  };
+  for (const auto &interval : blocked) {
+    if (interval.first > limit) break;
+    consider(interval.first);
+    left = std::max(left, interval.second);
+  }
+  consider(limit);
+  if (found) wall.point += across * best;
+  return found;
+}
+
 /* A door or window under `bo`: on the wall under the mouse in the Scene view (when it is over the view and no menu is open) or, with
- * no wall there, in the middle of the selected room's first wall - the selected piece if it is a room, else the Blockout's first
+ * no wall there, at a free position on the selected room's first wall - the selected piece if it is a room, else the Blockout's first
  * room. The Blockout's mesh is brought up to date first: the wall under the mouse is a face of it. */
 GameObject *Editor::create_opening(GameObject &bo, int opening, const std::vector<float> &numbers, const GameObject *sel, int style) {
   PieceWords w;
@@ -968,12 +1166,17 @@ GameObject *Editor::create_opening(GameObject &bo, int opening, const std::vecto
   }
   GameObject *piece = add_piece(*scene_, bo, unique_object_name(base), w, nullptr, 0.2f);
   std::string why;
+  if (room && !clear_opening_position(bo, *room, *piece->get<BlockoutPiece>(), wall)) {
+    scene_->destroy(std::vector<GameObject *>{piece});
+    Log::warn("Blockout piece: no clear space for a %s on '%s''s first wall - use Draw Piece on another wall or reduce the width", base.c_str(), room->name.c_str());
+    return nullptr;
+  }
   if (!blockout_stand_opening(bo, *piece, wall, &why)) {
     scene_->destroy(std::vector<GameObject *>{piece});
     Log::warn("Blockout piece: %s can't be put there - %s", base.c_str(), why.empty() ? "the room is flat or its numbers are not finite" : why.c_str());
     return nullptr;
   }
-  if (off_wall && room) Log::warn("Blockout piece: the mouse is not on a wall (a floor, a ceiling or nothing) - the %s went in the middle of '%s''s first wall; point at a wall to place it there", base.c_str(), room->name.c_str());
+  if (off_wall && room) Log::warn("Blockout piece: the mouse is not on a wall (a floor, a ceiling or nothing) - the %s went on '%s''s first wall; point at a wall to place it there", base.c_str(), room->name.c_str());
   expanded_.insert(bo.id);
   select(piece->id);
   update_blockouts(true);
@@ -1261,9 +1464,32 @@ static bool styled_opening_outline(const BlockoutPiece &bp, const Mat4 &w, const
   return true;
 }
 
+// Draw the cached operands. A full sphere keeps its three-circle wire.
+static bool sphere_wire(const BlockoutPiece &bp, const Mat4 &w, bool shell, const LineFn &seg, const Mat4 *local = nullptr) {
+  if (bp.shape != 2 || bp.opening || bp.is_preset()) return false;
+  if (bp.sphere_cut == 180 && bp.sphere_height == 0 && (!bp.room || (!bp.open_top && bp.sphere_opening == 0))) return false;
+  const auto p = bp.to_piece(0, local ? *local : w);
+  const Mesh *m = p.mesh.get();
+  if (p.room_stack) {
+    for (const auto &part : p.room_stack->parts)
+      if (part.air != shell) m = part.mesh.get();
+  }
+  if (!m) return true;
+  // Avoid filling lazy edge caches on meshes shared with the worker.
+  for (size_t f = 0; f < m->face_count(); ++f) {
+    const auto start = m->face_offsets[f], end = m->face_offsets[f + 1];
+    for (auto i = start; i < end; ++i) {
+      const auto a = m->corner_verts[i], b = m->corner_verts[i + 1 == end ? start : i + 1];
+      if (a < b) seg(w.point(m->positions[a]), w.point(m->positions[b]));
+    }
+  }
+  return true;
+}
+
 /* A piece's outline as it is drawn, in the world. */
 static void piece_outline(const Mat4 &w, const BlockoutPiece &bp, const LineFn &seg) {
   if (bp.is_preset()) return preset_outline(w, bp, seg);
+  if (sphere_wire(bp, w, false, seg)) return;
   const bool opening = bp.opening != 0;
   if (opening && styled_opening_outline(bp, w, seg)) return;
   if (!opening && bp.shape == 7) return mesh_piece_wire(bp, w, seg);
@@ -1276,6 +1502,7 @@ static void piece_outline(const Mat4 &w, const BlockoutPiece &bp, const LineFn &
 /* The Draw Piece tool's preview (round 496) draws a piece that is not made yet with the code that draws a made one: a room's shell too. */
 void blockout_piece_wire(const BlockoutPiece &bp, const Mat4 &world, bool shell, const std::function<void(Vec3, Vec3)> &seg) {
   if (!shell) return piece_outline(world, bp, seg);
+  if (bp.is_room() && sphere_wire(bp, world, true, seg)) return;
   RoomGrowth grow;
   if (!bp.is_room() || !blockout_room_growth(bp.to_piece(0, world), grow)) return;
   const bool shaped = bp.shape >= 3 && bp.shape <= 6;
@@ -1381,6 +1608,33 @@ uint64_t blockout_pick_outline(Scene &scene, const Renderer3D &r3d, const Render
 }
 
 void Editor::draw_blockouts() {
+  // Review on the actual surfaces. Show removed edges in orange and the
+  // proposal in cyan without introducing a temporary render/export object.
+  if (auto *g = active_object(); g && g->blockout_peer) {
+    const auto pair = blockout_pair::resolve(*scene_, *g);
+    const auto *p = pair.mesh ? pair.mesh->get<seam::Protection>() : nullptr;
+    const auto *review = p ? p->review.p.get() : nullptr;
+    const auto *source = pair.source ? pair.source->get<Blockout>() : nullptr;
+    const auto *proposal = review ? review->proposal.get() : source ? source->state.reapply.candidate() : nullptr;
+    const auto *current = pair.mesh ? pair.mesh->mesh_filter()->mesh.get() : nullptr;
+    if (proposal && current && seam::readable(*proposal) && seam::readable(*current)) {
+      const Mat4 w = pair.mesh->world_matrix();
+      auto overlay = [&](const Mesh &m, const Mesh &other, uint32_t color) {
+        std::unordered_set<uint64_t> unchanged;
+        for (size_t f = 0; f < other.face_count(); ++f) unchanged.insert(seam::face(other,f));
+        for (size_t f = 0; f < m.face_count(); ++f) {
+          if (unchanged.count(seam::face(m,f))) continue;
+          const size_t first = m.face_offsets[f], end = m.face_offsets[f+1];
+          for (size_t i = first; i < end; ++i) {
+            Vec3 a = m.positions[m.corner_verts[i]], b = m.positions[m.corner_verts[i+1 == end ? first : i+1]];
+            scene_r3d_.line(w.point(a), w.point(b), color, true, 5e-4f);
+          }
+        }
+      };
+      overlay(*current, *proposal, kSelectOrange);
+      overlay(*proposal, *current, 0xFFFFFF22u);
+    }
+  }
   const std::function<bool(uint64_t)> selected = [this](uint64_t id) { return is_selected(id); };
   scene_->for_each([&](GameObject &g) {
     if (!g.get<Blockout>() || !g.active_in_hierarchy()) return;
@@ -1405,8 +1659,10 @@ void Editor::draw_blockouts() {
       if (!mine && !whole) continue;  // (a room's grown shell is drawn for the pieces in hand only)
       if (!bp->is_room()) continue;
       RoomGrowth grow;
-      if (!blockout_room_growth(bp->to_piece(p->id, blockout_piece_matrix(*p, g)), grow)) continue;
+      const Mat4 local = blockout_section_matrix(*p, g);
       const uint32_t faint = (base & 0x00FFFFFFu) | ((mine ? 120u : 70u) << 24);
+      if (sphere_wire(*bp, w, true, draw(faint, width * 0.75f), &local)) continue;
+      if (!blockout_room_growth(bp->to_piece(p->id, local), grow)) continue;
       if (shaped) shape_wire(*bp, &grow, own(faint, width * 0.75f));
       else piece_wire(wire_box(*bp, bp->box_size(), &grow), w, draw(faint, width * 0.75f));
     }
@@ -1767,6 +2023,10 @@ static bool has_piece_below(const GameObject &g) {
  * settings; the pieces move, with their own transforms untouched, under one disabled child - "Blockout Pieces" - so nothing rebuilds the
  * mesh and Edit Mode, sculpting and modifiers take it. One undo step. */
 bool Editor::blockout_bake(GameObject &g) {
+  if (g.blockout_peer) {
+    Log::warn("This Blockout already has an editable mesh. Use Show Editable Mesh.");
+    return false;
+  }
   Blockout *b = g.get<Blockout>();
   if (!b) {
     Log::warn("Bake to Mesh: '%s' is not a Blockout", g.name.c_str());
@@ -1962,8 +2222,23 @@ std::vector<std::pair<std::string, bool>> Editor::blockout_status_lines(const Ga
   return lines;
 }
 
+static const char *blockout_snap_row(ui::Context &u, ui::Layout &lay, const artist126::settings::Store &settings) {
+  const auto &choices = artist126::placement::choices;
+  static const char *const labels[] = {choices[0].label, choices[1].label, choices[2].label};
+  int index = (int)blockout_snap::mode(settings);
+  const Recti row = lay.row();
+  const int width = u.font.text_width("Snap") + u.px(12);
+  u.label({row.x + u.px(4), row.y, width, row.h}, "Snap");
+  const Recti field{row.x + width, row.y, std::max(1, row.w - width - u.px(4)), row.h};
+  const bool changed = u.combo(u.id("blockout_snap"), field, index, labels, 3);
+  u.tooltip("Shared by Draw Piece and selected Blockouts in this project. Hold Ctrl to resize freely.");
+  return changed && index >= 0 && index < 3 ? choices[index].key : nullptr;
+}
+
 /* The Inspector's status lines under the Blockout's fields; each is recorded for the tests ("shown:" + text). */
 void Editor::draw_blockout_extras(GameObject &g, Blockout &b, ui::Layout &lay) {
+  if (const char *key = blockout_snap_row(ui_, lay, artist_project_))
+    room_options_command({"blockout", "roomopt", "placement", key});
   auto &u = ui_;
   for (const auto &l : blockout_status_lines(g, b)) {
     const Recti row = lay.row(u.row_h() + u.px(2));
@@ -1984,6 +2259,7 @@ void Editor::draw_blockout_extras(GameObject &g, Blockout &b, ui::Layout &lay) {
               "Texture Scale, so the world looks as it did (one wall factor for an uneven X / Z scale). One Undo step.");
   }
   const Recti row = lay.row(u.row_h() + u.px(2));
+  if (g.blockout_peer) return;
   if (u.button({row.x + u.px(4), row.y, row.w - u.px(8), row.h}, "Bake to Mesh"))  // (round 482; after the panel's loop: it removes the component being drawn)
     defer([this, id = g.id] {
       if (GameObject *o = scene_->find(id)) blockout_bake(*o);
@@ -2156,6 +2432,8 @@ void Editor::draw_blockout_face(GameObject &g, BlockoutPiece &bp, ui::Layout &la
 }
 
 void Editor::draw_blockout_piece_extras(GameObject &g, BlockoutPiece &bp, ui::Layout &lay) {
+  if (const char *key = blockout_snap_row(ui_, lay, artist_project_))
+    room_options_command({"blockout", "roomopt", "placement", key});
   draw_blockout_face(g, bp, lay);
   auto &u = ui_;
   if (blockout_turnable(bp) && blockout_of_piece(g)) {
@@ -2578,6 +2856,7 @@ void Editor::blockout_outline_command(const std::vector<std::string> &t) {
 /* blockout new | add box|cylinder|sphere|wedge|stairs|arch|outline|mesh [subtract|intersect] [sizes] | add room | add door|window | outline <x z>... | set cell|method|wall|floor|ceiling|walls|opentop <value> | rebuild | wait | info */
 void Editor::blockout_command(const std::vector<std::string> &t) {
   const std::string sub = t.size() > 1 ? to_lower(t[1]) : "info";
+  if (sub == "convert" || sub == "show" || sub == "properties") return blockout_pair_command(t);
   /* Round 503: a `blockout set` that changes the piece F9 shows leaves F9 showing that piece's new numbers (refresh_blockout_last), whichever way the command returns. The
    * piece's hash before and after says whether it was changed: a command that only changed another selected piece leaves F9 alone, and the panel ends as before. */
   struct F9Follows {
@@ -2595,11 +2874,13 @@ void Editor::blockout_command(const std::vector<std::string> &t) {
     }
   } f9(*this, sub == "set" && t.size() > 2 && !f9_keeps_ending_word(to_lower(t[2])) && f9_is_about_selection());
   auto usage = [] {
-    Log::info("blockout new | add box|cylinder|sphere|wedge|stairs|arch|outline|mesh [subtract|intersect] [x y z | radius height | radius | stairs: x y z steps | "
-              "arch: radius inner angle depth | outline: [height] x z x z ... | mesh <object>] | add room [box|cylinder|wedge|outline] [sizes] | "
+    Log::info("blockout add [room] sphere|hemisphere [radius [height [cut]]] | add dome|observatory [radius [height [cut]]] | "
+              "blockout new | add box|cylinder|sphere|wedge|stairs|arch|outline|mesh [subtract|intersect] [x y z | radius height | radius | stairs: x y z steps | "
+              "arch: radius inner angle depth | outline: [height] x z x z ... | mesh <object>] | add room [box|cylinder|sphere|hemisphere|wedge|outline] [sizes] | "
               "add door|window [width head [sill]] | add door [opening|single|double|sliding|arched|revolving] [width head] | add window [opening|single|double|arched|fixed|grid|round] [width head [sill]] | outline <x z> <x z> <x z> ... | set cell|method|detail|blend|wall|floor|ceiling|walls|opentop <value> | handle <side> <metres> [both] | "
               "room <x0 z0 x1 z1 height> | room circle <x z radius height> | roomopt circle|solid|subtract on|off, piece <word>, operation <word>, wall <metres> | "
               "draw room|box|cylinder|wedge|stairs|arch add|subtract|intersect|auto at <x y z> normal <x y z> size <du dz height> | "
+              "join --compound|--union|--smart [apply|cancel|<wall> keep|consolidate|remove|doorway|arch] | "
               "applyscale [size] (the Blockouts' scale into their pieces; size: the selected pieces' own) | "
               "turn [quarters] (the selected wedges, stairs and arches a quarter turn round the surface's normal) | "
               "set material floor|walls|ceiling|outside|cut|solid|glass|leaf|roof <material or none> | set texscale <metres> | set style|frame|panes|glass|sillboard (a window's, round 498) | set style|frame|leaf|open|hinge|slide|drum (a door's, round 499) | leaf select|door (the selected doors' leaf objects, and back to the doors, round 515) | bake (the selected Blockout or a piece's; nothing selected bakes nothing) | unbake [force] (the selected baked objects; nothing selected unbakes nothing) | rebuild | wait | info");
@@ -2679,6 +2960,7 @@ void Editor::blockout_command(const std::vector<std::string> &t) {
   }
   else if (sub == "wait") {
     blockout_jobs_wait();
+    blockout_union_poll(true);
     blockout_stacks_settle();  // (round 502: and the modifier stacks over the meshes that landed - a script's next command reads the drawn mesh)
   }
   else if (sub == "join") blockout_join_command(t);  // (round 501: blockout_join.cpp)
@@ -2764,8 +3046,88 @@ void leaf_place(GameObject &leaf, const BlockoutLeafPlan &plan, float open) {
 
 /* A part the opening no longer owns - taken out of it by hand - is an ordinary object from now on. */
 void let_go(GameObject &leaf) {
-  if (BlockoutLeaf *mark = leaf.get<BlockoutLeaf>()) leaf.remove_component(mark);
+  if (BlockoutLeaf *mark = leaf.get<BlockoutLeaf>()) {
+    if (mark->hidden) leaf.active = true;
+    leaf.remove_component(mark);
+  }
 }
+
+/* The shell already contains the cuts. Repeat only the separately editable parts.
+ * A root Array steps by the input shell, never by the width of a leaf or its opening.
+ * Cache bounds by mesh generation so each door need not scan the same shell. */
+AABB room_array_bounds(const Mesh &mesh) {
+  struct Entry {
+    uint64_t uid = 0, version = 0, deform = 0;
+    AABB bounds;
+  };
+  static thread_local Entry cache[32];
+  Entry &e = cache[mesh.uid.v % 32];
+  if (e.uid != mesh.uid.v || e.version != mesh.version || e.deform != mesh.deform_version || !e.bounds.valid())
+    e = {mesh.uid.v, mesh.version, mesh.deform_version, mesh.bounds()};
+  return e.bounds;
+}
+
+bool room_array_step(const ArrayModifier &a, const AABB &box, int &count, Vec3 &step, float &turn) {
+  count = std::max(1, std::min(1000, a.count));
+  if (a.mode == 1) {
+    if (a.radial_axis != 1 || !finite_bits(a.radial_angle)) return false;
+    const bool full = std::fabs(std::fabs(a.radial_angle) - 360.0f) < 1e-3f;
+    if (count > 1) turn = a.radial_angle / (float)(full ? count : count - 1) * kDeg2Rad;
+    return true;
+  }
+  const Vec3 size = box.max - box.min, r = a.relative_offset;
+  step = Vec3(r.x * size.x, r.y * size.y, r.z * size.z) + a.constant_offset;
+  if (!finite3_bits(step)) return false;
+  if (a.fit_type == 1 || a.fit_type == 2) {
+    const float len = a.fit_type == 1 ? a.fit_length : array_curve_length(a), stride = length(step);
+    count = 1;
+    if (finite_bits(len) && finite_bits(stride) && stride > 1e-6f && len > 0)
+      count = (int)std::max(1.0, std::min(1000.0, std::floor(len / stride + 1e-4)));
+  }
+  return true;
+}
+
+bool upright_placement(const Mat4 &m) {
+  const Vec3 x = m.column(0), y = m.column(1), z = m.column(2);
+  return finite3_bits(m.translation()) && finite3_bits(x) && finite3_bits(y) && finite3_bits(z) &&
+         std::fabs(length(x) - 1) < 1e-4f && length(y - Vec3(0, 1, 0)) < 1e-4f && length(cross(x, y) - z) < 1e-4f;
+}
+
+void room_array_places(const GameObject &door, std::vector<Mat4> &places) {
+  const GameObject *root = blockout_of_piece(door);
+  if (!root || !root->get<ArrayModifier>()) return;
+  const MeshFilter *mf = root->mesh_filter();
+  if (!mf || !mf->mesh || mf->mesh->positions.empty()) return;
+  Mat4 local = Mat4::identity();
+  for (const GameObject *p = &door; p != root; p = p->parent) local = p->local_matrix() * local;
+  const Mat4 inv = local.inverse();
+  AABB bounds = room_array_bounds(*mf->mesh);
+  for (const auto &c : root->components) {
+    if (!c->enabled || !c->is_modifier()) continue;
+    const auto *array = dynamic_cast<const ArrayModifier *>(c.get());
+    if (!array) break;  // An arbitrary preceding deformation has no rigid placement.
+    int count = 1;
+    Vec3 step(0.0f);
+    float turn = 0;
+    if (!room_array_step(*array, bounds, count, step, turn)) break;
+    const size_t n = places.size();
+    if (n > kBlockoutOpeningCopies / (size_t)count) break;
+    const AABB input = bounds;
+    for (int i = 1; i < count; i++) {
+      const Mat4 delta = turn == 0 ? Mat4::translate(step * (float)i) :
+                                     Mat4::rotate(Quat::axis_angle(Vec3(0, 1, 0), turn * (float)i));
+      const Mat4 here = inv * delta * local;
+      if (!upright_placement(here)) {
+        places.resize(n);
+        return;
+      }
+      for (size_t j = 0; j < n; j++) places.push_back(here * places[j]);
+      bounds.add(input.transformed(delta));
+    }
+    if (turn != 0) break;  // A rotated mesh need not fill its transformed bounding box.
+  }
+}
+
 
 /* Every part the opening has now: one set for each place it stands at (round 546: its Array and Mirror - blockout_opening_placements), the copy's index, place and turn in
  * each plan. A mirrored copy is the opening turned over (blockout_opening_frames): its leaf hinges on the other jamb, its slabs mirrored across the leaf's X - the part is
@@ -2774,7 +3136,8 @@ void opening_plans(const GameObject &door, const BlockoutPiece &bp, std::vector<
   plans.clear();
   std::vector<BlockoutLeafPlan> one;
   blockout_part_plans(bp, one);
-  const std::vector<Mat4> places = blockout_opening_placements(door);
+  std::vector<Mat4> places = blockout_opening_placements(door);
+  room_array_places(door, places);
   for (size_t c = 0; c < places.size(); c++) {
     const Mat4 &p = places[c];
     const bool mirrored = dot(cross(p.column(0), p.column(1)), p.column(2)) < 0.0f;
@@ -2807,7 +3170,8 @@ void claim_leaves(Scene &scene, GameObject &door) {
   if (strangers.empty()) return;
   const BlockoutPiece *bp = door.get<BlockoutPiece>();
   std::vector<BlockoutLeafPlan> plans;
-  if (bp && bp->enabled) opening_plans(door, *bp, plans);
+  // A duplicated disabled opening still owns its hidden parts.
+  if (bp && bp->is_styled_opening()) opening_plans(door, *bp, plans);
   std::vector<bool> taken(plans.size(), false);
   for (const GameObject *c : door.children) {
     if (!is_leaf_of(*c, door)) continue;
@@ -2890,11 +3254,18 @@ void Editor::blockout_leaf_made(GameObject &leaf, const BlockoutLeafPlan &plan, 
 /* One styled opening: its parts - the leaves of a door, the Frame, a window's Glass - made, made again (the numbers of their shape changed), removed or turned to match it. */
 void Editor::blockout_sync_door(GameObject &door) {
   BlockoutPiece *bp = door.get<BlockoutPiece>();
+  // A linked conversion temporarily hides this opening. Keep its edited leaves intact.
+  if (!bp->enabled && door.blockout_peer && blockout_pair::resolve(*scene_, door).mesh) return;
+  // Wait for the first shell before matching saved copies against its bounds.
+  if (const GameObject *root = blockout_of_piece(door)) {
+    const auto *filter = root->mesh_filter();
+    if (root->get<ArrayModifier>() && (!filter || !filter->mesh) && !root->get<Blockout>()->state.hash_valid) return;
+  }
   claim_leaves(*scene_, door);
   /* An opening that has no part objects and wants none costs nothing more than this look at its children. */
   bool has_part = false;
   for (const GameObject *c : door.children) has_part = has_part || c->get<BlockoutLeaf>();
-  if (!has_part && (!bp->is_styled_opening() || !bp->enabled)) {
+  if (!has_part && (!bp->is_styled_opening() || (!bp->enabled && !blockout_leaves_seen_.count(door.id)))) {
     blockout_leaves_seen_.erase(door.id);
     blockout_fixed_seen_.erase(door.id);
     return;
@@ -2918,7 +3289,8 @@ void Editor::blockout_sync_door(GameObject &door) {
     if (GameObject *o = scene_->find(id)) let_go(*o);
     else deleted = true;
   }
-  if (deleted && !leaf_at.empty()) {
+  const bool hidden_leaf = !bp->enabled && bp->is_styled_door() && bp->leaf_on();
+  if (deleted && (!leaf_at.empty() || hidden_leaf)) {
     (bp->style == kDoorRevolving ? bp->wings : bp->leaf) = false;
     scene_->destroy(leaves);
     seen.clear();
@@ -2931,7 +3303,7 @@ void Editor::blockout_sync_door(GameObject &door) {
    * only make nothing for now (a Width typed down to zero on its way to another number) stays as it is, with its modifiers, until they make something again. A second part of one slot - a copy of a
    * part made with Ctrl+D - is not the opening's doing: the one it knew stays, the copy becomes an ordinary object. */
   const bool keeps_shape = bp->enabled && bp->is_styled_opening() && !(bp->is_styled_door() && bp->style == kDoorRevolving);
-  std::vector<GameObject *> slot(plans.size(), nullptr), gone;
+  std::vector<GameObject *> slot(plans.size(), nullptr), gone, held;
   std::vector<GameObject *> ordered(part_children(door));
   std::stable_sort(ordered.begin(), ordered.end(), [&](const GameObject *a, const GameObject *b) {
     auto known = [&](const GameObject *g) { return std::find(seen.begin(), seen.end(), g->id) != seen.end() || std::find(fixed_seen.begin(), fixed_seen.end(), g->id) != fixed_seen.end(); };
@@ -2941,17 +3313,25 @@ void Editor::blockout_sync_door(GameObject &door) {
     const BlockoutLeaf *mark = l->get<BlockoutLeaf>();
     const size_t at = plan_slot(plans, *mark);
     const bool shape_pending = keeps_shape && mark->kind != kPartKindLeaf && mark->copy == 0 && (mark->kind == kPartKindFrame || (bp->is_styled_window() && bp->glass));
-    /* An opening switched off (Enabled) or whose numbers make nothing keeps its Frame and Glass, hidden: their modifiers are the user's work. */
-    const bool hold = mark->kind != kPartKindLeaf && mark->copy == 0 && bp->is_styled_opening() && (!bp->enabled || shape_pending);
+    // Enabled hides the whole opening temporarily. An invalid size only holds the original Frame and Glass.
+    const bool hold = bp->is_styled_opening() && (!bp->enabled || shape_pending);
     if (at == kNoSlot) {
       if (!hold) gone.push_back(l);
       else {
-        BlockoutLeaf *m = l->get<BlockoutLeaf>();
-        if (l->active) l->active = false, m->hidden = true;
+        held.push_back(l);
+        if (l->active) {
+          l->active = false;
+          l->get<BlockoutLeaf>()->hidden = true;
+        }
       }
     }
     else if (!slot[at]) slot[at] = l;
     else let_go(*l);
+  }
+  // A prop parented to a generated frame belongs to the artist, even when its room goes away.
+  for (GameObject *part : gone) {
+    const auto keep = part->children;
+    for (GameObject *child : keep) scene_->set_parent(child, &door, -1, true);
   }
   if (!gone.empty()) scene_->destroy(gone);
   const float open = blockout_door_open(*bp);
@@ -3025,8 +3405,11 @@ void Editor::blockout_sync_door(GameObject &door) {
   fixed_seen.clear();
   for (size_t i = 0; i < plans.size(); i++)
     if (plans[i].part != kPartKindLeaf) fixed_seen.push_back(slot[i]->id);
-  for (const GameObject *l : ordered)
-    if (std::find(gone.begin(), gone.end(), l) == gone.end() && l->get<BlockoutLeaf>() && l->get<BlockoutLeaf>()->hidden) fixed_seen.push_back(l->id);  // (not a destroyed part, not one let go)
+  // Remember hidden leaves so deleting one while disabled still turns off Leaf.
+  for (const GameObject *l : held) {
+    if (l->get<BlockoutLeaf>()->kind == kPartKindLeaf) seen.push_back(l->id);
+    else fixed_seen.push_back(l->id);
+  }
   if (seen.empty()) blockout_leaves_seen_.erase(door.id);
   if (fixed_seen.empty()) blockout_fixed_seen_.erase(door.id);
 }

@@ -231,7 +231,7 @@ bool Editor::open_unity_scene(const std::string &typed) {
   clear_selection();
   frame_selected();  // (nothing selected: the whole scene in view)
   cam_.update(clock_now() + 10.0);
-  stable_ = scene_->clone();
+  refresh_stable_scene();
   undo_.clear(), redo_.clear();
   scene_dirty_ = ok;  // (not saved as a Blendity scene yet)
   return ok;

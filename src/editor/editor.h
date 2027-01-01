@@ -128,6 +128,7 @@ bool surface_stack_writes_emission(const ProceduralTexture &pt);
 struct VersionControlState;
 namespace vg124 { class VolumeAudioOutput; }
 namespace project_git { enum class Operation; }
+namespace ll125 { enum class BridgeAction; }
 namespace collab {
 class EditorCollaboration;
 struct SceneBase;
@@ -880,6 +881,10 @@ std::string trim_overwrite_word(const std::string &s);
 
 enum class CollisionType { Trigger, Primitive, Mesh, Bounds };
 
+struct BlockoutJoinPreview;
+struct BlockoutReview;
+struct BlockoutUnion;
+
 class Editor {
   friend class ac123::Controller;
   ac123::Controller auto_colliders_;
@@ -893,6 +898,7 @@ class Editor {
   friend struct RenderStatusTests;
   friend struct GpuViewOpenTests;
   friend struct ProjectDestinationTests;
+  friend struct LibraryDownloadTests;
   // ADR 0193. Only numeric references and fixed catalogue entries survive the originating frame.
   struct NoticeRef {
     uint64_t project = 0, scene = 0, target = 0, revision = 0, mesh = 0, version = 0, deform = 0;
@@ -1539,8 +1545,14 @@ class Editor {
   bool vr_wants_frames_for_test() const { return wants_continuous_redraw(); }
   std::string livelink_discovery_path() const;  // (task 0274: ~/.blendity/livelink.json, beside the prefs)
   void livelink_autostart();
+  const std::string &history_engine_for_test() const { return history_engine_path_; }
   bool livelink_autostart_pref_for_test() const { return livelink_autostart_; }
   bool bridge_job_running_for_test() const { return bridge_job_ != nullptr; }
+  void bridge_job_for_test(const std::string &engine, ll125::BridgeAction action) {
+    bridge_job_ = std::make_shared<BridgeJob>(engine, action);
+    jobs_poll();
+    bridge_job_.reset();
+  }
   std::string bridges_dir_for_test() const { return bridges_dir(); }
   std::string find_blender_for_test(std::string &version) const { return find_blender(version); }
   void bridge_job_poll_for_test() { bridge_job_poll(); }
@@ -3610,10 +3622,12 @@ class Editor {
   void draw_bridge_install(ui::Layout &lay);
   void bridge_job_poll();
   struct BridgeJob {
+    BridgeJob(const std::string &engine, ll125::BridgeAction action);
+    const std::string label;  // Fixed before the worker starts, including while its result is pending.
     std::atomic<bool> done{false}, ok{false};
     std::string message;  // (written before `done`)
   };
-  std::shared_ptr<BridgeJob> bridge_job_;  // (Blender enabling the add-on, in the background)
+  std::shared_ptr<BridgeJob> bridge_job_;
   static void run_blender_install(BridgeJob &job, const std::string &blender, std::string version, const std::string &from);
   bool seq_drop_clip(const std::string &abs_path, int mx, int my);
   void seq_command(const std::vector<std::string> &t);
@@ -4296,8 +4310,10 @@ class Editor {
       std::string typed;
       float cam[7] = {};   // pivot x y z, yaw, pitch, distance, fov
       float snaps[3] = {};
+      int move_snap = 0;
       uint64_t transforms = 0, structure = 0;
       bool operator==(const Applied &o) const {
+        if (move_snap != o.move_snap) return false;
         if (valid != o.valid || mx != o.mx || my != o.my || mode != o.mode || axis != o.axis || start_mx != o.start_mx || start_my != o.start_my) return false;
         if (shift != o.shift || ctrl != o.ctrl || plane != o.plane || local != o.local || ortho != o.ortho || typed != o.typed) return false;
         if (view.x != o.view.x || view.y != o.view.y || view.w != o.view.w || view.h != o.view.h) return false;
@@ -4374,6 +4390,7 @@ class Editor {
 
   /* ---- commands ---- */
   void mark_changed(const std::string &label);
+  void refresh_stable_scene();
   void commit_undo();
   void undo();
   void redo();
@@ -4382,6 +4399,7 @@ class Editor {
   bool open_scene(const std::string &path);
   void prepare_scene_save();
   void save_scene_cmd(bool save_as);
+  void save_scene_target(bool save_as, std::string target, std::string name);
   void save_scene_to(const std::string &path);  // (round 367: the console's save / open / rotate / scale / help)
   void open_scene_cmd(const std::string &path);
   std::string scene_file_path(const std::string &path) const;
@@ -4829,6 +4847,9 @@ class Editor {
   void blockout_set_slots(MeshRenderer &mr, Blockout &b, const std::vector<std::string> &slots);  // (round 482: the build's slot list as the renderer's materials)
   /* Round 482 (task 0458): materials by class, Bake to Mesh and Unbake. */
   bool blockout_bake(GameObject &g);
+  void blockout_pair_command(const std::vector<std::string> &t);
+  void blockout_pair_action(GameObject &member, const std::string &action, bool source);
+  void draw_blockout_pair(GameObject &g, ui::Layout &lay);
   bool blockout_unbake(GameObject &g, bool force);  // (false: refused, or asked first - the dialog's Unbake answers with force)
   bool blockout_baked_edited(const GameObject &g) const;  // (the baked mesh is no longer the one the bake left)
   bool blockout_material_path(const std::string &word, std::string &out);
@@ -5019,6 +5040,17 @@ class Editor {
   uint64_t focus_pick_cam_ = 0;  // a Camera waiting for its focus point, or a Light for its target (eyedroppers)
   void aim_light(GameObject &g, Vec3 target);
   bool focus_pick_update(const Recti &view);
+  void decal_command(const std::vector<std::string> &args);
+  void decal_inspector(GameObject &g, ui::Layout &lay);
+  bool decal_pick(const Recti &view);
+  void decal_browse();
+  void decal_preview(const Recti &view);
+  void decal_refresh(bool force=false);
+  std::string decal_pending_;
+  uint64_t decal_key_=0, decal_pick_id_=0;
+  const Scene *decal_scene_=nullptr;
+  double decal_due_=0;
+  bool decal_dirty_=false;
   bool raycast_scene(const Ray &ray, Vec3 &hit);
   /* Blender's Alt+click (loop) and Ctrl+Alt+click (ring) in Edit Mode: a click
    * that didn't move the mouse, so Unity's Alt+drag orbit / pan stay. */
@@ -5118,6 +5150,9 @@ class Editor {
   artist126::settings::Store artist_project_, artist_local_{true};
   std::string artist_raw_[2];
   uint64_t texture_settings_revision_ = 1;
+  int texture_edit_platform_ = 0;
+  uint64_t texture_target_revision_ = 0;
+  std::string texture_target_;
   bool artist_ready_[2] = {};
   void load_artist_settings(bool local);
   bool edit_artist_setting(artist126::settings::Scope scope, const std::string &id, const std::string &key,
@@ -5661,6 +5696,9 @@ class Editor {
   int livelink_requested_port_ = livelink::kDefaultPort;
   std::string livelink_error_;
   std::string livelink_note_;        // (a fallback port said in the window)
+  std::map<std::string, std::string> history_engine_folders_;  // Local preference per source project.
+  std::string history_engine_project_, history_engine_path_;
+  void choose_history_engine();
   bool livelink_autostart_ = true;   // (task 0274: Live Link starts with Blendity unless turned off)
   bool livelink_discovery_ = false;  // the discovery file written by this process
 
@@ -7072,6 +7110,7 @@ class Editor {
   std::string lighting_dir() const;
   uint64_t lightmap_hash_of(const GameObject &g, const Mesh &m);
   uint64_t lightmap_scene_key(bool probe_capture = false);
+  uint64_t lighting_key(bool probe_capture, bool persistent);
   bool lighting_out_of_date();
   /* Whether Realtime GI has live work to do (task 0017): not when a current bake holds every light that
    * bounces. `why` says which case it is, for the Lighting window. */
@@ -7371,8 +7410,16 @@ class Editor {
   void shot_job_start(const std::string &path, std::vector<uint32_t> pixels, int w, int h);
   void shot_job_poll();
   struct SaveJob {
+    std::unique_ptr<LightingData> link_light;
+    std::map<uint64_t, LightVolumeSH> link_volumes;
+    uint64_t link_generation=0, identity=0;
+    std::unordered_set<uint64_t> renamed;
+    void inherit_name(const Scene &source, const Scene &copy) {
+      if (renamed.count(source.serial)) renamed.insert(copy.serial);
+    }
     std::unique_ptr<Scene> clone;
-    std::string path;
+    std::string path, previous_path, previous_name;
+    bool save_as = false;
     bool ok = false;
     std::atomic<bool> done{false};
     std::thread thread;
@@ -7381,7 +7428,8 @@ class Editor {
     }
   };
   std::unique_ptr<SaveJob> save_job_;
-  void save_job_start();
+  void save_job_start(std::string target, std::string name);
+  std::string save_progress_label() const;
   void save_job_poll();
   void save_job_wait();
   void save_landed(const std::string &path);
@@ -8368,7 +8416,7 @@ class Editor {
   int stress_kind_ = 0;
 
   /* ---- dialogs ---- */
-  enum class Dialog { None, SaveAs, OpenScene, ImportObj, About, Preferences, Export, FirstRunTier, Update, History, Libraries, MoonRay, Ai, ImportPreview, UnsavedChanges, Boolean, ExportTextures, Report, Bake, SaveSmat, HairRig, Unbake, SourceImport, Collaboration, ProjectHome, ConfirmExport, ReviewComponents } dialog_ = Dialog::None;
+  enum class Dialog { None, SaveAs, OpenScene, ImportObj, About, Preferences, Export, FirstRunTier, Update, History, Libraries, MoonRay, Ai, ImportPreview, UnsavedChanges, Boolean, ExportTextures, Report, Bake, SaveSmat, HairRig, Unbake, SourceImport, Collaboration, ProjectHome, ConfirmExport, ReviewComponents, BlockoutReview } dialog_ = Dialog::None;
   int dialog_shown_ = 0;  // which dialog has had its popup opened (task 0290: this editor's own - a file static carried one editor's open dialog into the next)
   /* Updates (task 0079, updater.cpp): the releases list asked for in the background, the build offered or picked,
    * and an installer being downloaded. */
@@ -8497,6 +8545,21 @@ class Editor {
   void blockout_touching(const GameObject &a, std::vector<GameObject *> &out);  // (the Blockouts whose result touches or overlaps a's; kept per edit epoch)
   bool blockout_touches(const GameObject &a, const GameObject &b);
   bool blockout_join_available();  // (the Mesh menu's entry: two Blockouts selected, or one that touches another)
+  bool has_blockout_selection() const;
+  void open_blockout_review(bool convert);
+  void open_blockout_review(bool convert, bool force_finished);
+  void draw_blockout_review();
+  void build_blockout_review();
+  void apply_blockout_review();
+  std::shared_ptr<BlockoutReview> blockout_review_;
+  void blockout_combine_command(const std::vector<std::string> &t);
+  void blockout_union_poll(bool wait);
+  void blockout_combined(GameObject *result, const char *label, const std::string &error);
+  std::shared_ptr<BlockoutJoinPreview> combine_preview_;
+  uint64_t combine_preview_scene_ = 0;
+  std::shared_ptr<BlockoutUnion> combine_union_;
+  std::vector<uint64_t> combine_sources_;
+  std::future<std::string> combine_worker_;
   void draw_blockout_join_row(GameObject &g, Blockout &b, ui::Layout &lay);  // (the Inspector's "touches 'Name'" and Join Blockouts)
   void blockout_join_command(const std::vector<std::string> &t);  // (`blockout join [name ...]`)
   bool blockout_join(GameObject &active, std::vector<GameObject *> others);  // (the others' pieces under the active Blockout, each in its place in the world; one undo step)

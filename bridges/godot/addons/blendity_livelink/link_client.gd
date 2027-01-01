@@ -9,6 +9,9 @@ const ProjectSync := preload("project_sync.gd")
 var project := ProjectSync.new()
 const Catalog := preload("project_catalog.gd")
 var catalog := Catalog.new()
+const NativeReferences := preload("native_references.gd")
+var references := NativeReferences.new()
+var saved_references := NativeReferences.new()
 var removal := {}
 var missing_owners := []
 var check_presence := false
@@ -29,6 +32,8 @@ const MODULES := ["materials", "lighting", "bake", "render_profile", "capture", 
 var profile_status := ""
 var peer_id := ""
 var binding := {}
+var managed_offer := false
+var history_offer := false
 var _sessions := {}
 var _handlers := {}
 var _modules := []
@@ -37,6 +42,10 @@ var _stage = null
 var _holder: Node
 var _expected := 0
 var _synced := false
+var _base_total := -1
+var _initial := false
+var _attempted := {}
+var _active_until := 0
 var _switching := false
 var _reconnect := false
 var _stage_bytes := 0
@@ -53,6 +62,28 @@ var scene_owner: Node = null
 var _next_watch := 0.0
 var _pending_since := -1.0
 var _pending_scene := ""
+
+
+func note_editor_input() -> void:
+	_active_until = Time.get_ticks_msec() + 250
+
+
+func import_budget_ms() -> float:
+	if not _initial or (_stage == null and (_base_total < 0 or _attempted.size() >= _base_total)):
+		return BUDGET_MS
+	return 4.0 if Time.get_ticks_msec() < _active_until else 18.0
+
+
+func import_progress() -> String:
+	if _stage != null:
+		return "Registering objects %d / %d" % [_stage.objects.size(), _expected]
+	if not _synced or applier == null:
+		return ""
+	var applied: int = applier.meshes.size()
+	if _base_total >= 0 and applied < _base_total:
+		var state := " (unconfirmed)" if _attempted.size() >= _base_total else ""
+		return "Meshes applied %d / %d%s" % [applied, _base_total, state]
+	return "Meshes applied %d" % applied
 
 
 func connected() -> bool:
@@ -86,6 +117,7 @@ func disconnect_link(why := "Not connected") -> void:
 	peer = null
 	project.display.reset()
 	catalog = Catalog.new()
+	references = NativeReferences.new()
 	removal.clear()
 	project = ProjectSync.new()
 	_cancel_stage()
@@ -97,6 +129,9 @@ func disconnect_link(why := "Not connected") -> void:
 	_handlers.clear()
 	_modules.clear()
 	_synced = false
+	_initial = false
+	_attempted.clear()
+	_base_total = -1
 	peer_id = ""
 	profile_status = ""
 	stream = Stream.new()
@@ -221,7 +256,8 @@ func poll() -> void:
 func _drain() -> void:
 	var start := Time.get_ticks_usec()
 	var remaining := 128
-	while remaining > 0 and (Time.get_ticks_usec() - start) / 1000.0 < BUDGET_MS:
+	var budget := import_budget_ms()
+	while remaining > 0 and (Time.get_ticks_usec() - start) / 1000.0 < budget:
 		var m = stream.next_message()
 		if m != null:
 			remaining -= 1
@@ -283,6 +319,9 @@ static func _renderer() -> String:
 
 
 func _hello() -> PackedByteArray:
+	managed_offer = false
+	history_offer = false
+	references = NativeReferences.new()
 	var app := "Godot %s" % Engine.get_version_info().get("string", "")
 	peer_id = "godot-%d-%d" % [get_instance_id(), Time.get_ticks_usec()]
 	var renderer := _renderer()
@@ -296,11 +335,60 @@ func _hello() -> PackedByteArray:
 		# Reserve room for the local scope and AC2. Use standard material
 		# records so descriptor overrides cannot mask newer map pixels.
 		var offer: Dictionary = JSON.parse_string(Discovery.hello(app).get_string_from_utf8())
-		offer.ll125 = "1|%s|ready|geometry126=1,texture126=1,recovery126=1,alpha126=1" % peer_id
+		offer.ll125 = "1|%s|ready|geometry126=1,managed127=1,texture126=1,recovery126=1,alpha126=1" % peer_id
 		offer.pair126 = project.pair
 		offer.png126 = true
 		var paired := (JSON.stringify(offer) + "\n").to_utf8_buffer()
+		var imports: Dictionary = offer.duplicate()
+		imports.ll125 += ",auto127=1,enforce127=1"
+		var import_line := (JSON.stringify(imports) + "\n").to_utf8_buffer()
+		if import_line.size() <= 512:
+			offer = imports
+			paired = import_line
+		var atomic: Dictionary = offer.duplicate()
+		atomic.app = "Godot"
+		atomic.ll125 += ",ack=1,transport=1,atlas=1,bake127=1"
+		var atomic_line := (JSON.stringify(atomic) + "\n").to_utf8_buffer()
+		if atomic_line.size() <= 512:
+			offer = atomic
+			paired = atomic_line
+			bulk.history = undo_manager
+			bulk.project = project
 		profile_status = "Waiting for paired project"
+		if is_instance_valid(scene_parent):
+			var extended: Dictionary = offer.duplicate()
+			extended.ll125 += ",references127=1"
+			var reference_line := (JSON.stringify(extended) + "\n").to_utf8_buffer()
+			if reference_line.size() <= 512:
+				references.offered = true
+				references.native_path = scene_parent.scene_file_path
+				paired = reference_line
+		managed_offer = paired.size() <= 512
+		if managed_offer:
+			var history: Dictionary = JSON.parse_string(paired.get_string_from_utf8())
+			history.ll125 += ",history127=1"
+			var history_line := (JSON.stringify(history) + "\n").to_utf8_buffer()
+			if history_line.size() > 512:
+				history.app = "Godot"
+				history.erase("caps")  # Paired static meshes do not use the legacy skin lane.
+				history_line = (JSON.stringify(history) + "\n").to_utf8_buffer()
+			if history_line.size() <= 512:
+				history_offer = true
+				paired = history_line
+		else:
+			offer.ll125 = offer.ll125.replace("managed127=1,", "")
+			paired = (JSON.stringify(offer) + "\n").to_utf8_buffer()
+		if references.offered:
+			var save_offer: Dictionary = JSON.parse_string(paired.get_string_from_utf8())
+			save_offer.ll125 += ",save1549=1"
+			var save_line := (JSON.stringify(save_offer) + "\n").to_utf8_buffer()
+			if save_line.size() <= 512:
+				paired = save_line
+				if (saved_references.scope == project.pair and saved_references.native_path == references.native_path
+						and saved_references.paired_scene != null and saved_references.paired_scene.get_ref() == scene_parent):
+					references = saved_references
+				references.begin(scene_parent, project.pair)
+				saved_references = references
 		return paired if paired.size() <= 512 else PackedByteArray()
 	var features := PackedStringArray()
 	for module in MODULES:
@@ -317,19 +405,22 @@ func _hello() -> PackedByteArray:
 				_handlers[key] = handler
 				features.append(key + "=1")
 	if _handlers.has("materials"):
-		features.append_array(["transport=1", "assets=1", "atlas=1"])
+		features.append_array(["transport=1", "assets=1", "atlas=1", "bake127=1"])
 		bulk.history = undo_manager
 	if not features.is_empty():
 		features.append("ack=1")
 	var extension := "1|%s|ready|%s" % [peer_id, ",".join(features)]
 	var line := Discovery.hello(app, extension)
+	if line.size() > 512 and "bake127=1" in features:
+		features.remove_at(features.find("bake127=1"))
+		line = Discovery.hello(app, "1|%s|ready|%s" % [peer_id, ",".join(features)])
 	if line.size() > 512:
 		_handlers.clear()
 		_modules.clear()
 		peer_id = ""
-		profile_status = renderer + " · legacy (offer too long)"
+		profile_status = renderer + " ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â· legacy (offer too long)"
 		return Discovery.hello(app)
-	profile_status = renderer + " · legacy until negotiated"
+	profile_status = renderer + " ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â· legacy until negotiated"
 	return line
 
 
@@ -369,12 +460,12 @@ func _announce(j: Dictionary) -> bool:
 	_sessions[j.session] = true
 	var renderer := _renderer()
 	if not j.ready or (_handlers.is_empty() and project.pair.is_empty()):
-		profile_status = renderer + " · legacy only"
+		profile_status = renderer + " ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â· legacy only"
 		return true
 	binding = {"peer":peer_id, "scene":j.scene, "session":j.session}
 	if _handlers.has("edits"):
 		_handlers.edits.start_session(applier, binding.scene, peer_id)
-	profile_status = renderer + " · " + ", ".join(PackedStringArray(_handlers.keys()))
+	profile_status = renderer + " ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â· " + ", ".join(PackedStringArray(_handlers.keys()))
 	return true
 
 
@@ -398,6 +489,8 @@ func _commit_stage() -> void:
 	var same_scene := not _switching and previous == incoming
 	if not project.pair.is_empty():
 		same_scene = applier.root.get_meta(ProjectSync.SCOPE, "") == project.pair
+	if same_scene and managed_offer:
+		_stage.geometry.reconnect(applier, _stage)
 	applier.transfer_local(_stage, same_scene)
 	_switching = false
 	var old: Node = applier.root
@@ -418,6 +511,42 @@ static func _integer(value, minimum: int, maximum: int) -> bool:
 	return (value is float or value is int) and value >= minimum and value <= maximum and int(value) == value
 
 
+func scene_saved(scene: Node, automatic := false) -> void:
+	var state := saved_references
+	if state.paired_scene == null or state.paired_scene.get_ref() != scene:
+		if references.offered and not references.save_mode:
+			references.saved(scene)
+		return
+	if scene.scene_file_path.is_empty() or state.scope != ProjectSettings.get_setting(ProjectSync.PAIR, ""):
+		return
+	if automatic and not state.include_autosaves:
+		return
+	if state.native_path.is_empty():
+		state.native_path = scene.scene_file_path
+	if state.native_path != scene.scene_file_path:
+		return
+	if state.freeze(scene) and state == references and state.save_mode and not state.request.is_empty() and connected():
+		if not _catalog_send({"t":"saved1549"}):
+			disconnect_link("Reconnect to synchronize the saved scene")
+
+
+func _apply_revision(j: Dictionary, bin: PackedByteArray) -> bool:
+	if j.get("t") != "mesh" or bulk.atlas.owners.is_empty() or not _integer(j.get("id"), 1, 9007199254740991):
+		return project.apply(j, bin, applier)
+	return bulk.apply_paired_mesh(project, applier, j, bin)
+
+
+func _record_base_attempt(j: Dictionary) -> void:
+	var t = j.get("t")
+	# A terminal rejection must not leave later saves on the import budget.
+	# Only count base deliveries for registered mesh owners.
+	if (t == "mesh" and (_stage != null or _base_total >= 0) and _integer(j.get("id"), 1, 9007199254740991)):
+		var current = _stage if _stage != null else applier
+		var revision = j.get("revision126", {})
+		if current != null and current.kinds.get(int(j.id)) == "mesh" and revision is Dictionary and revision.get("op", "final") == "final":
+			_attempted[int(j.id)] = true
+
+
 ## False means abandon the connection. Never replay the tail of a failed snapshot as deltas.
 func receive(j: Dictionary, bin: PackedByteArray) -> bool:
 	var t = j.get("t")
@@ -431,22 +560,59 @@ func receive(j: Dictionary, bin: PackedByteArray) -> bool:
 				return false
 			if _pause_missing(true):
 				return true
-			profile_status = "Paired · " + project.mode
+			profile_status = "Paired ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â· " + project.mode
 			return true
 		# A late hello can follow an unsolicited legacy snapshot.
 		if project.mode.is_empty():
 			return true
+		if t == "save1549":
+			if references.offered and bin.is_empty() and j.get("autosaves") is bool and j.get("epoch", "") is String:
+				references.epoch = j.get("epoch", "")
+				references.save_mode = true
+				references.include_autosaves = j.autosaves
+			return true
+		if t == "savedAck1549":
+			references.acknowledge(j.get("request"))
+			return true
+		if t == "referencePoll127":
+			return not bin.is_empty() or references.poll(self, j)
 		if j.has("revision126") or t in ["inventory126", "restore126", "delete"]:
 			if _stage != null:
 				_cancel_stage()
 				return false
 			if not project.session(j, binding):
 				return true
+			_record_base_attempt(j)
+			if j.has("history127"):
+				var revision = j.get("revision126")
+				if not history_offer or not is_same(j.history127, true) or not _synced or t != "mesh":
+					return true
+				var prepare := is_same(j.get("prepare127"), true)
+				if j.has("prepare127") and not prepare:
+					return true
+				if not revision is Dictionary or revision.get("op") != ("preview" if prepare else "final") or j.get("instanceMode") != "follow":
+					return true
+				if j.get("meshSource") != "mesh_" + str(revision.get("object")):
+					return true
+				var accepted := _apply_revision(j, bin)
+				if not accepted and not project.rejected_final:
+					return true
+				var receipt := binding.merged({"t":"ll125_ack", "feature":"history127", "v":1, "version":1,
+						"owner":revision.object, "revision":revision.revision, "status":"prepared" if prepare else "applied"})
+				if project.rejected_final:
+					receipt.status = "rejected"
+					receipt.phase = "final"
+				elif prepare and is_same(j.get("guard127"), true):
+					receipt.phase = "prepare"
+				elif not prepare:
+					catalog.capture(self, j, bin)
+				return _catalog_send(receipt)
 			if t in ["delete", "restore126"]:
 				# A durable replay may precede a snapshot of a saved pair.
 				if not _synced and (applier.root.get_meta(ProjectSync.SCOPE, "") != project.pair or not Catalog.unique(applier)):
 					return true
 				if j.has("revision126") and project.apply(j, bin, applier):
+					_base_total = -1
 					if not removal.is_empty() and removal.owner == str(int(j.id)) and t == "delete" and _pending_current():
 						# Undo history owns the detached node. Never free it.
 						applier.objects.erase(int(j.id))
@@ -466,10 +632,11 @@ func receive(j: Dictionary, bin: PackedByteArray) -> bool:
 					catalog.maintain(self, int(Time.get_unix_time_from_system()))
 					if not catalog.current(self) or not _catalog_send(catalog.ready):
 						return false
-			elif j.has("revision126") and project.apply(j, bin, applier):
+			elif j.has("revision126") and _apply_revision(j, bin):
 				catalog.capture(self, j, bin)
 			return true
 		if t == "sync":
+			references.payload.clear()
 			_cancel_removal()
 			catalog.ready.clear()
 			catalog.reset_pending()
@@ -509,10 +676,14 @@ func receive(j: Dictionary, bin: PackedByteArray) -> bool:
 	if t == "sync":
 		if _stage != null or not _integer(j.get("objects"), 0, 100000):
 			return false
+		_base_total = -1
+		_initial = not _synced
+		_attempted.clear()
 		_expected = int(j.objects)
 		_stage_bytes = 0
 		_holder = Node.new()
 		_stage = Applier.new(_holder)
+		_stage.geometry.pair = project.pair if managed_offer else ""
 		_stage.root.set_meta("blendity_scene", str(j.get("scene", "")))
 	if _stage != null:
 		_stage_bytes += stream.frame_bytes
@@ -524,7 +695,8 @@ func receive(j: Dictionary, bin: PackedByteArray) -> bool:
 	if t == "ll125" or str(t).begins_with("ll125_"):
 		if binding.is_empty() or j.get("peer") != peer_id or j.get("scene") != binding.scene or j.get("session") != binding.session:
 			return true
-		if t == "ll125_chunk" and _handlers.has("materials") and _stage == null:
+		if t == "ll125_chunk" and _stage == null and (_handlers.has("materials") or
+				(bulk.project != null and j.get("key") == "atlas")):
 			var failure := bulk.chunk(j, bin)
 			return failure.is_empty() or _receipt(failure, failure.feature, false)
 		var feature = j.get("feature")
@@ -554,10 +726,19 @@ func receive(j: Dictionary, bin: PackedByteArray) -> bool:
 			return false
 		if _stage != null and (target.objects.size() >= _expected or target.objects.has(int(j.id))):
 			return false
-	if t == "sync_end" and (_stage == null or target.objects.size() != _expected):
-		return false
+	if t == "sync_end":
+		if _stage == null or target.objects.size() != _expected:
+			return false
+		if _integer(j.get("baseMeshes"), 0, _expected):
+			_base_total = int(j.baseMeshes)
 	if _stage == null and t in ["object","transform","delete","light","world","texture","material"]:
 		bulk.changed()
+	# A terminal placement cannot seed the staged resource before adoption.
+	if _stage != null and managed_offer and t in ["mesh", "lodmesh", "deform"] and _integer(j.get("id"), 1, 9007199254740991):
+		var saved = applier.objects.get(int(j.id))
+		if is_instance_valid(saved) and saved.get_meta(_stage.geometry.MODE, "") == "unlinked":
+			return true
+	_record_base_attempt(j)
 	if not target.apply(j, bin):
 		# Failed geometry cannot invalidate managed material revisions or
 		# replace the live scene with an incomplete staged snapshot.
@@ -573,6 +754,10 @@ func receive(j: Dictionary, bin: PackedByteArray) -> bool:
 		if t == "sync_end" and not project.prepare(applier, _stage):
 			_cancel_stage()
 			return false
+	# A later save can change the mesh population. Retire the snapshot
+	# denominator before publishing progress for a different revision.
+	if _stage == null and _base_total >= 0 and (t in ["object", "delete"] or applier.meshes.size() >= _base_total):
+		_base_total = -1
 	if _stage == null and t in ["mesh", "deform"]:
 		bulk.changed()
 	if t == "mesh" and target.mesh_assets != null:

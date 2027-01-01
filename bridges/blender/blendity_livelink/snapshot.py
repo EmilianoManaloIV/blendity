@@ -8,6 +8,9 @@ own scene are never sent back. Also used by blend_to_snapshot.py, which reads a 
 import json
 import math
 import os
+import re
+import uuid
+from collections import Counter
 
 import bpy
 
@@ -18,10 +21,125 @@ _LIGHT_TYPES = {"SUN": "directional", "POINT": "point", "SPOT": "spot", "AREA": 
 
 
 def _from_live_link(obj):
-    if "blendity_preview_owner" in obj or any(col.get("blendity_mirror") for col in obj.users_collection):
-        return True
     col = bpy.data.collections.get(COLLECTION)
-    return col is not None and obj.name in col.all_objects
+    while obj is not None:
+        if any(key in obj for key in ("blendity_preview_owner", "blendity_id", "blendity_owner126",
+                                      "blendity_mesh_binding_126", "blendity_source127")):
+            return True
+        if obj.type == "MESH" and ("blendity_mesh_binding_126" in obj.data or "blendity_asset126" in obj.data):
+            return True
+        if any(c.get("blendity_mirror") for c in obj.users_collection) or (col and obj.name in col.all_objects):
+            return True
+        obj = obj.parent
+    return False
+
+
+_REFERENCE = "_blendity_reference127"
+
+
+def _identity(block, counts):
+    token = block.get(_REFERENCE)
+    if token is None:
+        token = uuid.uuid4().hex
+        block[_REFERENCE] = token
+        counts[token] += 1
+    if not isinstance(token, str) or not re.fullmatch("[0-9a-f]{32}", token) or counts[token] != 1:
+        raise ValueError("Ambiguous Blender reference identity")
+    return token
+
+
+def _matrix(matrix, scale):
+    # Same proper rotation as _position. Conjugate the complete affine matrix
+    # so reflected and sheared ancestors survive without a TRS decomposition.
+    axes = (0, 2, 1, 3)
+    signs = (1, 1, -1, 1)
+    return [matrix[axes[r]][axes[c]] * signs[r] * signs[c]
+             * (scale if c == 3 and r < 3 else 1) for c in range(4) for r in range(4)]
+
+def _evaluated(obj, graph, scale, limit):
+    evaluated = obj.evaluated_get(graph)
+    world = _matrix(evaluated.matrix_world, scale)
+    mesh = evaluated.to_mesh()
+    if mesh is None:
+        raise ValueError("No evaluated mesh")
+    try:
+        mesh.calc_loop_triangles()
+        # Even 0.0 and 0 need four and two bytes per value with separators.
+        # Avoid expanding an already oversized mesh into Python lists.
+        if 12 * len(mesh.vertices) + 6 * len(mesh.loop_triangles) > limit:
+            raise ValueError("Evaluated mesh exceeds the reference document budget")
+        positions = [value * scale for v in mesh.vertices for value in _position(v.co)]
+        triangles = [index for face in mesh.loop_triangles for index in face.vertices]
+        if not triangles or not all(map(math.isfinite, world)) or not all(map(math.isfinite, positions)):
+            raise ValueError("Missing or invalid evaluated geometry")
+        return dict(world=world, positions=positions, triangles=triangles)
+    finally:
+        evaluated.to_mesh_clear()
+
+
+def reference_rows(context, limit=8 << 20, tracked=None):
+    """Partial inventory for an opted-in paired scene. Never infer deletion from omissions."""
+    scene = context.scene
+    graph = context.evaluated_depsgraph_get()
+    units = scene.unit_settings
+    scale = units.scale_length if units.system != "NONE" else 1.0
+    # Blender copies custom properties on duplication. Leave ambiguous IDs
+    # alone until provenance is known, including copies in unloaded scenes.
+    counts = Counter(block[_REFERENCE] for group in (bpy.data.objects, bpy.data.meshes)
+                     for block in group if isinstance(block.get(_REFERENCE), str))
+    # The depsgraph iterator invalidates instance handles on the next step.
+    # Retain only the original source, the outer placement and a matrix copy.
+    collections = {}
+    for inst in graph.object_instances:
+        if not inst.is_instance or not inst.parent or inst.object.type != "MESH":
+            continue
+        root = inst.parent.original
+        if root.instance_type == "COLLECTION" and not root.library and not root.override_library:
+            child = inst.object.original
+            if not _from_live_link(root) and not _from_live_link(child):
+                collections.setdefault(root, []).append((child, inst.matrix_world.copy()))
+    for root, children in collections.items():
+        try:
+            token = _identity(root, counts)
+            world = _matrix(root.evaluated_get(graph).matrix_world, scale)
+            if not all(map(math.isfinite, world)):
+                continue
+            parts = []
+            remaining = limit
+            for index, (child, matrix) in enumerate(children):
+                row = _evaluated(child, graph, scale, remaining)
+                remaining -= 4 * len(row["positions"]) + 2 * len(row["triangles"])
+                row.update(name=root.name, object=token, component="part%d" % index,
+                           group=token, groupCount=len(children), groupWorld=world,
+                           world=_matrix(matrix, scale), asset="mesh_%s_%d" % (token, index),
+                           layers=[layer.name for layer in scene.view_layers if root.name in layer.objects],
+                           collections=[col.name for col in root.users_collection], visible=root.visible_get())
+                parts.append(row)
+        except (RuntimeError, ReferenceError, TypeError, ValueError):
+            continue
+        if tracked is not None and (token in tracked or len(tracked) < 65536):
+            tracked[token] = (root, root.session_uid, token)
+        yield from parts
+    for obj in context.view_layer.objects:
+        if obj.type != "MESH" or obj.mode != "OBJECT" or _from_live_link(obj):
+            continue
+        if any(block.library or block.override_library for block in (obj, obj.data)):
+            continue
+        try:
+            row = _evaluated(obj, graph, scale, limit)
+            placement = _identity(obj, counts)
+            asset = _identity(obj.data, counts)
+            # Object modifiers can give linked placements different evaluated shapes.
+            row.update(name=obj.name, object=placement, component="mesh", asset="mesh_" + asset,
+                       layers=[layer.name for layer in scene.view_layers if obj.name in layer.objects],
+                       collections=[col.name for col in obj.users_collection], visible=obj.visible_get())
+            if obj.modifiers:
+                row["asset"] += "_" + placement
+        except (RuntimeError, ReferenceError, TypeError, ValueError):
+            continue
+        if tracked is not None and (placement in tracked or len(tracked) < 65536):
+            tracked[placement] = (obj, obj.session_uid, row["asset"])
+        yield row
 
 
 def light_fields(obj):

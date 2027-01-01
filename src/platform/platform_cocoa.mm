@@ -379,6 +379,11 @@ void get_window_rect(Window *w, int &x, int &y, int &width, int &height) {
   width = (int)c.size.width, height = (int)c.size.height;
 }
 
+bool hub_maximized(Window *w) { return [w->window isZoomed]; }
+void hub_maximize(Window *w, bool on) {
+  if (hub_maximized(w) != on) [w->window zoom:nil];
+}
+
 void set_fullscreen(Window *w, bool on) {
   const bool now = ([w->window styleMask] & NSWindowStyleMaskFullScreen) != 0;
   if (now != on) [w->window toggleFullScreen:nil];

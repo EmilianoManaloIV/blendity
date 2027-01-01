@@ -3222,6 +3222,82 @@ void tests_round830() {
 }  // namespace
 
 void run_blockout_piece_modifiers_tests() {
+  test("1623 Removing the path keeps five straight Blockout copies and Undo restores the bend", [] {
+    Editor ed;
+    ed.init_headless(640, 400);
+    for (const char *cmd : {"create Curve: Circle", "scale 3 3 3", "select Main Camera", "blockout add box 1 1 1",
+                            "blockout wait", "select Box", "component ArrayModifier", "set ArrayModifier.Count 5",
+                            "set ArrayModifier.RelativeOffset 1.6 0 0"}) {
+      ed.command(cmd);
+      if (std::string(cmd) == "blockout wait") r514_settle(ed);
+    }
+    auto *piece = ed.scene().find_by_name("Box");
+    CHECK(piece && piece->parent);
+    if (!piece || !piece->parent) return;
+    auto *owner = piece->parent;
+    r514e_land(ed, *owner);
+    CHECK(r514_mesh(*owner) && r514_mesh(*owner)->positions.size() == 40);
+    if (!r514_mesh(*owner)) return;
+    const Mesh straight = *r514_mesh(*owner);
+
+    ed.command("component CurveModifier");
+    ed.command("set CurveModifier.Object BezierCircle");
+    r514e_land(ed, *owner);
+    CHECK(r514_mesh(*owner) && !r830_same_points(*r514_mesh(*owner), straight));
+    if (!r514_mesh(*owner)) return;
+    const Mesh bent = *r514_mesh(*owner);
+    ed.command("select BezierCircle");
+    ed.command("delete");
+    ed.command("blockout wait");
+    piece = ed.scene().find_by_name("Box");
+    CHECK(piece && piece->get<CurveModifier>() && !piece->get<CurveModifier>()->enabled);
+    if (!piece || !piece->parent) return;
+    CHECK(piece->get<ArrayModifier>() && piece->get<ArrayModifier>()->count == 5);
+    owner = piece->parent;
+    r514e_land(ed, *owner);
+    CHECK(owner->get<Blockout>() && owner->get<Blockout>()->state.status.refusal.empty());
+    CHECK(r514_mesh(*owner) && r514_mesh(*owner)->positions.size() == 40);
+    CHECK(r514_mesh(*owner) && r830_same_points(*r514_mesh(*owner), straight));
+    auto *bend = piece->get<CurveModifier>();
+    CHECK(bend && bend->object == "BezierCircle" && !bend->show_in_render);
+    CHECK(!ed.scene().find_by_name("BezierCircle"));
+    const std::string path = fs::join(test_dir(), "r1623_straight.scene");
+    const bool saved = save_scene(ed.scene(), path);
+    CHECK(saved);
+    ed.command("undo");
+    ed.command("blockout wait");
+    piece = ed.scene().find_by_name("Box");
+    CHECK(piece && piece->get<CurveModifier>() && piece->get<CurveModifier>()->enabled);
+    CHECK(ed.scene().find_by_name("BezierCircle") != nullptr);
+    if (piece && piece->parent) {
+      bend = piece->get<CurveModifier>();
+      CHECK(bend && bend->object == "BezierCircle" && bend->show_in_render);
+      r514e_land(ed, *piece->parent);
+      const Mesh *restored = r514_mesh(*piece->parent);
+      CHECK(restored && r830_same_points(*restored, bent));
+    }
+
+    if (!saved) return;
+    Editor fresh;
+    fresh.init_headless(640, 400);
+    CHECK(fresh.open_scene_for_test(path));
+    GameObject *loaded = nullptr;
+    for (int i = 0; i < 400 && !loaded; ++i) {
+      fresh.step_frame_headless();
+      loaded = fresh.scene().find_by_name("Box");
+    }
+    fs::remove_file(path);
+    CHECK(loaded && loaded->parent && !fresh.scene().find_by_name("BezierCircle"));
+    if (!loaded || !loaded->parent) return;
+    bend = loaded->get<CurveModifier>();
+    CHECK(bend && bend->object == "BezierCircle" && !bend->enabled && !bend->show_in_render);
+    auto *array = loaded->get<ArrayModifier>();
+    CHECK(array && array->count == 5 && array->enabled && array->show_in_render);
+    r514e_land(fresh, *loaded->parent);
+    CHECK(loaded->parent->get<Blockout>() && loaded->parent->get<Blockout>()->state.status.refusal.empty());
+    const Mesh *reopened = r514_mesh(*loaded->parent);
+    CHECK(reopened && reopened->positions.size() == 40 && r830_same_points(*reopened, straight));
+  });
   r514_shapes();
   tests_round514();
   tests_round514_engineer();

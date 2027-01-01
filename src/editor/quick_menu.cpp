@@ -2,12 +2,13 @@
 // The Wheel (task 0230, ADR 0068; the pen quick menu of task 0217 grown): one radial menu for the keyboard, the pen
 // and a finger alike, over any window. Its slices are palette entries (any command the palette lists, by name) or
 // console lines, at most eight a ring; a slice can hold a ring of its own (a nested wheel in the same place). A set
-// of rings per mode - the Scene view's object / edit / sketch / weight paint, a window kind with a set of its own, or
+// of rings per mode - the Scene view's object / edit / sculpt / weight paint, a window kind with a set of its own, or
 // "other" for the rest - each with a default the user edits (right-click a menu row > Add to the Wheel; Preferences >
 // Wheel; the console's `wheel`), saved in the preferences.
 // Opened by the keymap's `menu.wheel` (Space), the pen's side button clicked, or the pen or a finger held still half
 // a second; chosen by a flick and lift, a tap, the keys 1-8 or the first letters typed; Shift+tap keeps it open.
 #include "editor.h"
+#include "retired_windows.h"
 
 #include <algorithm>
 #include <cctype>
@@ -66,57 +67,6 @@ const std::vector<std::pair<const char *, std::vector<DefaultSlice>>> &default_s
           {"Loop Cut", "Loop Cut", {}},
           {"Redo", "Redo", {}},
           {"Add to Selection", "", {}}}}}},
-      {"sketch",
-       {{"Ruler", "sketchguide ruler", {}},
-        {"Ellipse", "sketchguide ellipse", {}},
-        {"3-Point", "sketchguide perspective 3", {}},
-        {"Symmetry", "sketchguide symmetry x", {}},
-        {"No Guide", "sketchguide off", {}},
-        {"Undo", "Undo", {}},
-        {"More", "",
-         {{"Build Box", "sketchbuild box", {}},
-          {"Layers", "Layers Window", {}},
-          {"New Layer", "sketch layer add", {}},
-          {"Merge Down", "sketch layer merge", {}},
-          {"Place in 3D", "sketch place 3d", {}},
-          {"Flat", "sketch place flat", {}},
-          {"Redo", "Redo", {}},
-          {"Palette", "Command Palette", {}}}},
-        {"Stop Sketching", "sketch off", {}}}},
-      {"draw",  // (round 321: the Draw tab's own - SketchBook's marking menu: brushes, guides, the pad's view)
-       {{"Pencil", "sketch brush Pencil", {}},
-        {"Inker", "sketch brush Inker", {}},
-        {"Marker", "sketch brush Marker", {}},
-        {"Eraser", "sketch brush Eraser", {}},
-        {"Ruler", "sketchguide ruler", {}},
-        {"Fit", "draw view fit", {}},
-        {"Hide Tools", "draw tools toggle", {}},
-        {"More", "",
-         {{"Pen", "sketch brush Pen", {}},
-          {"Felt Pen", "sketch brush Felt Pen", {}},
-          {"Airbrush", "sketch brush Airbrush", {}},
-          {"Stroke Eraser", "sketch brush Stroke Eraser", {}},
-          {"Ellipse", "sketchguide ellipse", {}},
-          {"No Guide", "sketchguide off", {}},
-          {"Flip Canvas", "draw view flip", {}},
-          {"Undo", "Undo", {}}}}}},
-      {"layers",  // (task 0234: a pen held on a row - the press picked the layer)
-       {{"New", "sketch layer add", {}},
-        {"Duplicate", "sketch layer duplicate", {}},
-        {"Merge Down", "sketch layer merge", {}},
-        {"Delete", "sketch layer delete", {}},
-        {"Hide / Show", "sketch layer toggle", {}},
-        {"Lock / Unlock", "sketch layer lock toggle", {}},
-        {"Blend", "",
-         {{"Normal", "sketch layer blend normal", {}},
-          {"Multiply", "sketch layer blend multiply", {}},
-          {"Screen", "sketch layer blend screen", {}},
-          {"Overlay", "sketch layer blend overlay", {}},
-          {"Solo", "sketch layer solo", {}},
-          {"All", "sketch layer unsolo", {}},
-          {"Group", "sketch layer group", {}},
-          {"Flatten", "sketch layer flatten", {}}}},
-        {"Undo", "Undo", {}}}},
       {"sculpt",  // (task 0236; the brush set and symmetry rings: task 0237)
        {{"Draw", "sculpt brush draw", {}},
         {"Smooth", "sculpt brush smooth", {}},
@@ -255,6 +205,14 @@ bool same_set(const std::vector<Editor::WheelSlice> &a, const std::vector<Editor
   return true;
 }
 
+bool retired_wheel_mode(const std::string &mode) {
+  return mode == "sketch" || mode == "draw" || mode == "layers";
+}
+
+bool retired_wheel_entry(const std::string &entry) {
+  return retired_drawing_command(entry) || retired_drawing_window_command(entry) || retired_board_command(entry);
+}
+
 Editor::WheelSlice parse_slice(const std::string &text) {
   if (to_lower(text) == "add to selection") return {"Add to Selection", "", false, {}};
   const size_t eq = text.find('=');
@@ -302,7 +260,7 @@ std::vector<std::string> Editor::wheel_set_labels_for_test(const char *set) {
   return out;
 }
 
-/* The preferences' separators inside a label or an entry are written as %XX (`sketchguide perspective 3` has none; a
+/* The preferences' separators inside a label or an entry are written as %XX (`draw circle 32` has none; a
  * console line with `=` or `;` keeps them). Shared with the panels and the user actions (task 0231). */
 std::string pref_escape(const std::string &s) {
   std::string out;
@@ -331,9 +289,10 @@ std::string pref_unescape(const std::string &s) {
 const std::vector<std::string> &Editor::wheel_modes() {
   static std::vector<std::string> modes;
   if (modes.empty()) {
-    for (const char *m : {"object", "edit", "sketch", "sculpt", "weight paint"}) modes.push_back(m);
+    for (const char *m : {"object", "edit", "sculpt", "weight paint"}) modes.push_back(m);
     for (int k = 0; k < (int)WindowKind::Count; k++)
-      if ((WindowKind)k != WindowKind::Scene) modes.push_back(to_lower(window_title((WindowKind)k)));
+      if ((WindowKind)k != WindowKind::Scene && !retired_window((WindowKind)k))
+        modes.push_back(to_lower(window_title((WindowKind)k)));
     modes.push_back("other");
   }
   return modes;
@@ -374,7 +333,6 @@ std::string Editor::wheel_mode_at(int x, int y) {
     return wheel_has_own_set(kind) ? kind : "other";
   }
   if (edit_mode_) return "edit";
-  if (sketch_.active && sketch_in_world()) return "sketch";
   if (sculpt_) return "sculpt";  // (task 0236)
   if (weight_paint_) return "weight paint";
   if (vertex_paint_) return "vertex paint";  // (task 0525)
@@ -604,17 +562,14 @@ void Editor::wheel_frame() {
   if (qm_.open) ui_.overlay([this] { quick_menu_draw(); });
 }
 
-/* What stops a held press from becoming the wheel: a widget being pressed, a running operator, a sketching pen, or
+/* What stops a held press from becoming the wheel: a widget being pressed, a running operator, or
  * a drag that is more than a press waiting (a box select or a finger's orbit that hasn't moved may still become
  * one). */
 bool Editor::wheel_hold_busy() {
   const auto &in = ui_.in;
   if (ui_.any_active() || modal_.active || xf_.active || pp_.active || sculpt_stroking_ || sculpt_gesture_) return true;  // (task 0236: a stroke under way; 0238: a Ctrl gesture)
   const WindowKind under = wheel_window_at(hold_x_, hold_y_);
-  if (sketch_.active && sketch_in_world() && under == WindowKind::Game) return true;  // (task 0233: the pen draws there too)
-  if (sketch_.active && under == WindowKind::Draw) return !pad_hold_opens_wheel();  // (round 321: a pen held still on the pad)
   if (under != WindowKind::Scene) return false;
-  if (sketch_.active && sketch_in_world()) return true;
   const bool finger_still = in.touch && drag_button_ == 0 && (drag_ == Drag::Orbit || drag_ == Drag::Pan || finger_orbit_);
   return !(drag_ == Drag::None || drag_ == Drag::Box || finger_still);
 }
@@ -649,10 +604,6 @@ void Editor::wheel_take_press() {
   finger_orbit_ = false;
   hier_drag_ = 0, hier_dragging_ = false, hier_pending_select_ = 0;
   wp_abort_stroke();
-  if (sketch_.stroking && sketch_.view_kind == 2) {  // (round 321: the pad's dot under the held pen isn't drawn)
-    sketch_.stroking = false;
-    sketch_.pen.clear(), sketch_.pressure.clear();
-  }
   edit_brush_stroke_ = false;
   uv_drag_ = UvDrag::None;
   bone_drag_ = BoneDrag{};
@@ -725,22 +676,28 @@ std::string Editor::wheel_set_text(const std::string &mode) {
 void Editor::load_wheel_pref(const std::string &v) {
   const size_t bar = v.find('|');
   if (bar == std::string::npos) return;
+  const std::string mode = to_lower(v.substr(0, bar));
+  if (retired_wheel_mode(mode)) return;
   std::vector<WheelSlice> set;
   for (const std::string &item : split_list(v.substr(bar + 1), ';')) {
     if (item.empty()) continue;
     if (item[0] != '>') {
-      set.push_back(parse_slice(item));
+      WheelSlice slice = parse_slice(item);
+      if (!retired_wheel_entry(slice.entry)) set.push_back(slice);
       continue;
     }
     const size_t colon = item.find(':');
     WheelSlice ring{pref_unescape(item.substr(1, colon == std::string::npos ? std::string::npos : colon - 1)), "", true, {}};
-    if (colon != std::string::npos)
-      for (const std::string &s : split_list(item.substr(colon + 1), ','))
-        if (!s.empty()) ring.ring.push_back(parse_slice(s));
-    set.push_back(ring);
+    if (colon == std::string::npos) continue;
+    for (const std::string &s : split_list(item.substr(colon + 1), ',')) {
+      if (s.empty()) continue;
+      WheelSlice slice = parse_slice(s);
+      if (!retired_wheel_entry(slice.entry)) ring.ring.push_back(slice);
+    }
+    if (!ring.ring.empty()) set.push_back(ring);
   }
   cap_slices(set);
-  wheel_sets_[to_lower(v.substr(0, bar))] = set;
+  if (!set.empty() || bar + 1 == v.size()) wheel_sets_[mode] = set;
 }
 
 std::string Editor::wheel_prefs_text() {
@@ -767,6 +724,7 @@ std::vector<Editor::WheelSlice> *Editor::wheel_edit_ring(const std::string &mode
 /* A slice onto a mode's set (or into one of its rings): a palette entry by name, or a console line; the label given or
  * the entry's own. Refused past eight. */
 bool Editor::wheel_add(const std::string &mode, const std::string &entry, const std::string &label_in, const std::string &ring_name) {
+  if (retired_wheel_mode(to_lower(mode)) || retired_wheel_entry(entry)) return Log::warn("Wheel: 2D drawing is retired"), false;
   std::vector<WheelSlice> *ring = wheel_edit_ring(mode, ring_name);
   if (!ring) return false;
   if ((int)ring->size() >= kMaxSlices) {
@@ -918,6 +876,7 @@ void Editor::wheel_command(const std::vector<std::string> &t, const std::string 
     if (!quick_menu_pick(words_from(line, 2))) Log::warn("wheel: no slice named that");
     return;
   }
+  if (retired_wheel_mode(to_lower(arg(2, "")))) return Log::warn("Wheel: 2D drawing is retired");
   if (v == "list") {
     if (t.size() > 2) wheel_mode_arg(t, line, 2, mode);
     else mode = qm_.open ? qm_.mode : wheel_mode_at(ui_.in.mx, ui_.in.my);

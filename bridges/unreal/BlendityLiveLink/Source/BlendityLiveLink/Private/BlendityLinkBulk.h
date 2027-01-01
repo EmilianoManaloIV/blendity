@@ -52,6 +52,7 @@ struct FBlendityBulk
 	TMap<FString, TStrongObjectPtr<UMaterialInstanceDynamic>> Materials;
 	TMap<uint64, TSharedPtr<FPage>> Pages;
 	TMap<int64, FChart> Charts;
+	std::string AtlasContent;
 	uint64 AssetRevision = 0, AtlasRevision = 0, LastHandle = 0;
 
 	void InvalidateGeometry(int64 Owner);
@@ -59,7 +60,7 @@ struct FBlendityBulk
 	void Restore(FBlendityLinkApplier& Link, int64 Owner);
 	void Consume(FBlendityLinkApplier& Link, const blendity_link::Message& M);
 	bool AssetsDelta(FBlendityLinkApplier& Link, int64 Owner, const FJson& Body);
-	bool AtlasDelta(FBlendityLinkApplier& Link, const FJson& Body, const uint8* Data, size_t Size);
+	bool AtlasDelta(FBlendityLinkApplier& Link, const FJson& Body, const uint8* Data, size_t Size, bool Replay = false);
 	static bool SameChartAttributes(const blendity_link::GlbMesh& G, const blendity_link::GlbMesh& Other);
 	static bool Matches(const blendity_link::GlbMesh& G, const blendity_link::GlbMesh& Other);
 	bool Current(FBlendityLinkApplier& Link, int64 Owner) const;

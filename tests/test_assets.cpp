@@ -11,6 +11,8 @@
 #include "../src/render/video_decode.h"
 #include "../src/render/video_encode.h"
 #include "../src/core/json.h"
+#include "../src/core/project_files.h"
+#include "../src/core/hub_recovery.h"
 #include "../src/scene/budget.h"
 #include "../src/scene/import_splat.h"
 #include "../src/scene/visemes.h"
@@ -565,6 +567,33 @@ static void round49_tests() {
   });
 }
 
+// The Textures window records even clipped rows. Scroll the settings pane below the thumbnails
+// and read the target again after each wheel event, as the font can change how many rows fit.
+static Recti r50_texture_rect(Editor &ed, const std::string &key) {
+  for (int tries = 0; tries < 80; tries++) {
+    Recti f = ed.texture_ui_rect_for_test(key);
+    if (f.empty()) ed.button_rect_for_test(key, f);
+    const Recti w = ed.window_rect_for_test(WindowKind::Textures);
+    const Recti preview = ed.texture_ui_rect_for_test("preview");
+    if (f.empty() || preview.empty()) {
+      ed.step_frame_headless();
+      continue;
+    }
+    const int top = preview.y - ed.ui_for_test().px(6);
+    if (f.y >= top && f.bottom() <= w.bottom()) return f;
+    if (tries == 0)
+      std::printf("    '%s' at y=%d..%d, scrolling settings pane y=%d..%d\n", key.c_str(), f.y, f.bottom(), top, w.bottom());
+    const int x = f.x + f.w / 2, y = (top + w.bottom()) / 2;
+    auto wheel = r34_mouse(R34ET::Wheel, x, y);
+    wheel.wheel_y = f.y < top ? 1.0f : -1.0f;
+    ed.step_frame_headless({r34_mouse(R34ET::MouseMove, x, y)});
+    ed.step_frame_headless({wheel});
+    ed.step_frame_headless();
+  }
+  std::printf("    '%s' never came into view\n", key.c_str());
+  return {};
+}
+
 static void round50_tests() {
   test("textures window: `window Textures` opens it beside the Materials window (the Scene view stays visible), and a layout holding it reads back", [] {
     Editor ed;
@@ -656,31 +685,7 @@ static void round50_tests() {
     CHECK(t && t->layers.size() == 1);
     if (!t) return;
     r34_steps(ed, 3);
-    /* A row's rect scrolled into the window (the stack's rows run past the pane since a layer shows its Name, its
-     * channels and its mask's Add Effect row, task 0244): the wheel over the pane until it is inside. */
-    auto tex_rect = [&](const std::string &key) {
-      const Recti w = ed.window_rect_for_test(WindowKind::Textures);
-      for (int tries = 0; tries < 80; tries++) {
-        const Recti f = ed.texture_ui_rect_for_test(key);
-        if (f.w <= 0) {
-          r34_steps(ed, 1);
-          continue;
-        }
-        if (f.y >= w.y && f.y + f.h <= w.bottom()) return f;
-        platform::Event mv, wheel;
-        mv.type = platform::EventType::MouseMove;
-        wheel.type = platform::EventType::Wheel;
-        mv.x = wheel.x = f.x + f.w / 2;
-        mv.y = wheel.y = w.bottom() - ed.ui_for_test().px(30);
-        wheel.wheel_y = f.y > w.bottom() ? -3.0f : 3.0f;
-        ed.step_frame_headless({mv});
-        ed.step_frame_headless({wheel});
-        ed.step_frame_headless();
-      }
-      std::printf("    '%s' never came into view\n", key.c_str());
-      return Recti{0, 0, 0, 0};
-    };
-    const Recti ab = tex_rect("add_layer");
+    const Recti ab = r50_texture_rect(ed, "add_layer");
     CHECK(ab.w > 0);
     if (ab.w <= 0) return;
     r34_click(ed, ab.x + ab.w / 2, ab.y + ab.h / 2);
@@ -693,7 +698,7 @@ static void round50_tests() {
     r34_click(ed, blur.x + blur.w / 2, blur.y + blur.h / 2);
     r34_steps(ed, 2);
     CHECK(t->layers.size() == 2 && std::string(t->layers[1]->type_name()) == "Blur");
-    const Recti mr = tex_rect("layer1");
+    const Recti mr = r50_texture_rect(ed, "layer1");
     CHECK(mr.w > 0);
     r34_click(ed, mr.x + mr.w / 2, mr.y + mr.h / 2);
     r34_steps(ed, 2);
@@ -707,7 +712,7 @@ static void round50_tests() {
       ed.step_frame_headless({r34_mouse(R34ET::MouseMove, wheel.x, wheel.y)});
       ed.step_frame_headless({wheel});
     }
-    const Recti cb = tex_rect("layer_enabled0");
+    const Recti cb = r50_texture_rect(ed, "layer_enabled0");
     r34_click(ed, cb.x + cb.w / 2, cb.y + cb.h / 2);
     r34_steps(ed, 2);
     CHECK(!t->layers[0]->enabled);
@@ -727,7 +732,7 @@ static void round50_tests() {
     const Recti tw = ed.texture_ui_rect_for_test("preview");  // the preview pane (the fields keep focus highlights)
     const std::vector<uint32_t> before = r34_crop(ed, tw);
     const uint64_t h0 = t->hash();
-    const Recti f = ed.texture_ui_rect_for_test("field:L0 Rows");
+    const Recti f = r50_texture_rect(ed, "field:L0 Rows");
     CHECK(f.w > 0);
     if (f.w <= 0) return;
     /* Type 3 into the int field: a click, select all, the digit, Enter. */
@@ -795,13 +800,13 @@ static void round50_tests() {
     t->touch();
     r34_steps(ed, 3);
     CHECK(ed.texture_preview_size_for_test() == 1024);
-    /* A drag on the Scale field's label (a float's drag label changes it while the mouse moves): Noise's Scale is
-     * the row just above its Detail field, whose rect the window records. */
-    const ui::Context &u = ed.ui_for_test();
-    const Recti row = ed.texture_ui_rect_for_test("field:L0 Detail");
-    CHECK(row.w > 0);
-    if (row.w <= 0) return;
-    const int lx = row.x - u.px(60), ly = row.y - u.row_h() / 2;
+    ed.record_buttons_for_test(true);
+    ed.step_frame_headless();
+    const Recti label = r50_texture_rect(ed, "label:L0 Scale");
+    CHECK(ed.texture_ui_rect_for_test("field:L0 Detail").w > 0);
+    CHECK(!label.empty());
+    if (label.empty()) return;
+    const int lx = label.x + label.w / 2, ly = label.y + label.h / 2;
     ed.step_frame_headless({r34_mouse(R34ET::MouseMove, lx, ly)});
     ed.step_frame_headless({r34_mouse(R34ET::MouseDown, lx, ly)});
     ed.step_frame_headless({r34_mouse(R34ET::MouseMove, lx + 30, ly)});
@@ -1225,11 +1230,13 @@ static void round53_tests() {
     r34_steps(ed, 3);
     CHECK(m->textures().base && m->textures().base->width == 1024);
     CHECK(m->textures().live[0] != nullptr);
-    const ui::Context &u = ed.ui_for_test();
-    const Recti row = ed.texture_ui_rect_for_test("field:L0 Detail");
-    CHECK(row.w > 0);
-    if (row.w <= 0) return;
-    const int lx = row.x - u.px(60), ly = row.y - u.row_h() / 2;
+    ed.record_buttons_for_test(true);
+    ed.step_frame_headless();
+    const Recti label = r50_texture_rect(ed, "label:L0 Scale");
+    CHECK(ed.texture_ui_rect_for_test("field:L0 Detail").w > 0);
+    CHECK(!label.empty());
+    if (label.empty()) return;
+    const int lx = label.x + label.w / 2, ly = label.y + label.h / 2;
     ed.step_frame_headless({r34_mouse(R34ET::MouseMove, lx, ly)});
     ed.step_frame_headless({r34_mouse(R34ET::MouseDown, lx, ly)});
     ed.step_frame_headless({r34_mouse(R34ET::MouseMove, lx + 30, ly)});
@@ -8288,7 +8295,15 @@ static void tests_round391() {
     CHECK(cut && undone && rippled);
     /* A paper by its name. */
     const std::string paper = strprintf("R391Card%u", (unsigned)(std::rand() % 100000));  // (one word: the console's name)
-    ed.command("paper new " + paper);
+    const std::string papers = fs::join(ed.assets_dir_for_test(), "Papers");
+    fs::make_dirs(papers);
+    const std::string paper_file = fs::join(papers, paper + ".paper");
+    const std::string saved = save_paper_text(Sketch{}, 1.0f, 0xFF123456u);
+    if (fs::exists(paper_file)) {
+      CHECK(false);  // (a fixture must never overwrite an existing file)
+      return;
+    }
+    CHECK(fs::write_file(paper_file, saved));
     ed.command("seq paper " + paper + " 1 0 24");
     s = ed.seq_for_test_sequence();
     const SeqInstance *p = s ? s->find(paper) : nullptr;
@@ -8296,7 +8311,11 @@ static void tests_round391() {
     CHECK(p && p->kind == (int)SeqKind::Paper && fs::extension(p->media) == ".paper");
     ed.command("seq key " + paper + " blur 0 1");  // (refused: no such channel)
     CHECK(!p || s->find(paper)->keys.empty());
-    ed.command("paper delete");
+    ed.composite_render_card_for_test(frame, 10.0f);
+    CHECK(frame.pixels[4 * 8 + 4] == 0xFF123456u);
+    std::string after;
+    CHECK(fs::read_file(paper_file, after) && after == saved);
+    fs::remove_file(paper_file);
     fs::remove_file(a), fs::remove_file(b);
   });
   test("footage and export presets (round 391): three colored frames encoded and read back in order, a seek back; footage on the timeline shows the frame under the playhead; ProRes in a .mov, VRChat's at most 1080 lines; FFmpeg's arguments for each; without FFmpeg the footage refused", [] {
@@ -18271,4 +18290,205 @@ void run_assets_tests() {
     CHECK(result.nodes.size() == 1 && result.nodes[0].mesh && result.nodes[0].mesh->face_count() == 1 && result.nodes[0].mesh->has_uvs());
   });
   tests_round1322();
+  test("1557: adding a Collider to a Plane gives a flush walking surface and respects a manual thickness", [] {
+    Editor ed;
+    ed.init_headless(1200, 900);
+    ed.command("create Plane");
+    GameObject *floor = ed.active_object_for_test();
+    CHECK(floor && floor->evaluated_mesh());
+    if (!floor || !floor->evaluated_mesh()) return;
+    ed.command("component Collider");
+    for (int i = 0; i < 2; ++i) ed.step_frame_headless();
+    auto *box = floor->get<ColliderComponent>();
+    CHECK(box && !box->fit && box->shape == (int)ColliderShape::Box);
+    if (!box) return;
+    const AABB bounds = floor->evaluated_mesh()->bounds();
+    CHECK(box->size.x == bounds.max.x - bounds.min.x && box->size.z == bounds.max.z - bounds.min.z);
+    CHECK(box->size.y >= 0.002f && box->center.y + box->size.y * 0.5f == bounds.max.y);
+    box->size.y = 0.2f;
+    box->center.y = bounds.max.y - 0.1f;
+    ed.step_frame_headless();
+    CHECK(box->size.y == 0.2f && box->center.y == bounds.max.y - 0.1f);
+  });
+  test("1557: Fit to Mesh stays flush on an elevated floor and keeps solid and other shapes accurate", [] {
+    ColliderComponent box;
+    auto floor = primitives::plane(10.0f, 1);
+    for (Vec3 &p : floor->positions) p.y = 3.5f;
+    fit_collider(box, *floor);
+    const Vec3 size = box.size, center = box.center;
+    CHECK(size.y >= 0.002f && center.y + size.y * 0.5f == 3.5f);
+    fit_collider(box, *floor);
+    CHECK(box.size == size && box.center == center);
+    fit_collider(box, *primitives::cube(2.0f));
+    CHECK(box.size == Vec3(2.0f) && box.center == Vec3(0.0f));
+    box.shape = (int)ColliderShape::Mesh;
+    fit_collider(box, *floor);
+    CHECK(box.size.y == 0 && box.center.y == 3.5f);
+  });
+  test("1557: invalid floors cannot overwrite box dimensions", [] {
+    ColliderComponent box;
+    box.size = {4, 1, 2};
+    box.center = {1, 2, 3};
+    auto floor = primitives::plane(10.0f, 1);
+    floor->positions[0].y = std::numeric_limits<float>::quiet_NaN();
+    fit_collider(box, *floor);
+    CHECK(box.size == Vec3(4, 1, 2) && box.center == Vec3(1, 2, 3));
+    floor->positions[0].y = 0;
+    floor->corner_verts[0] = uint32_t(floor->positions.size());
+    fit_collider(box, *floor);
+    CHECK(box.size == Vec3(4, 1, 2) && box.center == Vec3(1, 2, 3));
+    floor->corner_verts[0] = floor->corner_verts[1];
+    for (Vec3 &p : floor->positions) p.z = p.x;
+    fit_collider(box, *floor);
+    CHECK(box.size == Vec3(4, 1, 2) && box.center == Vec3(1, 2, 3));
+    Mesh distant;
+    distant.positions = {{2e38f, 0, 0}, {3e38f, 1, 1}};
+    fit_collider(box, distant);
+    CHECK(std::isfinite(box.center.x) && box.center.x > 2e38f && box.center.x < 3e38f);
+  });
+  test("1589 Windows project files open and remember the last scene in the editor and Hub", [] {
+    namespace disk = std::filesystem;
+    const auto folder = fs::join(test_dir(), "windows-project-" + std::to_string(test_run_stamp()));
+    std::string error, unavailable, bytes;
+    CHECK(project_files::create(folder, error));
+    const auto root = disk::canonical(disk::u8path(folder));
+    const auto project = root.generic_u8string();
+    const auto file = project + "/Blendity.project";
+    const auto first = project + "/Assets/Scenes/First Room.scene";
+    const auto second = project + "/Assets/Scenes/Second.scene";
+    CHECK(fs::write_file(first, "blendity_scene 1\nscene \"Room\"\n"));
+    CHECK(fs::write_file(second, "blendity_scene 1\nscene \"Second\"\n"));
+    CHECK(fs::write_file(file, "Blendity Project 1\r\n"));
+    CHECK(hub_recovery::project_root(root));
+    CHECK(project_files::entry(project, &unavailable).empty() && unavailable.empty());
+    CHECK(project_files::remember(project, first, error));
+    const std::string windows = "Blendity Project 1\r\nAssets/Scenes/First Room.scene\r\n";
+    CHECK(fs::write_file(file, windows));
+    CHECK(hub_recovery::project_root(root));
+    CHECK(project_files::entry(project, &unavailable) == first && unavailable.empty());
+    CHECK(project_files::remember(project, first, error));
+    CHECK(fs::read_file(file, bytes) && bytes == windows);
+    CHECK(project_files::remember(project, second, error));
+    CHECK(fs::read_file(file, bytes) && bytes == "Blendity Project 1\nAssets/Scenes/Second.scene\n");
+    CHECK(project_files::entry(project) == second);
+
+    CHECK(fs::write_file(file, "Blendity Project 1\r\nAssets/Scenes/Missing.scene\r\n"));
+    CHECK(hub_recovery::project_root(root));
+    CHECK(project_files::entry(project, &unavailable).empty() && unavailable == "Assets/Scenes/Missing.scene");
+    CHECK(project_files::remember(project, first, error));
+  });
+  test("1589 Windows project files reject damaged headers and unsafe scene paths without rewriting them", [] {
+    namespace disk = std::filesystem;
+    const auto folder = fs::join(test_dir(), "invalid-project-" + std::to_string(test_run_stamp()));
+    std::string error, bytes;
+    CHECK(project_files::create(folder, error));
+    const auto root = disk::canonical(disk::u8path(folder));
+    const auto project = root.generic_u8string();
+    const auto file = project + "/Blendity.project";
+    const auto scene = project + "/Assets/Scenes/Test.scene";
+    CHECK(fs::write_file(scene, "blendity_scene 1\nscene \"Test\"\n"));
+    const std::string header = "Blendity Project 1\r\n";
+    for (const std::string &invalid : std::vector<std::string>{
+             "Blendity Project 2\r\n", "Blendity Project 1\r\r\n",
+             header + "Assets/Scenes/Te\rst.scene\r\n", header + "Assets/Scenes/Test.scene\r",
+             header + "Assets/Scenes/Test.scene\r\n\r\n", header + "Assets/Scenes/Test.scene\r\nextra\r\n",
+             header + "Assets/Scenes\\Test.scene\r\n",
+             header + "Assets/../escape.scene\r\n", header + "Assets/Scenes/Test.scene" + std::string("\0\r\n", 3),
+             header + "Assets/Scenes/Test.scene\r\n" + std::string(4096, 'x')}) {
+      CHECK(fs::write_file(file, invalid));
+      CHECK(!hub_recovery::project_root(root));
+      std::string unavailable;
+      CHECK(project_files::entry(project, &unavailable).empty());
+      if (invalid == header + "Assets/Scenes/Te\rst.scene\r\n") CHECK(!unavailable.empty());
+      CHECK(!project_files::remember(project, scene, error));
+      CHECK(fs::read_file(file, bytes) && bytes == invalid);
+    }
+  });
+  test("1655: Assign to Selection on a Room Hemisphere points to its Blockout parent and preserves surface choices", [] {
+    Editor ed;
+    ed.init_headless(1250, 820);
+    ed.dock_reset_for_test("L(14:0)");
+    auto *parent = ed.scene().create("Blockout");
+    auto *owner = parent->add<Blockout>();
+    auto *room = ed.scene().create("Room Hemisphere", parent);
+    auto *piece = room->add<BlockoutPiece>();
+    piece->room = true;
+    piece->shape = int(blockout::Shape::Sphere);
+    piece->sphere_cut = 90.0f;
+    piece->material[kClassWalls] = "Assets/Materials/Wall.mat";
+    owner->material[kClassFloor] = "Assets/Materials/Floor.mat";
+    ed.select_for_test(room->id, false);
+    ed.mark_changed_for_test("Set up room");
+    ed.record_buttons_for_test(true);
+    auto texture = ed.new_texture_asset_for_test("Bricks");
+    CHECK(texture);
+    if (!texture) return;
+    texture->width = texture->height = 64;
+    texture->touch();
+    r34_steps(ed, 3);
+    CHECK(ed.selected_object() == room && !room->mesh_renderer() && parent->mesh_renderer());
+    const Recti assign = ed.texture_ui_rect_for_test("assign");
+    Recti button;
+    CHECK(ed.button_rect_for_test("Assign to Selection", button) && button == assign);
+    CHECK(!assign.empty());
+    if (assign.empty()) return;
+    const size_t before = ed.undo_depth_for_test();
+    const size_t since = r351_log_now();
+    r34_click(ed, assign.x + assign.w / 2, assign.y + assign.h / 2);
+    r34_steps(ed, 2);
+    CHECK(r351_warned(since, "Select the Blockout parent"));
+    CHECK(ed.undo_depth_for_test() == before);
+    CHECK(piece->material[kClassWalls] == "Assets/Materials/Wall.mat");
+    CHECK(owner->material[kClassFloor] == "Assets/Materials/Floor.mat");
+  });
+
+  test("1686: glTF and GLB keep glass panes see-through and preserve authored opacity", [] {
+    const auto cube = primitives::cube();
+    ExportItem item;
+    item.name = "Pane";
+    item.mesh = cube.get();
+    item.world = Mat4::identity();
+    auto check = [&](const MaterialPtr &material, const char *mode, double opacity) {
+      const Material before = *material;
+      item.materials = {material};
+      std::string bin;
+      const auto gltf = export_gltf({item}, export_defaults((int)ExportFormat::GLTF), false, "pane.bin", &bin);
+      JsonParser parser{gltf.data(), gltf.data() + gltf.size()};
+      const Json text = parser.value();
+      CHECK(parser.ok);
+      const auto glb = export_gltf({item}, export_defaults((int)ExportFormat::GLB), true, "", nullptr);
+      const Json binary = r351_glb_json(glb);
+      for (const Json *root : {&text, &binary}) {
+        const Json &surface = (*root)["materials"][0];
+        const Json &pbr = surface["pbrMetallicRoughness"];
+        const Json &factor = pbr["baseColorFactor"];
+        CHECK_NEAR(pbr["roughnessFactor"].number(-1), std::clamp(before.roughness, 0.0f, 1.0f), 1e-5);
+        CHECK(factor.size() == 4 && factor[3].type == Json::Num);
+        CHECK_NEAR(factor[3].number(), opacity, 1e-5);
+        CHECK(surface["alphaMode"].str == mode);
+        if (before.surface == (int)MaterialSurface::Cutout)
+          CHECK_NEAR(surface["alphaCutoff"].number(), before.alpha_clip, 1e-5);
+        CHECK(surface["extensions"].type == Json::Null);
+      }
+      CHECK(material->surface == before.surface && material->alpha == before.alpha);
+      CHECK(material->roughness == before.roughness && material->base_color == before.base_color);
+    };
+    auto glass = make_material_preset("Glass");
+    check(glass, "BLEND", 0.15);
+    check(make_material_preset("Frosted Glass"), "BLEND", 0.3775);
+    glass->roughness = 1.5f;
+    check(glass, "BLEND", 0.8);
+    glass->roughness = -0.5f;
+    check(glass, "BLEND", 0.15);
+    glass->alpha = 0.25f;
+    check(glass, "BLEND", 0.25);
+    glass->alpha = 0.0f;
+    check(glass, "BLEND", 0.0);
+    auto solid = make_material_preset("Solid");
+    check(solid, "", 1.0);
+    solid->roughness = 2.0f;
+    check(solid, "", 1.0);
+    check(make_material_preset("Cutout"), "MASK", 1.0);
+    check(make_material_preset("Transparent"), "BLEND", 0.4);
+  });
 }

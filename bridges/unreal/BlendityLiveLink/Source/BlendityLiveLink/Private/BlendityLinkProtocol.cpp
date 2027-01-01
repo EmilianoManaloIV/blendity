@@ -190,12 +190,36 @@ struct Parser {
 
 }  // namespace
 
+// A 128-pixel reflection can carry 294912 numbers inline. Only that family
+// shares the producer's larger line budget (a126_probes_1200.cpp).
+static bool large_reflection(const Json &j) {
+  if (j["t"].str != "ll125_lights" || j["feature"].str != "lights" || j["v"].number() != 1 ||
+      j.has("bin") || j.has("revision126")) return false;
+  const auto &body = j["body"];
+  if (body["type"].str != "probe" || body["kind"].number() != 1 || body.has("retire") ||
+      body["owner"].str.empty() || body["owner"].str != j["owner"].str ||
+      body["revision"].str.empty() || body["revision"].str != j["revision"].str) return false;
+  const auto &capture = body["capture"];
+  if (capture["source"].str != "blendity" || capture["format"].str != "cube_rgb" ||
+      capture["revision"].str != body["revision"].str) return false;
+  const double side = capture["size"].number();
+  if (side != 16 && side != 32 && side != 64 && side != 128) return false;
+  const size_t count = 6 * size_t(side) * size_t(side);
+  const auto &data = capture["data"];
+  if (body["resolution"].number() != side || capture["count"].number() != double(count) ||
+      data.size() != count * 3) return false;
+  for (const auto &sample : data.arr)
+    if (sample.type != Json::Num || !std::isfinite(sample.num)) return false;
+  return true;
+}
+
 static bool parse_line(const char *text, size_t len, Json &out, bool &bad_frame) {
   Parser ps{text, text + len};
   out = ps.value(0);
   ps.ws();
   if (out["t"].str == "ll125" || out.has("feature") || out.has("session") || out.has("peer")) {
-    if (!ps.strict || ps.p != ps.e || len > (1u << 20)) ps.ok = false;
+    if (!ps.strict || ps.p != ps.e || len > (4u << 20) ||
+        (len > (1u << 20) && !large_reflection(out))) ps.ok = false;
     if (!ps.ok || (out.has("bin") && (!out["bin"].integer_token || out["bin"].num > (64u << 20))))
       bad_frame = true;
   }

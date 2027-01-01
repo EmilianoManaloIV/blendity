@@ -28,4 +28,7 @@ Result convert(const Bitmap &source, Settings settings = {});
 Result encode_color(const Bitmap &source, const Settings &settings);
 Result encode_exr(const Bitmap &source, const Settings &settings);
 
+// File export only. Negotiated texture transfers still require ZIP FLOAT.
+Result encode_local_uncompressed_exr(const Bitmap &source);
+
 }  // namespace bl::artist126::codec

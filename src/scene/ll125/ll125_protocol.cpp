@@ -103,7 +103,11 @@ bool unique(const Json &j) {
 }
 
 bool parse(const std::string &line, Json &j) {
-  if (line.empty() || line.size() >= 512 || !tokens(line)) return false;
+  return line.size() < 512 && parse_document(line, j);
+}
+
+bool document(const std::string &line, Json &j) {
+  if (line.empty() || !tokens(line)) return false;
   JsonParser p{line.data(), line.data() + line.size()};
   j = p.value();
   p.ws();
@@ -136,6 +140,11 @@ bool features(const std::string &list, Offer &offer) {
     const auto result = std::from_chars(number.data(), end, version);
     if (result.ec != std::errc() || result.ptr != end || version < 1 || version > 65535 ||
         !offer.features.emplace(name, version).second) return false;
+    // A paired Unity hello has room for one compact reflection offer. Keep
+    // explicit versions authoritative and reject duplicate aliases.
+    if (name == "rp" && version == 1)
+      for (const auto *feature : {"lights", "probes", "lighting126"})
+        if (!offer.features.emplace(feature, 1).second) return false;
     if (comma == std::string::npos) return true;
     start = comma + 1;
   }
@@ -151,6 +160,10 @@ bool valid(const Binding &b) {
   return token(b.peer, 64) && token(b.scene, 128, true) && token(b.session, 64);
 }
 }  // namespace
+
+bool parse_document(const std::string &line, Json &j) {
+  return document(line, j);
+}
 
 Offer parse_offer(const std::string &hello) {
   if (hello.empty()) return denied("Waiting for a client hello. Keep legacy sync active.");

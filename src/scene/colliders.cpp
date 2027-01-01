@@ -21,11 +21,43 @@
 
 namespace bl {
 
+namespace {
+bool has_floor_face(const Mesh &m) {
+  if (m.face_offsets.empty() || m.face_offsets.front() || m.face_offsets.back() != m.corner_verts.size())
+    return false;
+  for (auto vertex : m.corner_verts)
+    if (vertex >= m.positions.size()) return false;
+  bool area = false;
+  for (size_t f = 0; f < m.face_count(); ++f) {
+    if (m.face_offsets[f + 1] > m.corner_verts.size() || m.face_offsets[f + 1] < m.face_offsets[f] ||
+        m.face_size(f) < 3) return false;
+    if (!area) area = std::fabs(m.face_normal(f).y) > 0;
+  }
+  return area;
+}
+}  // namespace
+
 void fit_collider(ColliderComponent &c, const Mesh &m) {
-  const AABB b = m.bounds();
+  if (m.positions.empty()) return;
+  AABB b;
+  b.min = b.max = m.positions.front();
+  for (Vec3 p : m.positions) {
+    if (!std::isfinite(p.x) || !std::isfinite(p.y) || !std::isfinite(p.z)) return;
+    b.add(p);
+  }
   if (!b.valid()) return;
-  const Vec3 size = b.max - b.min;
-  c.center = (b.min + b.max) * 0.5f;
+  Vec3 size = b.max - b.min;
+  if (!std::isfinite(std::max({size.x, size.y, size.z}))) return;
+  Vec3 center = b.min + size * 0.5f;
+  if (!std::isfinite(center.x) || !std::isfinite(center.y) || !std::isfinite(center.z)) return;
+  if (c.shape == (int)ColliderShape::Box && size.y == 0 && size.x > 0 && size.z > 0) {
+    if (!has_floor_face(m)) return;
+    // Keep the walking surface flush with the plane, including when it is above the origin.
+    center.y = b.max.y - 0.05f;
+    if (center.y >= b.max.y) return;
+    size.y = 2 * (b.max.y - center.y);
+  }
+  c.center = center;
   c.size = size;
   c.radius = std::max({size.x, size.y, size.z}) * 0.5f;
   if (c.shape == (int)ColliderShape::Capsule) c.radius = std::max(size.x, size.z) * 0.5f;
@@ -192,12 +224,57 @@ struct CutTriangle {
   Vec3 a, b, c;
 };
 constexpr const char *kPartLimitAdvice = "Part limit reached. Raise it or split the mesh. Merging could close an opening.";
+// A thin room with a curved opening can fall entirely between the coarse
+// sample centers. Only a current, generated room can opt into the retry.
+bool generated_gallery(const GameObject &g, const Mesh &m) {
+  const auto *live = g.get<Blockout>();
+  const auto *baked = g.get<BlockoutBaked>();
+  const GameObject *holder = nullptr;
+  if (live && live->state.faces_mesh == &m && live->state.faces_version == m.version)
+    holder = &g;
+  else if (baked && baked->mesh_hash == std::to_string(blockout_mesh_hash(m)))
+    holder = blockout_pieces_holder(g);
+  if (!holder) return false;
+  bool room = false, opening = false;
+  std::vector<const GameObject *> pieces;
+  blockout_piece_objects(*holder, pieces);
+  for (const auto *child : pieces) {
+    const auto *piece = child->get<BlockoutPiece>();
+    room |= piece->is_room();
+    opening |= piece->is_styled_opening();
+  }
+  return room && opening;
+}
+
+// An opening's cap may split a straight edge into two. Its zero-area
+// triangle closes the topology but contributes no crossings to the fit.
+bool edge_subdivision(const CutTriangle &t) {
+  if (t.a == t.b || t.a == t.c || t.b == t.c) return false;
+  for (int i = 0; i < 3; ++i) {
+    const int j = (i + 1) % 3;
+    if ((double(t.b[i]) - t.a[i]) * (double(t.c[j]) - t.a[j]) !=
+        (double(t.b[j]) - t.a[j]) * (double(t.c[i]) - t.a[i])) return false;
+  }
+  return true;
+}
+
+enum class ShellGrid { Standard, Refined };
+
 bool fit_shell(const Mesh &m, const std::vector<size_t> &faces, ColliderFit &fit, std::set<uint64_t> &ids, int64_t &work, std::string &error,
-               bool optimize, bool room_boundary = false) {
+               bool optimize, bool room_boundary = false, const GameObject *retry_owner = nullptr,
+               ShellGrid grid = ShellGrid::Standard) {
   std::vector<Vec3> points;
   std::vector<CutTriangle> tris;
   AABB bounds;
-  bool aligned = true;
+  bool aligned = true, subdivision = false;
+  const bool refined = grid == ShellGrid::Refined;
+  // A refused candidate returns immediately. Cache the successful provenance
+  // check for all subdivisions and the retry, including baked mesh hashing.
+  bool verified_gallery = refined;
+  auto gallery = [&]() {
+    if (!verified_gallery && retry_owner) verified_gallery = generated_gallery(*retry_owner, m);
+    return verified_gallery;
+  };
   for (size_t f : faces) {
     std::vector<uint32_t> local;
     meshops::triangulate_face_local(m, f, local);
@@ -205,7 +282,11 @@ bool fit_shell(const Mesh &m, const std::vector<size_t> &faces, ColliderFit &fit
     for (size_t k = 0; k + 2 < local.size(); k += 3) {
       CutTriangle t{m.positions[v[local[k]]], m.positions[v[local[k + 1]]], m.positions[v[local[k + 2]]]};
       const Vec3 n = cross(t.b - t.a, t.c - t.a);
-      if (!(length_sq(n) > 1e-20f)) return false;
+      if (!(length_sq(n) > 1e-20f)) {
+        if (m.face_size(f) != 3 || !edge_subdivision(t) || !gallery()) return false;
+        subdivision = true;
+        continue;
+      }
       if ((n.x != 0) + (n.y != 0) + (n.z != 0) != 1) aligned = false;
       tris.push_back(t);
     }
@@ -216,6 +297,7 @@ bool fit_shell(const Mesh &m, const std::vector<size_t> &faces, ColliderFit &fit
     }
   }
   const Vec3 span = bounds.max - bounds.min;
+  if (subdivision && (aligned || tris.empty())) return false;
   if (room_boundary && !aligned) {
     error = "Sloped room shells need Advanced Preview or Mesh collision.";
     return false;
@@ -247,7 +329,7 @@ bool fit_shell(const Mesh &m, const std::vector<size_t> &faces, ColliderFit &fit
     return true;
   };
   // Only classify a round shell if the vertices and the face interiors agree.
-  if (!aligned && tris.size() >= 32) {
+  if (!aligned && !subdivision && tris.size() >= 32) {
     const int axis = span.x > span.y && span.x > span.z ? 0 : span.z > span.y ? 2 : 1;
     const float r = span[(axis + 1) % 3] * 0.5f, half = std::max(0.f, span[axis] * 0.5f - r);
     auto radius = [&](Vec3 v) {
@@ -266,10 +348,19 @@ bool fit_shell(const Mesh &m, const std::vector<size_t> &faces, ColliderFit &fit
   int n[3];
   for (int a = 0; a < 3; a++) {
     auto &v = cuts[a];
-    if (aligned) {
+    if (aligned || refined) {
       for (auto p : points) v.push_back(p[a]);
       std::sort(v.begin(), v.end());
-      v.erase(std::unique(v.begin(), v.end()), v.end());
+      if (refined) {
+        // Repeated projections of a single plane can differ by a few ULPs.
+        // Only fold numerical noise, never a distinct narrow opening.
+        size_t count = 1;
+        for (size_t i = 1; i < v.size(); ++i)
+          if (v[i] - v[count - 1] > 1e-5f) v[count++] = v[i];
+        v.resize(count);
+      } else {
+        v.erase(std::unique(v.begin(), v.end()), v.end());
+      }
       if (v.size() < 2 || v.size() > size_t(kCompoundLimit)) return false;
     } else {
       fit.sampled = true;
@@ -278,7 +369,7 @@ bool fit_shell(const Mesh &m, const std::vector<size_t> &faces, ColliderFit &fit
     n[a] = (int)v.size() - 1;
   }
   const int nx = n[0], ny = n[1], nz = n[2];
-  const int64_t row_work = (int64_t)tris.size() + nx;
+  const int64_t row_work = (int64_t)tris.size() + (refined ? 7 : 1) * int64_t(nx);
   if (nx <= 0 || ny <= 0 || nz <= 0 || (int64_t)ny * nz > work / row_work) {
     error = "Fit too complex. Split the mesh first.";
     return false;
@@ -291,7 +382,10 @@ bool fit_shell(const Mesh &m, const std::vector<size_t> &faces, ColliderFit &fit
   for (int z = 0; z < nz; z++)
     for (int y = 0; y < ny; y++) {
       hits.clear();
-      const double py = (double(cuts[1][y]) + cuts[1][y + 1]) * 0.5;
+      // A refined cell's midpoint can coincide with a diagonal across the
+      // opening's reveal. Stay just inside one side of that shared edge.
+      const double py = (double(cuts[1][y]) + cuts[1][y + 1]) * 0.5 +
+                        (refined ? 0.001 * (double(cuts[1][y + 1]) - cuts[1][y]) : 0.0);
       const double pz = (double(cuts[2][z]) + cuts[2][z + 1]) * 0.5;
       // Half-open YZ projection assigns hits on a shared diagonal to exactly one triangle.
       for (auto t : tris) {
@@ -315,7 +409,7 @@ bool fit_shell(const Mesh &m, const std::vector<size_t> &faces, ColliderFit &fit
       std::sort(hits.begin(), hits.end());
       // A closed room has an outer wall and an oppositely oriented inner boundary.
       // Ambiguous crossings must not cancel solid walls by parity.
-      if (room_boundary && !hits.empty()) {
+      if ((room_boundary || refined) && !hits.empty()) {
         if (entrance < 0) entrance = hits.front().second;
         for (size_t i = 0; i < hits.size(); ++i)
           if (hits[i].second != (entrance ^ (int)(i & 1)) || (i && hits[i].first == hits[i - 1].first)) {
@@ -330,6 +424,14 @@ bool fit_shell(const Mesh &m, const std::vector<size_t> &faces, ColliderFit &fit
         cell(x, y, z) = (unsigned char)(k % 2);
       }
     }
+  if (!aligned && retry_owner &&
+      std::none_of(filled.begin(), filled.end(), [](unsigned char v) { return v != 0; }) &&
+      gallery()) {
+    // No part has been emitted. Charge the refined pass to the same remaining
+    // work budget and keep the sampled flag set for its curved boundaries.
+    return fit_shell(m, faces, fit, ids, work, error, optimize, false, nullptr, ShellGrid::Refined);
+  }
+  if (subdivision && !refined) return false;
   // Scan order decides which walls own the corners. Count several exact
   // partitions before emitting any IDs. Keep the historic layout on ties.
   using Order = std::array<int, 3>;
@@ -368,7 +470,7 @@ bool fit_shell(const Mesh &m, const std::vector<size_t> &faces, ColliderFit &fit
     return count;
   };
   const size_t no_stop = filled.size() + 1;
-  if (optimize && aligned && filled.size() > 1 && filled.size() <= 250000) {
+  if (optimize && (aligned || refined) && filled.size() > 1 && filled.size() <= 250000) {
     const auto original = filled;
     size_t fewest = no_stop;
     for (Order order : {best, Order{0, 2, 1}, Order{2, 0, 1}, Order{1, 0, 2}, Order{0, 1, 2}, Order{2, 1, 0}}) {
@@ -634,7 +736,8 @@ static bool fit_shells(const GameObject &g, const Mesh *m, ColliderFit &fit, boo
     for (size_t f = 0; f < boundary.size(); ++f) boundary[f] = f;
     if (!fit_shell(*m, boundary, fit, ids, work, error, optimize, true)) return false;
   } else for (const auto &shell : shells) {
-    if (!fit_shell(*m, shell.second, fit, ids, work, error, optimize)) return false;
+    const auto *retry_owner = optimize && shells.size() == 1 ? &g : nullptr;
+    if (!fit_shell(*m, shell.second, fit, ids, work, error, optimize, false, retry_owner)) return false;
   }
   return true;
 }

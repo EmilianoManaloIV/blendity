@@ -889,10 +889,70 @@ void Grid::settle_points(const Brick &br, const Soup &soup, const std::vector<fl
   }
 }
 
+// A field cell can span both sides of a thin wall between two openings. Look for facing
+// box cuts before sampling, keeping the lattice anchored to the Blockout's origin.
+double opening_cell(const Cluster &c, double cell) {
+  if (c.blended || c.area_cap > 0.0 || c.meshes || cell <= 2.0 * c.tol) return cell;
+  int shells = 0;
+  const Solid *air = nullptr;
+  bool simple_room = true;
+  std::vector<const Solid *> cuts;
+  for (const Solid &s : c.solids) {
+    if (s.role == Role::MergeShell || s.role == Role::KeepShell) ++shells;
+    if (s.role == Role::Add) simple_room = false;
+    if (s.role != Role::Air && s.role != Role::Subtract) continue;
+    if (s.shape != Shape::Box || s.face_count() != 6) continue;
+    if (!std::all_of(s.face_plane.begin(), s.face_plane.end(), [&](uint32_t p) { return c.planes[p].axis() >= 0; })) continue;
+    if (s.role == Role::Subtract) cuts.push_back(&s);
+    else {
+      if (air) simple_room = false;
+      air = &s;
+    }
+  }
+  if (!shells || cuts.size() < 2) return cell;
+
+  // In a single empty room a cut wholly inside the air cannot touch a wall.
+  // An Add piece or another shell could put solid material back in that space.
+  if (simple_room && shells == 1 && air) {
+    const auto inside = [&](const Solid *cut) {
+      for (int a = 0; a < 3; ++a)
+        if (cut->lo[a] <= air->lo[a] + c.tol || cut->hi[a] >= air->hi[a] - c.tol) return false;
+      return true;
+    };
+    cuts.erase(std::remove_if(cuts.begin(), cuts.end(), inside), cuts.end());
+    if (cuts.size() < 2) return cell;
+  }
+
+  double gap = cell;
+  for (int axis = 0; axis < 3; ++axis) {
+    const int u = (axis + 1) % 3, v = (axis + 2) % 3;
+    std::sort(cuts.begin(), cuts.end(), [axis](const Solid *a, const Solid *b) { return a->hi[axis] < b->hi[axis]; });
+    for (const Solid *cut : cuts) {
+      // Search the nearest ends first. Limit the work even for many coplanar cuts.
+      auto end = std::lower_bound(cuts.begin(), cuts.end(), cut->lo[axis] - 2.0 * c.tol,
+                                  [axis](const Solid *a, double x) { return a->hi[axis] < x; });
+      for (int n = 0; end != cuts.begin() && n < 16; ++n) {
+        const Solid &other = **--end;
+        const double distance = cut->lo[axis] - other.hi[axis];
+        if (distance >= gap) break;
+        if (cut->lo[u] >= other.hi[u] - c.tol || other.lo[u] >= cut->hi[u] - c.tol) continue;
+        if (cut->lo[v] >= other.hi[v] - c.tol || other.lo[v] >= cut->hi[v] - c.tol) continue;
+        gap = distance;
+        break;
+      }
+    }
+  }
+  if (gap >= cell) return cell;
+  // Two samples across a narrow strip leave room for both corners even when the
+  // strip falls between the original samples. The usual budget floors still apply.
+  for (int i = 0; i < 4 && cell > 0.5 * gap; ++i) cell *= 0.5;
+  return cell;
+}
+
 }  // namespace
 
 bool field_soup(const Cluster &c, const Settings &settings, Soup &soup, ClusterReport &rep, const std::atomic<bool> *cancel, std::string &why) {
-  /* The cell: the one asked for, larger when the cluster's surface would pass the budget of cells, or the grid's
+  /* Start with the requested cell or refine it for nearby openings. Grow it when the surface would pass the budget or the grid's
    * reach (a brick's number has 21 bits; a grid point's number must stay exact in a double). */
   double area = 0.0, melt = 0.0, far = 0.0;
   for (const Solid &s : c.solids) {
@@ -907,7 +967,7 @@ bool field_soup(const Cluster &c, const Settings &settings, Soup &soup, ClusterR
   }
   for (int a = 0; a < 3; a++) far = std::max(far, std::max(std::fabs(c.lo[a]), std::fabs(c.hi[a])) + 2.0 * melt);
   if (c.area_cap > 0.0) area = std::min(area, c.area_cap);  // (a blend's box: the faces are followed inside it only)
-  double h = (double)settings.cell;
+  double h = opening_cell(c, settings.cell);
   h = std::max(h, std::sqrt(area / (double)settings.max_cells));
   h = std::max(h, (c.scale + 4.0 * melt) / 2.0e6);
   h = std::max(h, far / 1.0e15);

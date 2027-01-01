@@ -52,6 +52,38 @@ namespace Blendity.LiveLink
             start = 0;
         }
 
+        // Blendity reserves 4 KiB of the 4 MiB line for the envelope around
+        // a six-face reflection capture (a126_probes_1200.cpp).
+        static bool LargeReflection(Dictionary<string, object> json)
+        {
+            if (json.GetString("t") != "ll125_lights" || json.GetString("feature") != "lights" ||
+                json.ContainsKey("bin") || json.ContainsKey("revision126")) return false;
+            var body = json.GetDict("body");
+            if (body.GetString("type") != "probe" || body.GetNumber("kind") != 1 ||
+                body.GetBool("retire")) return false;
+            return ValidReflectionCapture(body);
+        }
+
+        // Small captures take the ordinary framing path. Check the same contract
+        // again in the receiver before allocating a texture or changing a probe.
+        internal static bool ValidReflectionCapture(Dictionary<string, object> body)
+        {
+            var capture = body.GetDict("capture");
+            if (capture.GetString("format") != "cube_rgb" || capture.GetString("source") != "blendity" ||
+                body.GetString("revision") == "" || capture.GetString("revision") != body.GetString("revision"))
+                return false;
+            double size = capture.GetNumber("size");
+            if (size != 16 && size != 32 && size != 64 && size != 128) return false;
+            int count = 6 * (int)size * (int)size;
+            var data = capture.GetList("data");
+            if (body.GetNumber("resolution") != size || capture.GetNumber("count") != count ||
+                data.Count != count * 3) return false;
+            foreach (var value in data)
+                if (!(value is double) || !((double)value >= 0 && (double)value <= float.MaxValue))
+                    return false;
+            return true;
+        }
+
         /// <summary>The next complete message, or null until more bytes arrive.</summary>
         public LiveLinkMessage Next()
         {
@@ -88,9 +120,11 @@ namespace Blendity.LiveLink
             }
             string type = json.GetString("t");
             if (type == "ll125" || type.StartsWith("ll125_", StringComparison.Ordinal) ||
-                json.ContainsKey("revision126") || type == "sync126" || type == "inventory126")
+                json.ContainsKey("revision126") || type == "sync126" || type == "inventory126" ||
+                type == "referencePoll127")
             {
-                if (nl - start > 1048576) throw new FormatException("Oversize extension");
+                if (nl - start > (4 << 20) || (nl - start > (1 << 20) && !LargeReflection(json)))
+                    throw new FormatException("Oversize extension");
                 json = (Dictionary<string, object>)MiniJson.Parse(
                     new UTF8Encoding(false, true).GetString(buf, start, nl - start), true, true);
             }
@@ -115,17 +149,20 @@ namespace Blendity.LiveLink
     // One per socket. Never carry partial data or permissions into another connection.
     internal sealed class ReceiverSession
     {
-        public readonly string Peer;
+        public string Peer { get; private set; }
 
         public ReceiverSession(string peer = null)
         {
-            Peer = peer ?? "unity-" + Guid.NewGuid().ToString("N");
+            // Keep all 128 GUID bits while fitting the paired bake offer.
+            Peer = peer ?? "unity-" + Convert.ToBase64String(Guid.NewGuid().ToByteArray())
+                .TrimEnd('=').Replace('+', '-').Replace('/', '_');
             if (!Token(Peer, 64, "._:-")) throw new FormatException("Invalid Unity peer");
         }
         public string Scene = "", Session = "", Report = "";
         public readonly Dictionary<string, int> Features = new Dictionary<string, int>();
         public bool Bound { get { return Session.Length != 0; } }
         internal bool HasPendingTransfer => jobs.Count != 0;
+        bool reflectionOnly;
 
         static bool Token(string value, int max, string extra)
         {
@@ -136,7 +173,7 @@ namespace Blendity.LiveLink
             return true;
         }
 
-        public byte[] Hello(byte[] legacy, string pipeline)
+        public byte[] Hello(byte[] legacy, string pipeline, bool reflection = false)
         {
             Features.Add("unity_" + pipeline, 1);
             Features.Add("transport", 1);
@@ -150,8 +187,71 @@ namespace Blendity.LiveLink
                 line += separator + item.Key + "=" + item.Value;
                 separator = ",";
             }
+            if (Features.ContainsKey("geometry126") && Features.ContainsKey("bake127"))
+                line = line.Replace(",\"lightmaps\"", "");
             var bytes = Encoding.UTF8.GetBytes(line + "\"}\n");
+            // Paired revisions do not use the legacy skins/lightmap lanes.
+            // Drop those hints and the pipeline hint only if the full offer won't fit.
+            if (bytes.Length > 512 && (Features.ContainsKey("auto127") || Features.ContainsKey("history127")))
+            {
+                line = line.Replace(",\"caps\":[\"skins\"]", "").Replace(",\"caps\":[\"skins\",\"lightmaps\"]", "")
+                           .Replace(",unity_" + pipeline + "=1", "");
+                Features.Remove("unity_" + pipeline);
+                bytes = Encoding.UTF8.GetBytes(line + "\"}\n");
+            }
+            // Long real project/branch/scene IDs take priority over the
+            // optional version label. Keep the negotiated bake and save lanes.
+            if (bytes.Length > 512 && Features.ContainsKey("save1549"))
+            {
+                line = line.Replace(",\"bridge\":\"" + LiveLinkDiscovery.BridgeVersion + "\"", "");
+                bytes = Encoding.UTF8.GetBytes(line + "\"}\n");
+            }
+            if (bytes.Length > 512 && Features.ContainsKey("save1549"))
+            {
+                // The version suffix is informational. The receiver uses the
+                // engine name for routing and the capability map for features.
+                const string app = "\"app\":\"Unity ";
+                int start = line.IndexOf(app, StringComparison.Ordinal);
+                int end = start < 0 ? -1 : line.IndexOf('"', start + app.Length);
+                if (end >= 0)
+                {
+                    int suffix = start + app.Length - 1;
+                    line = line.Remove(suffix, end - suffix);
+                    bytes = Encoding.UTF8.GetBytes(line + "\"}\n");
+                }
+            }
+            if (bytes.Length > 512 && Features.Remove("bake127"))
+            {
+                Features.Remove("transport");
+                Features.Remove("unity_" + pipeline);
+                if (Features.ContainsKey("geometry126"))
+                {
+                    Features.Remove("atlas");
+                    Features.Remove("ack");
+                }
+                return Hello(legacy, pipeline, reflection);
+            }
             if (bytes.Length > 512) throw new FormatException("Live Link hello exceeds peer limit");
+            if (reflection)
+            {
+                // Keep the original capabilities, including the bake lanes. The
+                // full GUID is already stored in SessionState before negotiation.
+                string compact = line + ",rp=1\"}\n";
+                string peer = Peer;
+                if (Encoding.UTF8.GetByteCount(compact) > 512 && Peer.Length == 28 &&
+                    Peer.StartsWith("unity-", StringComparison.Ordinal))
+                {
+                    peer = Peer.Substring(6);
+                    compact = compact.Replace("|" + Peer + "|ready|", "|" + peer + "|ready|");
+                }
+                if (Encoding.UTF8.GetByteCount(compact) <= 512)
+                {
+                    Peer = peer;
+                    reflectionOnly = true;
+                    Features["lights"] = Features["probes"] = Features["lighting126"] = 1;
+                    bytes = Encoding.UTF8.GetBytes(compact);
+                }
+            }
             return bytes;
         }
 
@@ -180,6 +280,11 @@ namespace Blendity.LiveLink
             string feature = j.GetString("feature");
             if (feature == "transport" || feature.StartsWith("unity_", StringComparison.Ordinal)) return false;
             string type = j.GetString("t");
+            if (reflectionOnly && feature == "lights")
+            {
+                var body = j.GetDict("body");
+                if (body.GetString("type") != "probe" || body.GetNumber("kind") != 1) return false;
+            }
             if (type != "ll125_" + feature &&
                 !(type == "ll125_material" && feature == "materials") &&
                 !((type == "ll125_edit_base" || type == "ll125_ack") && feature == "edits")) return false;

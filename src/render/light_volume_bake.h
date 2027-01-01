@@ -2,7 +2,7 @@
 // VRC Light Volumes baked in Blendity (round 398, task 0375): a Light Volume's voxel grid baked as probes by the path
 // tracer (probe_bake), each probe's ambient cube fitted to the SH L1 the package stores (L0 + L1 . n: Unity's
 // SphericalHarmonicsL2 in its shader-constant form, irradiance / pi - what Blendity's probes hold), checked, saved
-// beside the scene's lightmaps, and sent to Unity in the package's own order (Unity's axes: X mirrored). Unity's
+// beside the scene's lightmaps, and sent to Unity in the package's own order. Unity's
 // bake read back from the package's Texture3D assets the same way.
 #pragma once
 
@@ -27,7 +27,7 @@ struct LightVolumeSH {
   int res[3] = {0, 0, 0};
   std::vector<Vec3> l0, l1r, l1g, l1b;
   std::vector<float> validity;
-  bool unity_axes = false;  // (true: in Unity's axes and order - mirrored in X - as sent)
+  bool unity_axes = false;  // (true: native Unity payload, as sent)
   bool from_unity = false;  // (review 398: Unity's bake read back - shown, never sent back as Blendity's)
   Quat rotation;            // (the volume's world rotation when baked: its L1 is in world axes - the package's InvBakedRotation)
   size_t count() const { return (size_t)res[0] * (size_t)res[1] * (size_t)res[2]; }
@@ -48,7 +48,7 @@ std::vector<Vec3> light_volume_positions(const Mat4 &world, const int res[3]);
  * the six directions' mean (exact to band 2) - review 398: 3/8, the fit of the cube's own n^2 blend, was 25% weak. */
 void light_volume_fit(const ProbeVolumeData &d, const Environment &env, const int res[3], LightVolumeSH &out);
 
-/* Blendity's axes to Unity's and back (X mirrored: voxel columns reversed in x, L1's x negated). */
+/* Mark native package data on export and clear that marker on import. Both editors share voxel order and axes. */
 LightVolumeSH light_volume_to_unity(const LightVolumeSH &sh);
 LightVolumeSH light_volume_from_unity(const LightVolumeSH &sh);
 

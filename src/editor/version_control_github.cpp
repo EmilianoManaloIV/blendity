@@ -36,7 +36,6 @@ struct VersionControlGithubState {
   auth::RepositoryPage repositories;
   auth::AccountActivity activity;
   std::string activity_repository;
-  std::shared_ptr<const gh::Commands> commands_for_test;
   std::optional<auth::RepositoryRow> selected_repository;
   bool show_accounts = false;
   int height = 0;
@@ -78,7 +77,10 @@ void clear_repository_selection(VersionControlGithubState &g) {
   g.selected_repository.reset();
 }
 
-void update_active(VersionControlGithubState &g, const std::string &account) {
+void update_active(VersionControlState &s, const std::string &account) {
+  auto &g = *s.remote;
+  if (s.verified_account && !auth::matches_preference(account, s.verified_account->login))
+    s.verified_account.reset();
   if (g.account != account) {
     clear_pulls(g);
     g.repositories = {};
@@ -89,14 +91,40 @@ void update_active(VersionControlGithubState &g, const std::string &account) {
   for (auto &row : g.accounts) row.active = auth::matches_preference(g.account, row.login);
 }
 
+void browser_login(VersionControlState &s) {
+  s.leave_github_review();
+  s.verified_account.reset();
+  update_active(s, {});
+  s.start("GitHub browser sign-in", false, [commands = s.account_commands_for_test](const std::atomic<bool> *cancel) {
+    gh::Request request;
+    request.op = gh::Op::BrowserLogin;
+    auto result = gh::execute(request, cancel, commands.get());
+    auto profile = result.state == gh::State::Ok ?
+        RepositorySession::profile(result.account, cancel, commands.get()) : std::nullopt;
+    return [result = std::move(result), profile = std::move(profile)](VersionControlState &current) {
+      if (current.cancelled.load() || result.state != gh::State::Ok || !profile) {
+        current.notice = result.message + " Check the active GitHub account again.";
+        return;
+      }
+      current.verified_account = profile;
+      update_active(current, profile->login);
+      current.notice = "Signed in as " + profile->login + ".";
+    };
+  });
+}
+
 enum class AccountAction { Refresh, Switch, Remember, CompleteSignIn };
 
 void run_accounts(VersionControlState &s, AccountAction action, std::string login = {}) {
   const auto preferences = s.remote->preferences;
   const auto url = s.remote->url;
+  if (action == AccountAction::Switch) {
+    s.verified_account.reset();
+    update_active(s, {});
+  }
   s.start("Checking GitHub accounts", false,
           [action, login = std::move(login), preferences, url,
-           commands = s.remote->commands_for_test](const std::atomic<bool> *cancel) {
+           commands = s.account_commands_for_test](const std::atomic<bool> *cancel) {
     const auth::Cli cli(commands.get());
     auto result = action == AccountAction::Switch ? cli.switch_account(login, cancel) :
                   action == AccountAction::Refresh ? cli.accounts(cancel) : cli.active(cancel);
@@ -111,12 +139,20 @@ void run_accounts(VersionControlState &s, AccountAction action, std::string logi
         result.message = "Preferred GitHub account saved for this repository.";
     }
     auto preferred = auth::load_preference(preferences, url);
-    return [action, url, login = std::move(login), preferred = std::move(preferred),
+    auto profile = result.state == gh::State::Ok ?
+        RepositorySession::profile(result.active, cancel, commands.get()) : std::nullopt;
+    return [action, url, profile = std::move(profile), preferred = std::move(preferred), login = std::move(login),
             result = std::move(result)](VersionControlState &current) {
       auto &g = *current.remote;
       current.notice = result.message;
       if (action == AccountAction::Refresh) g.accounts = std::move(result.accounts);
-      update_active(g, result.active);
+      if (current.cancelled.load()) {
+        update_active(current, {});
+        current.notice = "Account check cancelled. Check the active account again.";
+        return;
+      }
+      update_active(current, result.active);
+      current.verified_account = profile;
       g.preferred_repository = auth::repository_key(url);
       g.preferred_account = std::move(preferred);
       if (action != AccountAction::CompleteSignIn || result.state != gh::State::Ok) return;
@@ -140,7 +176,7 @@ void run_repositories(VersionControlState &s, int page) {
   g.selected_repository.reset();
   s.start("Loading GitHub repositories", false,
           [account = g.account, page, generation = g.review_generation,
-           commands = g.commands_for_test](const std::atomic<bool> *cancel) {
+           commands = s.account_commands_for_test](const std::atomic<bool> *cancel) {
     auto result = auth::repositories(auth::Cli(commands.get()), account, page, cancel);
     return [generation, result = std::move(result)](VersionControlState &current) mutable {
       auto &remote = *current.remote;
@@ -150,7 +186,7 @@ void run_repositories(VersionControlState &s, int page) {
         return;
       }
       current.notice = result.message;
-      update_active(remote, result.account);
+      update_active(current, result.account);
       remote.repositories = std::move(result);
     };
   });
@@ -161,7 +197,7 @@ void run_activity(VersionControlState &s) {
   g.activity = {};
   s.start("Loading GitHub account activity", false,
           [account = g.account, preferences = g.preferences, url = g.url, generation = g.review_generation,
-           commands = g.commands_for_test](const std::atomic<bool> *cancel) {
+           commands = s.account_commands_for_test](const std::atomic<bool> *cancel) {
     auto preferred = auth::load_preference(preferences, url);
     auto activity = auth::account_activity(auth::Cli(commands.get()), account, preferred, cancel);
     return [generation, preferred = std::move(preferred), url, activity = std::move(activity)](
@@ -173,7 +209,7 @@ void run_activity(VersionControlState &s) {
         return;
       }
       current.notice = activity.message;
-      update_active(remote, activity.account);
+      update_active(current, activity.account);
       remote.preferred_repository = auth::repository_key(url);
       remote.preferred_account = std::move(preferred);
       remote.activity_repository = remote.preferred_repository;
@@ -219,7 +255,7 @@ void run_request(VersionControlState &s, gh::Request request, const char *label)
     s.remote->detail_review = {};
   }
   s.start(label, false, [request, root, execute, preferences, git = s.git_execute,
-                         generation = s.remote->review_generation, commands = s.remote->commands_for_test,
+                         generation = s.remote->review_generation, commands = s.account_commands_for_test,
                          read_pulls](const std::atomic<bool> *cancel) -> VersionControlState::Apply {
     gh::Result result;
     auth::PullReview review;
@@ -264,7 +300,7 @@ void run_request(VersionControlState &s, gh::Request request, const char *label)
       }
       current.notice = result.message;
       if (request.op == gh::Op::Account || !result.account.empty() || invalidate_active)
-        update_active(g, result.account);
+        update_active(current, result.account);
       if (!request.repo_url.empty()) {
         g.preferred_repository = auth::repository_key(request.repo_url);
         g.preferred_account = preferred;
@@ -430,8 +466,7 @@ void draw_activity(ui::Context &u, ui::Layout &lay, VersionControlState &s) {
 }  // namespace
 
 void auth::set_commands_for_test(VersionControlState &state, gh::Commands commands) {
-  if (!state.remote) state.remote = std::make_shared<VersionControlGithubState>();
-  state.remote->commands_for_test = std::make_shared<const gh::Commands>(std::move(commands));
+  state.account_commands_for_test = std::make_shared<const gh::Commands>(std::move(commands));
 }
 
 void VersionControlState::leave_github_review() {
@@ -447,6 +482,7 @@ void Editor::draw_version_control_github(const Recti &r) {
   auto &s = *version_control_;
   if (!s.remote) {
     s.remote = std::make_shared<VersionControlGithubState>();
+    if (s.verified_account) s.remote->account = s.verified_account->login;
   }
   auto &g = *s.remote;
   if (g.preferences.empty() && (!headless_ || prefs_for_test_))
@@ -525,12 +561,21 @@ void Editor::draw_version_control_github(const Recti &r) {
   req.account = g.account;
   if (!g.account.empty()) u.label(lay.row(), "Signed in as " + g.account);
   if (button("Check GitHub account")) {
-    if (s.github_execute && !g.commands_for_test) {
+    if (s.github_execute && !s.account_commands_for_test) {
       req.op = gh::Op::Account;
       run_request(s, req, "Checking GitHub account");
     } else {
       run_accounts(s, AccountAction::Refresh);
     }
+  }
+  lines(u, lay, "GitHub CLI replaces the clipboard with a device code and saves sign-in in the system credential store or a local file.");
+  if (button("Sign in and copy device code")) {
+    if (!headless_ || (s.account_commands_for_test && s.account_commands_for_test->open_browser))
+      browser_login(s);
+    else
+      s.notice = "Browser sign-in needs an interactive session.";
+    finish();
+    return;
   }
   const auto now = std::chrono::steady_clock::now();
   auto sign_in = g.sign_in.state(now);

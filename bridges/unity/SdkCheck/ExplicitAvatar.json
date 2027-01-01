@@ -1,0 +1,12 @@
+[
+  {"t":"vrccomponents","id":8,"components":[
+    {"kind":"descriptor","view":[0,3,0.1],"lipSync":"VisemeBlendShape","jaw":0,
+     "jawClosed":[0,0,0,1],"jawOpen":[0,0,0,1],"visemeMesh":15,
+     "visemes":["vrc.v_sil","vrc.v_pp","vrc.v_ff","vrc.v_th","vrc.v_dd","vrc.v_kk","vrc.v_ch","vrc.v_ss","vrc.v_nn","vrc.v_rr","vrc.v_aa","vrc.v_e","vrc.v_ih","vrc.v_oh","vrc.v_ou"],
+     "eyeLook":true,"confidence":0.5,"excitement":0.5,"leftEye":13,"rightEye":14,
+     "eyelidType":"Blendshapes","eyelidsMesh":15,"eyelidShapes":[15,-1,-1]},
+    {"kind":"pipeline","contentType":"avatar"}]},
+  {"t":"vrccomponents","id":9,"components":[
+    {"kind":"physbone","root":11,"pull":0.4,"spring":0.85,"gravity":1,"radius":0.02,
+     "endpoint":[0,0,0],"limitRotation":[0,0,0,1]}]}
+]

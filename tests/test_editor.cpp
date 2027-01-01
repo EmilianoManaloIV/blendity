@@ -3,11 +3,15 @@
 #include "../src/scene/raycast.h"
 #include "../src/scene/stroke_object.h"
 #include "test_common.h"
+#include "../src/editor/retired_windows.h"
 #include "test_panoramic.h"
 #include "../src/core/view_perf.h"
 #include "../src/core/project_files.h"
+#include "../src/core/collab_transport.h"
+#include "../src/core/hub_templates.h"
 #include "../src/editor/version_control.h"
 #include "../src/editor/editor_collaboration.h"
+#include "../src/editor/artist126/revisionwire/a126_revisionwire_provider.h"
 #include "../src/core/allocator.h"
 #include "../src/render/canvas.h"
 #include "../src/render/colormanagement.h"
@@ -3286,7 +3290,7 @@ static void tests_round252() {
     ed.command("inspector unlock");
   });
 
-  test("windows: a pen stroke begun in a duplicate Scene view goes on while the main window's Scene view draws (the interaction is the window's), and lands as one stroke; a duplicate Game view opens; closing the windows frees their caches and returns the tabs", [] {
+  test("windows: a retired sketch command leaves a duplicate Scene view idle; a duplicate Game view opens; closing the windows frees their caches and returns the tabs", [] {
     Editor ed;
     ed.init_headless(1200, 800);
     ed.step_frame_headless();
@@ -3296,26 +3300,12 @@ static void tests_round252() {
     CHECK(w != nullptr);
     if (!w) return;
     ed.step_window_headless(1, {});
-    ed.command("sketch on");
     const size_t strokes0 = ed.sketch_for_test().strokes.size();
-    auto pen = [](EventType t, int x, int y) {
-      platform::Event e = mouse_ev(t, x, y);
-      e.pointer = platform::Pointer::Pen, e.pen = true, e.pressure = 0.8f;
-      return e;
-    };
-    const int sx = w->fb.width / 2, sy = w->fb.height / 2;
-    ed.step_window_headless(1, {pen(EventType::MouseMove, sx, sy)});
-    ed.step_window_headless(1, {pen(EventType::MouseDown, sx, sy)});
-    for (int i = 1; i <= 8; i++) {
-      ed.step_window_headless(1, {pen(EventType::MouseMove, sx + 10 * i, sy + 4 * i)});  // (each window frame runs the main frame too)
-      CHECK(ed.sketch_for_test().strokes.size() == strokes0);  // (the main window's Scene view doesn't end it)
-      CHECK(ed.interaction_window_for_test() == 1);
-    }
-    ed.step_window_headless(1, {pen(EventType::MouseUp, sx + 90, sy + 36)});
-    ed.step_frame_headless();
-    std::printf("    strokes %zu -> %zu\n", strokes0, ed.sketch_for_test().strokes.size());
-    CHECK(ed.sketch_for_test().strokes.size() == strokes0 + 1 && ed.interaction_window_for_test() == -1);
-    ed.command("sketch off");
+    ed.command("sketch on");
+    ed.step_window_headless(1, {});
+    CHECK(!ed.sketch_active_for_test() && ed.sketch_for_test().strokes.size() == strokes0);
+    CHECK(ed.interaction_window_for_test() == -1);
+
     ed.command("dock duplicate Game");
     ed.step_frame_headless();
     CHECK(ed.window_count_for_test() == 3 && ed.in_main_dock_for_test(WindowKind::Game) && ed.in_window_dock_for_test(2, WindowKind::Game));
@@ -4865,6 +4855,7 @@ static void tests_round271() {
       };
       /* Every window, opened through the Window menu's command. */
       for (int k = 0; k < (int)WindowKind::Count; k++) {
+        if (retired_window((WindowKind)k)) continue;
         const std::string title = window_title((WindowKind)k);
         if (title.empty()) continue;
         if (std::getenv("BLENDITY_HCI_TRACE")) std::printf("    opening %s\n", title.c_str()), std::fflush(stdout);
@@ -4914,7 +4905,7 @@ static void tests_round271() {
     struct Mode {
       const char *name, *on, *off, *word;  // (word: what a hint of the mode's own names)
     };
-    const Mode modes[] = {{"object", "", "", "Move"}, {"edit", "edit", "edit off", "Edit"}, {"sculpt", "sculpt on", "sculpt off", "Sculpt"}, {"paint", "paint on", "paint off", "Paint"}, {"strokes", "strokeobj on", "strokeobj off", "Stroke"}, {"scatter", "scatter on", "scatter off", "Scatter"}, {"sketch", "sketch on", "sketch off", "Sketch"}};
+    const Mode modes[] = {{"object", "", "", "Move"}, {"edit", "edit", "edit off", "Edit"}, {"sculpt", "sculpt on", "sculpt off", "Sculpt"}, {"paint", "paint on", "paint off", "Paint"}, {"strokes", "strokeobj on", "strokeobj off", "Stroke"}, {"scatter", "scatter on", "scatter off", "Scatter"}};
     ed.command("select Cube");
     ed.command("surface new HintSurf");
     ed.command("scatter Sphere");
@@ -4943,7 +4934,7 @@ static void tests_round271() {
       std::printf("    | %s | %s | %s |\n", m.name, cell[0].c_str(), cell[1].c_str());
     }
     std::printf("    %d of %d cells have no hint of their own\n", holes, cells);
-    CHECK(cells == 8);  // (object both ways; the six tool modes with the Cube selected)
+    CHECK(cells == 7);  // (object both ways; the five tool modes with the Cube selected)
     CHECK(holes == 0);  // (round 274's hint table: every mode names itself)
   });
 }
@@ -6066,14 +6057,8 @@ struct ConsoleReach {
   const char *verb, *setup, *path;
 };
 static const ConsoleReach kConsoleReach[] = {
-    {"sketch color", "layout Default", "menubar:Window>menu:Draw>open:draw:More>submenu:Pen>submenu:Pen Color>menu:Red"},
-    {"sketch steady", "layout Default", "menubar:Window>menu:Draw>open:draw:More>submenu:Pen>submenu:Steadiness>menu:Strong"},
-    {"sketch clear", "layout Default", "menubar:Window>menu:Draw>open:draw:More>submenu:Pen>menu:Clear the Sketch"},
-    {"sketchguide french", "layout Default", "menubar:Window>menu:Draw>open:draw:More>submenu:Guides>submenu:French Curve Shape>menu:Spiral"},
-    {"sketchguide symmetry radial", "layout Default", "menubar:Window>menu:Draw>open:draw:More>submenu:Guides>submenu:Radial Copies>menu:6 copies"},
-    {"sketchguide follow", "layout Default", "menubar:Window>menu:Draw>open:draw:More>submenu:Guides>menu:Perspective Follows the Camera"},
-    {"sketchcanvas", "layout Default", "menubar:Window>menu:Draw>open:draw:More>submenu:Pen>submenu:Canvas>menu:The Ground"},
-    {"sketchlift", "layout Default", "menubar:Window>menu:Draw>open:draw:More>submenu:Pen>menu:Lift the Sketch to 3D"},
+    {"window Board", "layout Default", "menubar:Window>menu:Board>board:Paste"},
+
     {"animemat", "layout Default;select Cube", "menubar:GameObject>submenu:Anime Look>menu:Rock"},
     {"surface new", "layout Texturing;select Cube", "menubar:GameObject>menu:New Surface"},
     {"refimage", "layout Reference & Planning", "menubar:GameObject>submenu:Reference Image>submenu:Side>menu:Browse..."},
@@ -6355,7 +6340,7 @@ static void tests_round310() {
 }
 
 static void tests_round306() {
-  test("stylized and sketch verbs without the console (task 0286): Window > Draw > More for Pen Color, Steadiness, French Curve Shape, Radial Copies, Perspective Follows the Camera, Canvas, Lift and Clear; GameObject > Anime Look; Strokes' New Stroke Object, canopy centre fields and Grass; Scatter's Seed - all by real clicks", [] {
+  test("stylized verbs without the console (task 0286): GameObject > Anime Look; Strokes' New Stroke Object, canopy centre fields and Grass; Scatter's Seed - all by real clicks", [] {
     Editor ed;
     ed.init_headless(1400, 900);
     ed.record_buttons_for_test(true);
@@ -6410,82 +6395,14 @@ static void tests_round306() {
       }
       return std::printf("    (no '%s' in the Tools pane)\n", key.c_str()), false;
     };
-    const bool opened_draw = click("menubar:Window") && click("menu:Draw");
-    CHECK(opened_draw && ed.in_main_dock_for_test(WindowKind::Draw));
-    auto draw_menu = [&](const char *sub, const std::string &item) {  // Draw > More > Pen, optionally through its submenu
-      if (!click("draw:More") || !hover("submenu:Pen")) return false;
-      if (sub && !hover(std::string("submenu:") + sub)) return false;
-      return click("menu:" + item);
-    };
-    /* The pen. */
-    const bool red = draw_menu("Pen Color", "Red");
-    std::printf("    Pen Color > Red clicked %d: colour %08X\n", (int)red, ed.sketch_color_for_test());
-    CHECK(red && (ed.sketch_color_for_test() & 0xFFFFFFu) == 0xD03030u);
-    const bool steady = draw_menu("Steadiness", "Strong");
-    std::printf("    Steadiness > Strong clicked %d: tether %.0f px\n", (int)steady, ed.sketch_tether_for_test());
-    CHECK(steady && std::fabs(ed.sketch_tether_for_test() - 50.0f) < 0.5f);
-    /* The guides. */
-    const bool spiral = click("draw:More") && hover("submenu:Guides") && hover("submenu:French Curve Shape") && click("menu:Spiral");
-    std::printf("    Guides > French Curve Shape > Spiral clicked %d: french %d\n", (int)spiral, ed.sketch_french_for_test());
-    CHECK(spiral && ed.sketch_french_for_test() == 2);
-    const bool radial = click("draw:More") && hover("submenu:Guides") && hover("submenu:Radial Copies") && click("menu:6 copies");
-    std::printf("    Guides > Radial Copies > 6 clicked %d: symmetry %d, copies %d\n", (int)radial, ed.sketch_symmetry_for_test(), ed.sketch_radial_for_test());
-    CHECK(radial && ed.sketch_symmetry_for_test() == 4 && ed.sketch_radial_for_test() == 6);
-    const bool was_follow = ed.sketch_for_test().follow_camera;
-    const bool follow = click("draw:More") && hover("submenu:Guides") && click("menu:Perspective Follows the Camera");
-    std::printf("    Perspective Follows the Camera clicked %d: %d -> %d\n", (int)follow, (int)was_follow, (int)ed.sketch_for_test().follow_camera);
-    CHECK(follow && ed.sketch_for_test().follow_camera != was_follow);
-    /* The canvases. */
-    const size_t canvases = ed.sketch_for_test().canvases.size();
-    const bool ground = draw_menu("Canvas", "The Ground");
-    const int on_ground = ed.sketch_for_test().active_canvas;
-    std::printf("    Canvas > The Ground clicked %d: canvases %zu -> %zu, active %d\n", (int)ground, canvases, ed.sketch_for_test().canvases.size(), on_ground);
-    CHECK(ground && ed.sketch_for_test().canvases.size() == canvases + 1 && on_ground != 0);
-    const bool view = draw_menu("Canvas", "The View (the picture plane)");
-    std::printf("    Canvas > The View clicked %d: active %d\n", (int)view, ed.sketch_for_test().active_canvas);
-    CHECK(view && ed.sketch_for_test().active_canvas == 0);
-    const std::string ground_name = ed.sketch_for_test().canvases.empty() ? std::string() : ed.sketch_for_test().canvases.back().name;
-    const bool listed = draw_menu("Canvas", strprintf("%d: %s", on_ground, ground_name.c_str()));
-    std::printf("    the ground canvas picked from the list %d: active %d\n", (int)listed, ed.sketch_for_test().active_canvas);
-    CHECK(listed && ed.sketch_for_test().active_canvas == on_ground);
-    /* Lift needs flat lines. Draw starts with 3D placement, so turn that off on the pad. */
-    if (ed.sketch_place3d_for_test()) CHECK(click("draw:More") && click("menu:Place in 3D"));
-    CHECK(!ed.sketch_place3d_for_test());
-    /* Lift: a corner's three axis lines on the picture, labelled by 3-point perspective, become a Scaffold. */
-    ed.command("sketchcanvas view");
-    ed.command("sketchguide symmetry none");
-    ed.command("sketch steady 0");  // (Strong steadiness above: its 50 px rope would swallow these short lines)
-    ed.command("sketchguide perspective 3");
-    ed.step_frame_headless();
-    const Vec3 corner{0.0f, 1.2f, 0.0f};
-    for (int k = 0; k < 3; k++) {
-      Vec3 e;
-      e[k] = 0.7f;
-      Vec2 a, b;
-      if (ed.project_for_test(corner, a) && ed.project_for_test(corner + e, b)) ed.command(strprintf("sketchstroke %g %g %g %g", a.x, a.y, b.x, b.y));
-    }
-    const size_t strokes = ed.sketch_for_test().strokes.size();
-    std::vector<LogEntry> log_before;
-    const size_t log_at = Log::fetch(0, log_before);
-    const bool lift = draw_menu(nullptr, "Lift the Sketch to 3D");
-    for (int i = 0; i < 2; i++) ed.step_frame_headless();
-    GameObject *scaffold = ed.scene().find_by_name("Scaffold");
-    std::vector<LogEntry> said;
-    Log::fetch(log_at, said);
-    std::printf("    Lift the Sketch to 3D clicked %d over %zu lines: a Scaffold %d\n", (int)lift, strokes, (int)(scaffold != nullptr));
-    for (const LogEntry &e : said)
-      if (e.text.find("ift") != std::string::npos || e.text.find("caffold") != std::string::npos) std::printf("      log: %s\n", e.text.c_str());
-    CHECK(lift && strokes == 3 && scaffold);
-    const size_t before_clear = ed.sketch_for_test().strokes.size();
-    const bool clear = draw_menu(nullptr, "Clear the Sketch");
-    const size_t after_clear = ed.sketch_for_test().strokes.size();
-    ed.command("undo");
-    std::printf("    Clear the Sketch clicked %d: %zu -> %zu strokes, %zu after Undo\n", (int)clear, before_clear, after_clear, ed.sketch_for_test().strokes.size());
-    CHECK(clear && after_clear == 0 && ed.sketch_for_test().strokes.size() == before_clear);
-    /* Return to the Scene tab for the mesh, stroke-object and scatter tools. */
+    CHECK(click("menubar:Window"));
+    Recti retired;
+    CHECK(!ed.button_rect_for_test("menu:Draw", retired) && !ed.button_rect_for_test("menu:Layers", retired));
+    CHECK(click("menu:Board") && ed.in_main_dock_for_test(WindowKind::Board));
     CHECK(click("menubar:Window") && click("menu:Scene"));
+
     /* GameObject > Anime Look. */
-    cube = ed.scene().find_by_name("Cube");  // (Undo rebuilt the scene)
+    cube = ed.scene().find_by_name("Cube");
     CHECK(cube != nullptr);
     if (!cube) return;
     ed.select_for_test(cube->id, false);
@@ -7597,9 +7514,9 @@ static void tests_round280() {
     const std::string down2 = ed.console_input_for_test();
     std::printf("    Up: '%s', Up: '%s', Down: '%s', Down: '%s'\n", up1.c_str(), up2.c_str(), down1.c_str(), down2.c_str());
     CHECK(up1 == "meshmaps 256 8" && up2 == "select Cube" && down1 == "meshmaps 256 8" && down2.empty());
-    const std::vector<std::string> near = ed.command_suggestions_for_test("meshmap"), none = ed.command_suggestions_for_test("qzxv"), sk = ed.command_suggestions_for_test("sketchlin");
-    std::printf("    'meshmap' -> %zu suggestion(s)%s; 'qzxv' -> %zu; 'sketchlin' -> %s\n", near.size(), near.empty() ? "" : (": " + near[0]).c_str(), none.size(), sk.empty() ? "(none)" : sk[0].c_str());
-    CHECK(!near.empty() && near[0] == "meshmaps" && none.empty() && !sk.empty() && sk[0] == "sketchline");
+    const std::vector<std::string> near = ed.command_suggestions_for_test("meshmap"), none = ed.command_suggestions_for_test("qzxv"), sk = ed.command_suggestions_for_test("drawpoin");
+    std::printf("    'meshmap' -> %zu suggestion(s)%s; 'qzxv' -> %zu; 'drawpoin' -> %s\n", near.size(), near.empty() ? "" : (": " + near[0]).c_str(), none.size(), sk.empty() ? "(none)" : sk[0].c_str());
+    CHECK(!near.empty() && near[0] == "meshmaps" && none.empty() && !sk.empty() && sk[0] == "drawpoint");
     ed.console_history_push_for_test("x");
     ed.console_recall_for_test(1);  // (Down with no recall active: the field is left alone - here empty, so still empty)
     CHECK(ed.console_input_for_test().empty());
@@ -7823,7 +7740,16 @@ static void tests_round413() {
     ed.command("applymods");
     const size_t applied = g->get<MeshFilter>()->mesh->face_count();
     std::printf("    Apply Modifiers while the worker was on the next ratio: %zu faces (the base %zu, the 0.2 result %zu)\n", applied, base->face_count(), sync_faces);
-    CHECK(!g->get<DecimateModifier>() && !g->evaluation_pending(0) && !ed.eval_jobs_running_for_test());
+    if (meshops::decimate_available()) {
+      CHECK(!g->get<DecimateModifier>() && !g->evaluation_pending(0) && !ed.eval_jobs_running_for_test());
+    } else {
+      // Round 1579 refuses destructive Apply in Lite. Its preview worker can still be finishing.
+      CHECK(g->get<DecimateModifier>() && g->get<DecimateModifier>()->ratio == 0.1f);
+      CHECK(g->get<MeshFilter>()->mesh.get() == base && applied == base->face_count());
+      for (int i = 0; i < 20000 && ed.eval_jobs_running_for_test(); ++i) ed.step_frame_headless();
+      ed.step_frame_headless();
+      CHECK(!g->evaluation_pending(0) && !ed.eval_jobs_running_for_test());
+    }
     /* A stack with a dependency (a Skin on an armature) is the main thread's as before: nothing pending. */
     ed.command("create Armature");
     ed.command("select Parity Sphere");
@@ -19521,6 +19447,39 @@ struct ProjectDestinationTests {
   }
 
   static void run() {
+    test("1469: the Hub renderer seeds the first saved sample and later scene edits win", [] {
+      Scratch scratch;
+      for (int engine : {0, 1}) {
+        auto choice = hub_templates::defaults(hub_templates::templates[0]);
+        choice.renderer = engine ? "path_tracer" : "raster";
+        const auto root = fs::join(scratch.base, choice.renderer);
+        std::string error;
+        const auto result = hub_templates::create(root, choice, true, error);
+        CHECK(result == hub_templates::Result::Created);
+        if (result != hub_templates::Result::Created) continue;
+        {
+          Editor ed;
+          setup(ed, root);
+          startup(ed);
+          CHECK(ed.scene().render.engine == engine);
+        }
+        const auto entry = project_files::entry(root);
+        CHECK(!entry.empty());
+        if (entry.empty()) continue;
+        Scene saved;
+        const bool loaded = load_scene(entry, saved, error);
+        CHECK(loaded);
+        if (!loaded) continue;
+        CHECK(saved.render.engine == engine);
+        saved.render.engine = 1 - engine;
+        CHECK(save_scene(saved, entry));
+        Editor reopened;
+        setup(reopened, root);
+        startup(reopened);
+        CHECK(reopened.scene().render.engine == 1 - engine);
+      }
+    });
+
     test("0860: same project and scene names under different parents reopen independently, including a missing entry", [] {
       Scratch scratch;
       const auto a = scratch.create("First/Studio"), b = scratch.create("Second/Studio");
@@ -19628,6 +19587,7 @@ struct ProjectDestinationTests {
   }
 
   static void register_exchange();
+  static void register_save_history();
 };
 
 void ProjectDestinationTests::register_exchange() {
@@ -20297,7 +20257,1211 @@ static void tests_dense_paint_0924() {
   });
 }
 
+static void tests_face_slot_1587() {
+  test("1587 Assign to Faces fits narrow and wide Inspector and Modeling Tools panes, assigns the chosen slot and undoes once", [] {
+    for (WindowKind kind : {WindowKind::Inspector, WindowKind::Tools}) {
+      for (float scale : {1.0f, 1.5f}) {
+        for (int width : {240, 620}) {
+          Editor ed;
+          ed.init_headless(1200, 800);
+          ed.set_guides_for_test(false);
+          ed.set_ui_scale_for_test(scale);
+          ed.command("alltools on");
+          ed.command("select Cube");
+          ed.command("edit face");
+          ed.command("fsel 0");
+          // The Edit Mode controls sit below the other tool groups.
+          const int id = ed.open_window_for_test(kind, width, 4200);
+          auto *window = ed.window_for_test(id);
+          CHECK(window);
+          if (!window) return;
+          auto &ui = window->ui;
+          ui.record_buttons = true;
+          auto step = [&](std::vector<platform::Event> events) { ed.step_window_headless(id, std::move(events)); };
+          auto find = [&](const std::string &name, Recti &r) {
+            const auto it = ui.button_rects.find(name);
+            if (it == ui.button_rects.end()) return false;
+            r = it->second;
+            return true;
+          };
+          for (int i = 0; i < 3; ++i) step({});
+          // A recorded control can still be below the fold. Scroll the floating
+          // pane itself and re-read both rectangles before sending any clicks.
+          Recti slot, assign, clip;
+          bool visible = false;
+          for (int i = 0; i < 8; ++i) {
+            if (!find("field:Material Slot", slot) || !find("Assign to Faces", assign)) break;
+            for (const auto &c : ui.controls)
+              if (c.label == "Assign to Faces") clip = c.clip;
+            if (clip.empty()) break;
+            if (slot.y >= clip.y && assign.bottom() <= clip.bottom()) {
+              visible = true;
+              break;
+            }
+            const int x = clip.x + clip.w / 2, y = clip.y + clip.h / 2;
+            step({r34_mouse(R34ET::MouseMove, x, y)});
+            auto wheel = r34_mouse(R34ET::Wheel, x, y);
+            wheel.wheel_y = (y - slot.y) / (3.0f * ui.row_h());
+            step({wheel});
+            step({});
+          }
+          CHECK(visible);
+          if (!visible) return;
+          for (const Recti &r : {slot, assign}) {
+            CHECK(!r.empty() && r.x >= clip.x && r.right() <= clip.right());
+            CHECK(r.y >= clip.y && r.bottom() <= clip.bottom());
+          }
+          CHECK(assign.w >= ui.font.text_width("Assign to Faces") + ui.px(8));
+          CHECK(width == 240 ? assign.y >= slot.bottom() : assign.y == slot.y && assign.x >= slot.right());
+          CHECK(r536_type_with(find, step, "field:Material Slot", "1"));
+          CHECK(find("Assign to Faces", assign));
+          const size_t before = ed.undo_steps_for_test();
+          for (auto event : {R34ET::MouseMove, R34ET::MouseDown, R34ET::MouseUp})
+            step({r34_mouse(event, assign.x + assign.w / 2, assign.y + assign.h / 2)});
+          step({});
+          auto *cube = ed.scene().find_by_name("Cube");
+          CHECK(cube && cube->mesh_filter() && cube->mesh_filter()->mesh);
+          if (!cube || !cube->mesh_filter() || !cube->mesh_filter()->mesh) return;
+          CHECK(cube->mesh_filter()->mesh->material_of(0) == 1);
+          CHECK(cube->mesh_filter()->mesh->material_of(1) == 0);
+          CHECK(ed.undo_steps_for_test() == before + 1);
+          ed.command("undo");
+          cube = ed.scene().find_by_name("Cube");
+          CHECK(cube && cube->mesh_filter() && cube->mesh_filter()->mesh->material_of(0) == 0);
+          CHECK(ed.undo_steps_for_test() == before);
+        }
+      }
+    }
+  });
+}
+
+static void tests_export_textures_1591() {
+  test("1591 Export Textures stays reachable in narrow and wide windows and writes the selected surface", [] {
+    for (int width : {640, 1440}) {
+      Editor ed;
+      ed.init_headless(1520, 960);
+      ed.set_guides_for_test(false);
+      ed.set_ui_scale_for_test(1.5f);
+      ed.record_buttons_for_test(true);
+      ed.command("select Cube");
+      const int id = ed.open_window_for_test(WindowKind::Textures, width, 760);
+      auto *window = ed.window_for_test(id);
+      CHECK(window);
+      if (!window) return;
+      window->scale_for_test = 1.5f;
+      auto &ui = window->ui;
+      ui.record_buttons = true;
+      auto settle = [&] {
+        for (int i = 0; i < 3; ++i) ed.step_window_headless(id, {});
+      };
+      auto click = [&](Recti r) {
+        for (auto event : {R34ET::MouseMove, R34ET::MouseDown, R34ET::MouseUp})
+          ed.step_window_headless(id, {r34_mouse(event, r.x + r.w / 2, r.y + r.h / 2)});
+        settle();
+      };
+      const std::string label = "Export Textures...";
+      settle();
+      CHECK(ui.scale == 1.5f && window->fb.width == width);
+      CHECK(ui.button_rects.count(label) && ui.disabled_reasons.count(label));
+      if (!ui.button_rects.count(label)) return;
+      click(ui.button_rects.at(label));
+      CHECK(!ed.export_textures_dialog_for_test());
+
+      ed.command("surface new Export1591");
+      auto surface = ed.texture_selected_for_test();
+      CHECK(surface);
+      if (!surface) return;
+      surface->width = surface->height = 256;
+      surface->touch();
+      settle();
+      CHECK(ui.button_rects.count(label) && !ui.disabled_reasons.count(label));
+      if (!ui.button_rects.count(label)) return;
+      const Recti export_button = ui.button_rects.at(label);
+      const Recti size = ed.texture_ui_rect_for_test("size");
+      Recti search;
+      for (const auto &control : ui.controls)
+        if (control.label == "Search textures") search = control.r;
+      const Recti tools[] = {ed.texture_ui_rect_for_test("new"), export_button, size,
+                             ed.texture_ui_rect_for_test("assign"), ed.texture_ui_rect_for_test("edit"),
+                             ed.texture_ui_rect_for_test("delete"), search};
+      for (const Recti &r : tools) {
+        CHECK(!r.empty() && r.x >= 0 && r.right() <= width && r.y >= 0 && r.bottom() <= window->fb.height);
+        for (const Recti &other : tools)
+          if (&other != &r) CHECK(r.right() <= other.x || other.right() <= r.x ||
+                                  r.bottom() <= other.y || other.bottom() <= r.y);
+      }
+      CHECK(export_button.w >= ui.font.text_width(label) + ui.px(8));
+      CHECK(width == 640 ? size.y >= export_button.bottom() : size.y == export_button.y);
+      click(export_button);
+      ed.step_frame_headless();
+      CHECK(ed.export_textures_dialog_for_test());
+      if (!ed.export_textures_dialog_for_test()) return;
+      const std::string folder = "Exports/Toolbar1591-" + std::to_string(test_run_stamp());
+      ed.step_frame_headless({key_ev(platform::KEY_A, platform::MOD_CTRL)});
+      for (char c : folder) {
+        platform::Event e;
+        e.type = platform::EventType::Text;
+        e.codepoint = (uint32_t)c;
+        ed.step_frame_headless({e});
+      }
+      ed.step_frame_headless();
+      CHECK(ed.dialog_text_for_test() == folder);
+      Recti confirm;
+      CHECK(ed.button_rect_for_test("exptex:Export", confirm));
+      if (!ed.button_rect_for_test("exptex:Export", confirm)) return;
+      r34_click(ed, confirm.x + confirm.w / 2, confirm.y + confirm.h / 2);
+      ed.step_frame_headless();
+      CHECK(!ed.export_textures_dialog_for_test());
+      for (const char *map : {"BaseColor", "Normal", "ORM", "Emissive"}) {
+        const auto file = ed.resolve_asset_path_for_test(folder + "/" + surface->name + "_" + map + ".png");
+        std::string png;
+        CHECK(fs::read_file(file, png) && png.compare(0, 8, "\x89PNG\r\n\x1a\n") == 0);
+      }
+    }
+  });
+}
+
+void bl::ProjectDestinationTests::register_save_history() {
+  test("1610: Ctrl+Z after a first save keeps the file and Save writes the restored cube", [] {
+    Scratch scratch;
+    Editor ed;
+    setup(ed, scratch.create("FirstSave1610"));
+    ed.command("newscene");
+    ed.command("create Cube");
+    ed.command("save First");
+    const auto path = ed.scene().path;
+    CHECK(fs::filename(path) == "First.scene" && ed.scene().name == "First" && !ed.scene_dirty_for_test());
+    ed.command("subdivide 1");
+    ed.step_frame_headless();
+    auto faces = [](Scene &scene) {
+      auto *cube = scene.find_by_name("Cube");
+      return cube && cube->mesh_filter() && cube->mesh_filter()->mesh ? cube->mesh_filter()->mesh->face_count() : 0;
+    };
+    CHECK(faces(ed.scene()) == 24);
+    ed.step_frame_headless({key_ev(platform::KEY_Z, platform::MOD_CTRL)});
+    CHECK(faces(ed.scene()) == 6 && ed.scene().path == path && ed.scene().name == "First");
+    CHECK(ed.scene_dirty_for_test());
+    ed.command("save");
+    CHECK(!ed.scene_dirty_for_test() && !ed.dialog_open_for_test());
+    Scene saved;
+    std::string error;
+    CHECK(load_scene(path, saved, error) && saved.name == "First" && faces(saved) == 6);
+    ed.command("undo");
+    CHECK(!ed.scene().find_by_name("Cube") && ed.scene().path == path && ed.scene().name == "First");
+    ed.command("redo");
+    CHECK(faces(ed.scene()) == 6 && ed.scene().path == path && ed.scene_dirty_for_test());
+    ed.command("redo");
+    CHECK(faces(ed.scene()) == 24 && ed.scene().path == path && ed.scene().name == "First");
+    ed.command("save");
+    ed.command("newscene");
+    CHECK(ed.scene().path.empty() && ed.scene().name == "Untitled" && !ed.undo_steps_for_test());
+    ed.command("open First");
+    CHECK(faces(ed.scene()) == 24 && ed.scene().path == path && !ed.scene_dirty_for_test());
+    CHECK(!ed.undo_steps_for_test() && ed.redo_label_for_test().empty());
+  });
+
+  test("1610: Save As keeps older undo and redo steps in the new file and leaves the original byte-identical", [] {
+    Scratch scratch;
+    Editor ed;
+    setup(ed, scratch.create("SaveAs1610"));
+    ed.command("newscene");
+    ed.command("create Cube");
+    ed.command("save Original");
+    const auto original = ed.scene().path;
+    std::string before, after;
+    CHECK(fs::read_file(original, before) && !before.empty());
+    ed.command("open Original");
+    ed.command("select Cube");
+    ed.command("subdivide 1");
+    ed.step_frame_headless();
+    ed.command("undo");
+    ed.command("save Copy");
+    const auto copy = ed.scene().path;
+    CHECK(copy != original && fs::filename(copy) == "Copy.scene" && !ed.scene_dirty_for_test());
+    ed.command("redo");
+    CHECK(ed.scene().path == copy && ed.scene().name == "Copy" && ed.scene_dirty_for_test());
+    ed.command("save");
+    Scene saved;
+    std::string error;
+    CHECK(load_scene(copy, saved, error) && saved.name == "Copy");
+    auto *cube = saved.find_by_name("Cube");
+    CHECK(cube && cube->mesh_filter() && cube->mesh_filter()->mesh->face_count() == 24);
+    ed.command("undo");
+    CHECK(ed.scene().path == copy && ed.scene().name == "Copy" && ed.scene_dirty_for_test());
+    ed.command("save");
+    ed.command("open Copy");
+    cube = ed.scene().find_by_name("Cube");
+    CHECK(cube && cube->mesh_filter() && cube->mesh_filter()->mesh->face_count() == 6);
+    CHECK(fs::read_file(original, after) && after == before);
+    CHECK(!ed.scene_dirty_for_test() && !ed.undo_steps_for_test() && ed.redo_label_for_test().empty());
+  });
+
+  test("1610: a deliberate scene name edit stays undoable and an explicit save can rename the same file", [] {
+    Scratch scratch;
+    Editor ed;
+    setup(ed, scratch.create("Names1610"));
+    ed.command("newscene");
+    ed.command("save Title");
+    const auto path = ed.scene().path;
+    ed.scene().name = "Working title";
+    ed.commit_change("Rename scene");
+    ed.step_frame_headless();
+    ed.command("undo");
+    CHECK(ed.scene().name == "Title" && ed.scene().path == path);
+    ed.command("redo");
+    CHECK(ed.scene().name == "Working title" && ed.scene().path == path);
+    ed.save_scene_target(false, path, "Chosen title");
+    CHECK(ed.scene().name == "Chosen title" && !ed.scene_dirty_for_test());
+    ed.command("undo");
+    CHECK(ed.scene().name == "Chosen title" && ed.scene().path == path && ed.scene_dirty_for_test());
+  });
+
+  test("1610: Save As keeps a later rename and its undo and redo while the worker lands", [] {
+    Scratch scratch;
+    for (int moves : {0, 1, 2, 3}) {
+      Editor ed;
+      setup(ed, scratch.create("LateNames1610-" + std::to_string(moves)));
+      ed.command("newscene");
+      ed.command("save Good");
+      ed.scene().name = "Working";
+      ed.commit_change("Rename scene");
+      ed.commit_undo();
+      ed.set_async_jobs_for_test(true);
+      ed.command("save Copy");
+      CHECK(ed.save_job_ && ed.scene().name == "Working");
+      if (moves == 3) {
+        // This earlier snapshot has its own original title and predates the worker clone.
+        ed.command("undo");
+        CHECK(ed.scene().name == "Good");
+      }
+      ed.scene().name = "Later";
+      ed.commit_change("Rename scene again");
+      ed.commit_undo();
+      if (moves == 1 || moves == 2) ed.command("undo");
+      if (moves == 2) ed.command("redo");
+      ed.save_job_wait();
+      const auto copy = ed.scene().path;
+      CHECK(fs::filename(copy) == "Copy.scene" && ed.scene_dirty_for_test());
+      CHECK(ed.scene().name == (moves == 1 ? "Copy" : "Later"));
+      Scene saved;
+      std::string error;
+      CHECK(load_scene(copy, saved, error) && saved.name == "Copy");
+      if (moves != 1) ed.command("undo");
+      CHECK(ed.scene().name == "Copy" && ed.scene().path == copy);
+      if (moves != 3) {
+        ed.command("undo");
+        CHECK(ed.scene().name == "Copy" && ed.scene().path == copy);
+        ed.command("redo");
+        CHECK(ed.scene().name == "Copy" && ed.scene().path == copy);
+      }
+      ed.command("redo");
+      CHECK(ed.scene().name == "Later" && ed.scene().path == copy && ed.scene_dirty_for_test());
+    }
+  });
+
+  test("1610: Animation Preview keeps a later title through the next edit and Undo during or after Save As", [] {
+    Scratch scratch;
+    for (bool during : {false, true}) {
+      Editor ed;
+      setup(ed, scratch.create(during ? "PreviewDuring1610" : "PreviewAfter1610"));
+      ed.command("newscene");
+      ed.command("create Cube");
+      ed.command("anim new Preview1610");
+      CHECK(ed.anim_clip_for_test());
+      ed.command("save Good");
+      ed.set_async_jobs_for_test(true);
+      ed.command("save Copy");
+      CHECK(ed.save_job_);
+      ed.scene().name = "Later";
+      ed.commit_change("Rename scene");
+      ed.commit_undo();
+      ed.command("anim preview on");
+      CHECK(ed.anim_preview_for_test());
+      ed.command("anim preview off");
+      CHECK(!ed.anim_preview_for_test() && ed.save_job_);
+      if (!during) ed.save_job_wait();
+      ed.command("create Sphere");
+      ed.commit_undo();
+      if (during) ed.save_job_wait();
+      const auto copy = ed.scene().path;
+      CHECK(fs::filename(copy) == "Copy.scene" && ed.scene().name == "Later" && ed.scene_dirty_for_test());
+      CHECK(ed.scene().find_by_name("Sphere"));
+      ed.command("undo");
+      CHECK(!ed.scene().find_by_name("Sphere") && ed.scene().name == "Later" && ed.scene().path == copy);
+      ed.command("undo");
+      CHECK(ed.scene().name == "Copy" && ed.scene().path == copy);
+      ed.command("redo");
+      CHECK(ed.scene().name == "Later" && ed.scene().path == copy);
+      ed.command("redo");
+      CHECK(ed.scene().find_by_name("Sphere") && ed.scene().name == "Later" && ed.scene().path == copy);
+    }
+  });
+
+  test("1610: Undo and Redo keep distinct scene names while a Save As fails", [] {
+    Scratch scratch;
+    Editor ed;
+    setup(ed, scratch.create("FailedNames1610"));
+    ed.command("newscene");
+    ed.command("save Good");
+    const auto good = ed.scene().path;
+    const auto blocked = fs::join(fs::parent(good), "Blocked.scene");
+    CHECK(fs::make_dirs(blocked));
+    ed.scene().name = "Working";
+    ed.commit_change("Rename scene");
+    ed.step_frame_headless();
+    ed.set_async_jobs_for_test(true);
+    ed.save_scene_target(false, blocked, "Blocked");
+    CHECK(ed.save_job_ && ed.scene().name == "Working" && ed.scene().path == good);
+    ed.command("undo");
+    CHECK(ed.scene().name == "Good" && ed.scene().path == good);
+    ed.save_job_wait();
+    CHECK(ed.scene().name == "Good" && ed.scene().path == good && ed.scene_dirty_for_test());
+    ed.save_scene_target(false, blocked, "Blocked");
+    ed.command("redo");
+    CHECK(ed.scene().name == "Working" && ed.scene().path == good);
+    ed.save_job_wait();
+    CHECK(ed.scene().name == "Working" && ed.scene().path == good && ed.scene_dirty_for_test());
+    ed.command("undo");
+    CHECK(ed.scene().name == "Good" && ed.scene().path == good);
+    ed.command("redo");
+    CHECK(ed.scene().name == "Working" && ed.scene().path == good);
+  });
+
+  test("1610: Undo during a failed Save As restores the paired root in its original journal only", [] {
+    Scratch scratch;
+    Editor ed;
+    const auto root = scratch.create("Linked1610");
+    setup(ed, root);
+    ed.command("newscene");
+    ed.command("create Cube");
+    ed.command("save Original");
+    const auto original = ed.scene().path;
+    const auto blocked = fs::join(fs::parent(original), "Blocked.scene");
+    CHECK(fs::make_dirs(blocked));
+    auto *cube = ed.scene().find_by_name("Cube");
+    CHECK(cube);
+    if (!cube) return;
+    const auto id = cube->id;
+    const auto storage = fs::join(scratch.base, "Revisions1610");
+    auto &ws = ed.livelink_workspace_;
+    ed.livelink_ = std::make_unique<livelink::Link>();
+    auto pair = [&] {
+      ws.scope(root, ed.scene().path, ed.scene_ident_);
+      if (!ws.enable_identity() || !ed.livelink_->start(0)) return false;
+      ed.livelink_->revision_context(storage, root, ws.path, ws.token, ws.generation);
+      return !ed.livelink_->enable_pairing().empty();
+    };
+    CHECK(pair());
+    const auto token = ws.token;
+    ed.command("select Cube");
+    ed.command("delete");
+    ed.set_async_jobs_for_test(true);
+    ed.save_scene_target(false, blocked, "Blocked");
+    CHECK(ed.save_job_ && ed.scene().path == original);
+    ed.command("undo");
+    ed.save_job_wait();
+    CHECK(ed.scene().find(id) && ed.scene().path == original && ed.scene_dirty_for_test());
+    ed.livelink_->stop();
+    artist126::revisionwire::Provider journal;
+    CHECK(journal.open({storage, root, original, token, ed.scene_ident_}));
+    const auto restored = journal.roots();
+    CHECK(restored.count(id) && restored.at(id).restore);
+    ed.command("save Copy");
+    ed.save_job_wait();
+    CHECK(ed.scene().path != original && ed.scene().name == "Copy");
+    CHECK(pair());
+    ed.command("redo");
+    CHECK(!ed.scene().find(id) && ed.scene().name == "Copy");
+    ed.livelink_->stop();
+    CHECK(journal.open({storage, root, ws.path, ws.token, ws.generation}));
+    CHECK(journal.roots().empty());
+  });
+
+  test("1610: Play refuses Save and Undo and Stop keeps the previous binding after a failed Save As", [] {
+    Scratch scratch;
+    Editor ed;
+    setup(ed, scratch.create("Failed1610"));
+    ed.command("newscene");
+    ed.command("create Cube");
+    ed.command("save Good");
+    const auto good = ed.scene().path;
+    const auto blocked = fs::join(fs::parent(good), "Blocked.scene");
+    CHECK(fs::make_dirs(blocked));
+    ed.command("subdivide 1");
+    ed.step_frame_headless();
+    ed.set_async_jobs_for_test(true);
+    ed.save_scene_target(false, blocked, "Blocked");
+    CHECK(ed.save_job_ && ed.save_job_->path == blocked && ed.scene().path == good);
+    ed.command("play");
+    CHECK(ed.playing_for_test());
+    ed.save_job_wait();
+    CHECK(ed.scene().path == good && ed.scene().name == "Good" && ed.scene_dirty_for_test());
+    const auto steps = ed.undo_steps_for_test();
+    ed.command("undo");
+    ed.command("save DuringPlay");
+    CHECK(ed.scene().path == good && ed.scene().name == "Good" && ed.scene_dirty_for_test());
+    CHECK(ed.undo_steps_for_test() == steps && !fs::exists(fs::join(fs::parent(good), "DuringPlay.scene")));
+    ed.command("stop");
+    CHECK(!ed.playing_for_test() && ed.scene().path == good && ed.scene().name == "Good");
+    ed.command("undo");
+    CHECK(ed.scene().path == good && ed.scene().name == "Good" && ed.scene_dirty_for_test());
+    ed.command("save");
+    ed.save_job_wait();
+    CHECK(!ed.scene_dirty_for_test() && ed.scene().path == good);
+  });
+}
+
+static void tests_modifier_index_1622() {
+  test("1622: edit the second array on a mesh, Blockout piece and light and undo together", [] {
+    Editor ed;
+    ed.init_headless(900, 600);
+    ed.command("newscene");
+    ed.command("selectall");
+    ed.command("delete");
+    ed.command("create Cube");
+    ed.command("blockout add box 1 1 1");
+    ed.command("blockout wait");
+    ed.command("create Point Light");
+    auto *cube = ed.scene().find_by_name("Cube");
+    auto *piece = ed.scene().find_by_name("Box");
+    auto *lamp = ed.scene().find_by_name("Point Light");
+    CHECK(cube && cube->mesh_filter() && piece && piece->get<BlockoutPiece>() && lamp && lamp->light());
+    if (!cube || !piece || !lamp) return;
+    const uint64_t ids[] = {cube->id, piece->id, lamp->id};
+    for (auto *object : {cube, piece, lamp}) {
+      auto *first = object->add<ArrayModifier>();
+      first->count = 6;
+      first->relative_offset = {};
+      first->constant_offset = {2, 0, 0};
+      object->add<MirrorModifier>()->enabled = false;
+      auto *second = object->add<ArrayModifier>();
+      second->count = 4;
+      second->relative_offset = {};
+    }
+    ed.select_for_test(ids[0], false);
+    ed.select_for_test(ids[1], true);
+    ed.select_for_test(ids[2], true);
+    ed.mark_changed_for_test("Two arrays on each selected object");
+    ed.step_frame_headless();
+    auto check = [&](int first, int second, float y) {
+      for (auto id : ids) {
+        auto *object = ed.scene().find(id);
+        CHECK(object);
+        if (!object) continue;
+        std::vector<ArrayModifier *> arrays;
+        for (auto &component : object->components)
+          if (auto *array = dynamic_cast<ArrayModifier *>(component.get())) arrays.push_back(array);
+        CHECK(arrays.size() == 2);
+        if (arrays.size() != 2) continue;
+        CHECK(arrays[0]->count == first && arrays[1]->count == second);
+        CHECK(arrays[0]->constant_offset.x == 2 && arrays[0]->constant_offset.y == 0);
+        CHECK(arrays[1]->constant_offset.x == 0 && arrays[1]->constant_offset.y == y);
+      }
+    };
+    ed.command("set ArrayModifier[2].Count 3");
+    ed.step_frame_headless();
+    ed.command("set array_modifier[2].ConstantOffset 0 2 0");
+    ed.step_frame_headless();
+    check(6, 3, 2);
+    ed.command("undo");
+    check(6, 3, 0);
+    ed.command("undo");
+    check(6, 4, 0);
+    ed.command("redo");
+    check(6, 3, 0);
+    ed.command("set ArrayModifier[1].Count 5");
+    check(5, 3, 0);
+    ed.command("set ArrayModifier.Count 7");
+    check(7, 7, 0);
+  });
+
+  test("1622: bad and missing array indices leave the stack and undo history alone", [] {
+    Editor ed;
+    ed.init_headless(900, 600);
+    ed.command("select Cube");
+    ed.command("component ArrayModifier");
+    ed.command("set ArrayModifier.Count 6");
+    auto *cube = ed.scene().find_by_name("Cube");
+    CHECK(cube && cube->get<ArrayModifier>());
+    if (!cube || !cube->get<ArrayModifier>()) return;
+    const auto id = cube->id;
+    const size_t before = ed.undo_steps_for_test();
+    for (const char *path : {"ArrayModifier[0].Count", "ArrayModifier[-1].Count", "ArrayModifier[].Count",
+                             "ArrayModifier[1x].Count", "ArrayModifier[1.Count", "ArrayModifier1].Count",
+                             "ArrayModifier[1][2].Count", "ArrayModifier[1].Count[2]", "ArrayModifier[1].",
+                             "ArrayModifier[18446744073709551616].Count", "ArrayModifier[2].Count"}) {
+      ed.command(std::string("set ") + path + " 2");
+      cube = ed.scene().find(id);
+      CHECK(cube && cube->get<ArrayModifier>() && cube->get<ArrayModifier>()->count == 6);
+      CHECK(ed.undo_steps_for_test() == before);
+    }
+    ed.command("set ArrayModifier[1].Count 2");
+    CHECK(cube->get<ArrayModifier>()->count == 2);
+    ed.command("set Lighting.LightmapResolution 12");
+    CHECK(ed.scene().lighting.texels_per_unit == 12);
+  });
+}
+
+namespace bl {
+struct LibraryDownloadTests {
+  static bool click(Editor &ed, const char *label) {
+    Recti r;
+    const bool found = ed.button_rect_for_test(label, r);
+    CHECK(found && !r.empty());
+    if (!found || r.empty()) return false;
+    r34_click(ed, r.x + r.w / 2, r.y + r.h / 2);
+    r34_steps(ed, 2);
+    return true;
+  }
+
+  static bool idle(const Editor &ed) {
+    return !ed.upd_.manual && !ed.upd_.want_libs && !ed.upd_.want_updates && !ed.upd_.download;
+  }
+
+  static void check(int width, int height, float scale) {
+    Editor ed;
+    ed.init_headless(width, height);
+    if (scale != 1.0f) ed.set_ui_scale_for_test(scale);
+    ed.prefs_for_test(fs::join(test_dir(), strprintf("1650-libraries-%d.txt", width)));
+    ed.record_buttons_for_test(true);
+
+    // A manual check joins the running job. Only this fixture completes it, with no worker or network.
+    const auto lookup = std::make_shared<Editor::UpdateCheck>();
+    ed.upd_.check = lookup;
+    ed.step_frame_headless();
+    if (!click(ed, "menubar:Edit") || !click(ed, "menu:Preferences...")) return;
+    CHECK(ed.prefs_open_for_test() && idle(ed) && ed.upd_.check == lookup);
+
+    Recti download;
+    const bool visible = ed.button_rect_for_test("Download...", download);
+    const auto &status = launch::status();
+    CHECK(visible == (!status.full && status.why != launch::Status::Chosen));
+    if (!visible) return;
+
+    // The checkbox is unlabelled in the control log. Its row has just one checkbox.
+    const int x = download.x + download.w / 2, y = download.y + download.h / 2;
+    Recti toggle;
+    for (const auto &c : ed.ui_for_test().controls)
+      if (c.layer > 0 && std::strcmp(c.kind, "checkbox") == 0 && c.r.contains(c.r.x, y)) toggle = c.r;
+    const Recti screen{0, 0, width, height};
+    std::printf("    Libraries %dx%d scale %.1f, Download... x=%d y=%d w=%d h=%d, checkbox x=%d y=%d\n",
+                width, height, scale, download.x, download.y, download.w, download.h, toggle.x, toggle.y);
+    CHECK(!toggle.empty() && screen.intersect(toggle) == toggle);
+    CHECK(!download.empty() && screen.intersect(download) == download);
+    if (toggle.empty() || !(screen.intersect(download) == download)) return;
+
+    const auto switch_libraries = [&](bool on) {
+      r34_click(ed, toggle.x + toggle.w / 2, toggle.y + toggle.h / 2);
+      ed.step_frame_headless();
+      std::string saved;
+      CHECK(fs::read_file(ed.prefs_path_for_test(), saved) && saved.find(on ? "use_libs=1\n" : "use_libs=0\n") != std::string::npos);
+    };
+    switch_libraries(false);
+    Recti current;
+    CHECK(!ed.button_rect_for_test("Download...", current));
+    r34_click(ed, x, y);  // The old target must be inert while libraries are off.
+    CHECK(ed.prefs_open_for_test() && idle(ed) && ed.upd_.check == lookup);
+    switch_libraries(true);
+    CHECK(ed.button_rect_for_test("Download...", current) && current == download);
+
+    ed.step_frame_headless({r34_mouse(R34ET::MouseMove, x, y)});
+    ed.step_frame_headless({r34_mouse(R34ET::MouseDown, x, y)});
+    CHECK(idle(ed));
+    ed.step_frame_headless({r34_mouse(R34ET::MouseMove, download.x - 1, y)});
+    ed.step_frame_headless({r34_mouse(R34ET::MouseUp, download.x - 1, y)});
+    CHECK(idle(ed) && ed.upd_.check == lookup);
+
+    r34_click(ed, x, y);
+    CHECK(ed.upd_.check == lookup && ed.upd_.manual && ed.upd_.want_libs && !ed.upd_.want_updates && !ed.upd_.download);
+    lookup->body = strprintf(R"([{"tag_name":"%s","assets":[{"name":"blendity-libs-%s-test.zip","size":1048576},{"name":"SHA256SUMS.txt"}]}])",
+                             releases::build_tag(), releases::platform());
+    lookup->state.store(Editor::UpdateCheck::Done);
+    ed.step_frame_headless();
+    CHECK(ed.prefs_open_for_test() && !ed.upd_.download);
+    ed.step_frame_headless({key_ev(platform::KEY_ESCAPE)});
+    r34_steps(ed, 3);
+    CHECK(ed.dialog_ == Editor::Dialog::Libraries && idle(ed));
+    CHECK(ed.button_rect_for_test("Download", current) && screen.intersect(current) == current);
+    if (!click(ed, "Not now")) return;
+    CHECK(!ed.dialog_open_for_test() && idle(ed) && !ed.libs_never_ask_);
+  }
+
+  static void run() {
+    test("1650 Libraries: all confirmation choices fit high scale", [] {
+      for (float scale : {2.0f, 3.0f}) {
+        Editor ed;
+        ed.init_headless(640, 1800);
+        ed.set_ui_scale_for_test(scale);
+        ed.record_buttons_for_test(true);
+        const auto json = strprintf(R"([{"tag_name":"%s","assets":[{"name":"blendity-libs-%s-test.zip","size":1048576},{"name":"SHA256SUMS.txt"}]}])",
+                                    releases::build_tag(), releases::platform());
+        CHECK(ed.show_libraries_for_test(json));
+        r34_steps(ed, 3);
+        Recti r;
+        int bottom = 0;
+        for (const char *label : {"Download", "Not now", "Never ask"}) {
+          CHECK(ed.button_rect_for_test(label, r) && !r.empty() && r.x >= 0 && r.right() <= 640 && r.y >= bottom && r.bottom() <= 1800);
+          bottom = r.bottom();
+        }
+        click(ed, "Not now");
+        CHECK(!ed.dialog_open_for_test() && idle(ed));
+      }
+    });
+
+    test("1650 Libraries: Download... follows the checkbox and waits for confirmation", [] { check(1280, 720, 1.0f); });
+    test("1650 Libraries: Download... fits a narrow editor at default scale", [] { check(624, 480, 1.0f); });
+    test("1650 Libraries: Download... fits a narrow editor at 150 percent scale", [] { check(640, 720, 1.5f); });
+  }
+};
+}  // namespace bl
+
+static void tests_recent_scenes_1660() {
+  test("1660 Open Recent keeps one row per scene and shows the project for matching names", [] {
+    Editor ed;
+    ed.init_headless(1280, 800);
+    ed.record_buttons_for_test(true);
+    const std::string root = fs::join(test_dir(), "recent1660");
+    const std::string north = fs::join(root, "North/Assets/Scenes/Dome.scene");
+    const std::string south = fs::join(root, "South/Assets/Scenes/Dome.scene");
+    const std::string alias = fs::join(fs::parent(north), "./Dome.scene");
+    const std::string missing = fs::join(root, "Missing.scene");
+    const std::string prefs = fs::join(root, "recent.txt");
+    CHECK(fs::make_dirs(fs::parent(north)) && fs::make_dirs(fs::parent(south)));
+    Scene saved;
+    build_default_scene(saved);
+    CHECK(save_scene(saved, north) && save_scene(saved, south));
+    std::string list = "recent_scenes=" + north + ";" + south + ";" + alias + ";" + missing;
+    for (int i = 0; i < 8; ++i) list += ";" + fs::join(root, std::to_string(i) + ".scene");
+    CHECK(fs::write_file(prefs, list + "\n"));
+    ed.prefs_for_test(prefs);
+    ed.load_prefs_for_test();
+    const auto &recent = ed.recent_scenes_for_test();
+    CHECK(recent.size() == 8 && recent[0] == north && recent[1] == south && recent[2] == missing);
+    CHECK(ed.open_scene_for_test(alias));
+    CHECK(recent.size() == 8 && fs::normalize(recent[0]) == fs::normalize(north) && recent[1] == south);
+    ed.step_frame_headless();
+    Recti row;
+    if (!ed.button_rect_for_test("menubar:File", row)) { CHECK(false); return; }
+    r34_click(ed, row.x + 4, row.y + 4);
+    ed.step_frame_headless();
+    if (!ed.button_rect_for_test("submenu:Open Recent", row)) { CHECK(false); return; }
+    ed.step_frame_headless({mouse_ev(platform::EventType::MouseMove, row.x + 4, row.y + 4)});
+    ed.step_frame_headless();
+    CHECK(ed.button_rect_for_test("menu:Dome.scene  (North)", row));
+    CHECK(ed.button_rect_for_test("menu:Missing.scene", row));
+    bool disabled = false;
+    for (const auto &control : ed.ui_for_test().controls)
+      if (control.label == "Missing.scene") disabled = !control.tab_stop;
+    CHECK(disabled);
+    bool path_shown = false;
+    for (const auto &tip : ed.ui_for_test().tooltip_texts) path_shown |= tip.second == south;
+    CHECK(path_shown);
+    if (!ed.button_rect_for_test("menu:Dome.scene  (South)", row)) { CHECK(false); return; }
+    r34_click(ed, row.x + row.w / 2, row.y + row.h / 2);
+    ed.step_frame_headless();
+    CHECK(ed.scene().path == south && recent.front() == south);
+  });
+}
+
+static void tests_scene_notices_1670() {
+  auto exercise = [](bool wrapped) {
+    Editor ed;
+    r34_open(ed);
+    // Face the cube so the X arrow points right, as r34_gizmo_drag_x assumes.
+    ed.command("camera 0 1.0 8 0 0.5 0");
+    r34_steps(ed, 4);
+    ed.set_clock_for_test(100.0);
+    ed.command("tool move");
+    ed.clear_selection_for_test();
+    ed.step_frame_headless();
+    const char *detail = wrapped ? "\nPick another surface or choose a different mode." : "";
+    Log::warn("Check the target before moving it.%s", detail);
+    Log::warn("Select a mesh to place the decal.%s", detail);
+    Log::warn("Choose a surface in the Scene view.%s", detail);
+    ed.step_frame_headless();
+    const auto frames = ed.toast_frames_for_test();
+    const Recti view = ed.scene_view_rect();
+    CHECK(frames.size() == 3);
+    if (frames.size() != 3) return;
+    auto *cube = ed.scene().find_by_name("Cube");
+    CHECK(cube);
+    if (!cube) return;
+    const Vec3 start = cube->world_position();
+    int x = 0, y = 0;
+    CHECK(ed.project_to_window(start, x, y));
+    int bottom = view.y;
+    for (const Recti &frame : frames) {
+      CHECK(frame.intersect(view) == frame && frame.y >= bottom);
+      if (wrapped) CHECK(frame.h > 30 && frame.y > view.y + view.h / 2);
+      CHECK(!frame.contains(x, y) && !frame.contains(x + 55, y));
+      bottom = frame.bottom();
+    }
+    r34_click(ed, x, y);
+    r34_steps(ed, 2);
+    CHECK(ed.active_object_for_test() == cube);
+    if (ed.active_object_for_test() != cube) return;
+    r34_gizmo_drag_x(ed, start, 40);
+    r34_steps(ed, 2);
+    CHECK(length(cube->world_position() - start) > 0.02f);
+    const auto after = ed.toast_frames_for_test();
+    CHECK(!after.empty());
+    if (after.empty()) return;
+    const Recti first = after.front();
+    r34_click(ed, first.x + first.w / 2, first.y + first.h / 2);
+    CHECK(!ed.window_rect_for_test(WindowKind::Console).empty());
+  };
+  test("1670 Three warnings leave the Cube and Move handle reachable in the 2 by 3 layout", [&] { exercise(false); });
+  test("1670 Wrapped warnings keep the center clear even with reduced margins", [&] { exercise(true); });
+}
+
+static void tests_uv_click_1681() {
+  using ET = platform::EventType;
+  test("1681 An island click selects without changing the mesh or history, then a drag undoes once", [] {
+    Editor ed;
+    ed.init_headless(1600, 900);
+    ed.set_guides_for_test(false);
+    ed.record_buttons_for_test(true);
+    ed.command("layout Default");
+    ed.command("select Cube");
+    ed.command("edit face");
+    ed.command("uv smart");
+    ed.command("window UV Editor");
+    ed.command("tool move");
+    for (int i = 0; i < 3; ++i) ed.step_frame_headless();
+    auto send = [&](ET t, int x, int y) { ed.step_frame_headless({mouse_ev(t, x, y)}); };
+    auto click = [&](int x, int y) {
+      send(ET::MouseMove, x, y);
+      send(ET::MouseDown, x, y);
+      send(ET::MouseUp, x, y);
+      ed.step_frame_headless();
+    };
+    Recti island;
+    CHECK(ed.button_rect_for_test("Island", island));
+    if (island.empty()) return;
+    click(island.x + island.w / 2, island.y + island.h / 2);
+    // Locate a face in the current zoom and layout before clearing the selection.
+    CHECK(ed.uv_select("island", 0));
+    ed.step_frame_headless();
+    Vec2 centre;
+    float arm = 0;
+    CHECK(ed.uv_gizmo_for_test(centre, arm));
+    if (arm <= 0) return;
+    CHECK(ed.uv_select("none"));
+    ed.step_frame_headless();
+    const auto id = ed.selected_object()->id;
+    auto mesh = [&]() { return ed.scene().find(id)->mesh_filter()->mesh; };
+    const MeshPtr before = mesh();
+    const auto version = before->version;
+    const auto depth = ed.undo_depth_for_test();
+    ed.clear_scene_dirty_for_test();
+    const int x = (int)std::round(centre.x), y = (int)std::round(centre.y);
+    click(x, y);
+    CHECK(ed.uv_selected_corners() > 0 && ed.edit_face_selected(0));
+    CHECK(mesh() == before && mesh()->version == version);
+    CHECK(!ed.scene_dirty_for_test() && ed.undo_depth_for_test() == depth);
+    ed.command("tool scale");
+    ed.step_frame_headless();
+    click(x, y);
+    CHECK(mesh() == before && mesh()->version == version);
+    CHECK(!ed.scene_dirty_for_test() && ed.undo_depth_for_test() == depth);
+    ed.command("tool move");
+    ed.step_frame_headless();
+    // A short drag with snap held resolves to the same UV coordinates.
+    auto snapped = [&](ET type, int px) {
+      auto event = mouse_ev(type, px, y);
+      event.mods = platform::MOD_CTRL;
+      ed.step_frame_headless({event});
+    };
+    snapped(ET::MouseDown, x);
+    snapped(ET::MouseMove, x + 1);
+    snapped(ET::MouseUp, x + 1);
+    ed.step_frame_headless();
+    CHECK(mesh() == before && mesh()->version == version);
+    CHECK(!ed.scene_dirty_for_test() && ed.undo_depth_for_test() == depth);
+    send(ET::MouseDown, x, y);
+    send(ET::MouseMove, x + 30, y);
+    send(ET::MouseUp, x, y);
+    ed.step_frame_headless();
+    const auto bytes = before->uvs.size() * sizeof(Vec2);
+    CHECK(std::memcmp(mesh()->uvs.data(), before->uvs.data(), bytes) == 0);
+    CHECK(!ed.scene_dirty_for_test() && ed.undo_depth_for_test() == depth);
+    send(ET::MouseDown, x, y);
+    send(ET::MouseMove, x + 30, y);
+    send(ET::MouseUp, x + 30, y);
+    ed.step_frame_headless();
+    CHECK(ed.scene_dirty_for_test() && ed.undo_depth_for_test() == depth + 1);
+    CHECK(ed.undo_label_for_test(0) == "UV Transform");
+    CHECK(std::memcmp(mesh()->uvs.data(), before->uvs.data(), bytes) != 0);
+    ed.command("undo");
+    ed.step_frame_headless();
+    CHECK(std::memcmp(mesh()->uvs.data(), before->uvs.data(), bytes) == 0);
+
+    // A small drag starting at the scale pivot should grow the island gently,
+    // including when its centre is exactly under the initial mouse position.
+    ed.command("tool scale");
+    CHECK(ed.uv_select("island", 0));
+    ed.step_frame_headless();
+    CHECK(ed.uv_gizmo_for_test(centre, arm));
+    const int cx = (int)std::round(centre.x), cy = (int)std::round(centre.y);
+    const auto scale_depth = ed.undo_depth_for_test();
+    const auto first = before->face_offsets[0];
+    const float initial = length(before->uvs[first + 1] - before->uvs[first]);
+    CHECK(initial > 0);
+    send(ET::MouseMove, cx, cy);
+    send(ET::MouseDown, cx, cy);
+    send(ET::MouseMove, cx + 8, cy);
+    send(ET::MouseUp, cx + 8, cy);
+    ed.step_frame_headless();
+    const float scaled = length(mesh()->uvs[first + 1] - mesh()->uvs[first]);
+    CHECK(scaled > initial && scaled < initial * 1.5f);
+    CHECK(ed.undo_depth_for_test() == scale_depth + 1);
+    ed.command("undo");
+    ed.step_frame_headless();
+    CHECK(std::memcmp(mesh()->uvs.data(), before->uvs.data(), bytes) == 0);
+  });
+
+  test("1681 The UV numeric Move button fits the window and responds at its right edge", [] {
+    for (const int width : {1600, 1024}) {
+      Editor ed;
+      ed.init_headless(width, 900);
+      ed.set_guides_for_test(false);
+      ed.record_buttons_for_test(true);
+      ed.command("layout Default");
+      ed.command("select Cube");
+      ed.command("edit face");
+      ed.command("uv smart");
+      ed.command("window UV Editor");
+      ed.command("uvsel all");
+      for (int i = 0; i < 3; ++i) ed.step_frame_headless();
+      const auto view = ed.uv_rect_for_test();
+      Recti move;
+      CHECK(ed.button_rect_for_test("Move", move));
+      CHECK(!move.empty() && move.x >= view.x && move.right() <= view.right() && move.bottom() <= view.bottom());
+      for (const char *label : {"Flip V", "Fit", "Center", "uv:Align", "Move"}) {
+        Recti button;
+        CHECK(ed.button_rect_for_test(label, button));
+        CHECK(!button.empty() && button.x >= view.x && button.right() <= view.right());
+        CHECK(button.y >= view.y && button.bottom() <= view.bottom());
+      }
+      if (width == 1600) {
+        Recti align;
+        CHECK(ed.button_rect_for_test("uv:Align", align));
+        CHECK(!align.empty() && align.x >= view.x && align.right() <= view.right());
+        CHECK(align.y >= view.y && align.bottom() <= view.bottom());
+        auto &u = ed.ui_for_test();
+        Recti center;
+        CHECK(ed.button_rect_for_test("Center", center));
+        const int numeric = 4 * u.px(48) + u.px(54) + u.px(48) + u.px(40);
+        const bool fits = center.right() + u.px(1) + u.px(68) + u.px(8) + numeric <= view.right();
+        if (fits && view.w >= u.px(760)) CHECK(align.y == move.y && align.right() <= move.x);
+        else CHECK(align.bottom() <= move.y);
+        CHECK(align.w >= ed.ui_for_test().px(68) && align.w <= ed.ui_for_test().px(80));
+      }
+      if (move.empty()) continue;
+      auto *cube = ed.selected_object();
+      const auto before = cube->mesh_filter()->mesh->uvs[0];
+      const int x = move.right() - 2, y = move.y + move.h / 2;
+      ed.step_frame_headless({mouse_ev(ET::MouseMove, x, y)});
+      ed.step_frame_headless({mouse_ev(ET::MouseDown, x, y)});
+      ed.step_frame_headless({mouse_ev(ET::MouseUp, x, y)});
+      ed.step_frame_headless();
+      CHECK_NEAR(cube->mesh_filter()->mesh->uvs[0].x - before.x, 0.1f, 1e-6f);
+    }
+  });
+}
+
+static void tests_docks_1690() {
+  test("1690: Network and Version Control draw their own controls beside retired tabs", [] {
+    Editor ed;
+    ed.init_headless(1440, 820);
+    ed.record_buttons_for_test(true);
+    ed.dock_reset_for_test("H(0.5,L(21,27:1),L(22,26:1))");
+    for (int i = 0; i < 3; ++i) ed.step_frame_headless();
+    Recti git;
+    CHECK(ed.button_rect_for_test("Project Git", git) && git.w > 0);
+    if (bl::collab::PeerTransport::available()) {
+      Recti refresh;
+      CHECK(ed.button_rect_for_test("Refresh Nearby Sessions", refresh) && refresh.w > 0);
+    } else {
+      // Lite draws the unavailable message in place of the LAN controls.
+      const Recti pane = ed.window_rect_for_test(WindowKind::Network);
+      const auto &fb = ed.framebuffer();
+      bool ink = false;
+      for (int y = pane.y + 6; y < pane.y + 40 && y < pane.bottom(); ++y) {
+        const auto row = fb.pixels.begin() + (size_t)y * fb.width;
+        ink |= std::any_of(row + pane.x + 6, row + pane.right() - 20,
+                           [&](uint32_t pixel) { return pixel != ed.ui_for_test().theme.panel; });
+      }
+      CHECK(pane.w > 100 && ink);
+    }
+  });
+
+  test("1690: History's Redo restores an image edit in a layout with retired tabs", [] {
+    Editor ed;
+    ed.init_headless(1440, 820);
+    ed.record_buttons_for_test(true);
+    ed.dock_reset_for_test("H(0.660,L(19,21:0),L(22,23:1))");
+    const auto png = fs::join(test_dir(), "1690-image.png");
+    std::vector<uint32_t> pixels(40 * 30, 0xFF808080u);
+    CHECK(write_png(png, pixels.data(), 40, 30, 40));
+    ed.command("develop open " + png);
+    ed.command("develop set Exposure.Exposure 1");
+    for (int i = 0; i < 3; ++i) ed.step_frame_headless();
+    auto &image = ed.edit_doc_for_test();
+    CHECK(image.can_undo());
+    Recti undo;
+    CHECK(ed.button_rect_for_test("Undo", undo));
+    if (!undo.empty()) r34_click(ed, undo.x + undo.w / 2, undo.y + undo.h / 2);
+    ed.step_frame_headless();
+    CHECK(image.can_redo());
+    Recti redo;
+    CHECK(ed.button_rect_for_test("Redo", redo));
+    if (!redo.empty()) r34_click(ed, redo.x + redo.w / 2, redo.y + redo.h / 2);
+    CHECK(!image.can_redo() && image.can_undo());
+  });
+
+  test("1690: old layouts keep the selected Board and collapse empty drawing panes in main and floating windows", [] {
+    Editor ed;
+    ed.init_headless(1200, 800);
+    static_assert((int)WindowKind::Draw == 21 && (int)WindowKind::Layers == 22 && (int)WindowKind::Board == 24);
+    const auto default_dock = ed.dock_serialize_for_test();
+    ed.dock_reset_for_test("H(0.5,V(0.2,L(21,22:0),L(21,0,22,24,1:3)),L(3:0))");
+    CHECK(ed.dock_serialize_for_test() == "H(0.500,L(0,24,1:1),L(3:0))");
+    ed.step_frame_headless();
+    CHECK(ed.window_rect_for_test(WindowKind::Board).w > 0);
+    ed.dock_reset_for_test("V(0.5,L(21:0),L(22:0))");
+    CHECK(ed.dock_serialize_for_test() == default_dock);
+    ed.restore_windows_for_test("W(100,100,600,500,0,L(21,22:1))W(200,200,600,500,0,H(0.5,L(22:0),L(21,0,24:2)))");
+    CHECK(ed.window_count_for_test() == 2);
+    CHECK(ed.windows_layout_for_test().find("L(0,24:1)") != std::string::npos);
+    CHECK(ed.in_window_dock_for_test(1, WindowKind::Board) && !ed.in_window_dock_for_test(1, WindowKind::Draw));
+    ed.step_window_headless(1, {});
+    CHECK(ed.window_for_test(1) && ed.window_for_test(1)->dock->parent == nullptr);
+  });
+
+  test("1690: the Board stays reachable from Reference & Planning and the palette while both drawing layouts and windows retire", [] {
+    Editor ed;
+    ed.init_headless(1200, 800);
+    ed.command("layout save Drawing");
+    ed.command("layout save drawing with references");
+    const auto names = ed.workspace_names_for_test();
+    CHECK(std::find(names.begin(), names.end(), "drawing with references") == names.end());
+    for (const char *name : {"Drawing", "Drawing with References"})
+      CHECK(std::find(names.begin(), names.end(), name) == names.end());
+    ed.command("layout Reference & Planning");
+    CHECK(ed.in_main_dock_for_test(WindowKind::Board));
+    ed.command("layout Blocking Out");
+    for (const char *line : {"window Draw", "window Layers", "dock move Draw newwindow", "dock move Layers newwindow"})
+      ed.command(line);
+    ed.step_frame_headless();
+    CHECK(ed.window_count_for_test() == 1 && !ed.in_main_dock_for_test(WindowKind::Draw) && !ed.in_main_dock_for_test(WindowKind::Layers));
+    const auto entries = ed.palette_names_for_test("");
+    for (const char *name : {"Draw Window", "Layers Window", "Layout: Drawing", "Layout: Drawing with References", "Open Draw Tab"})
+      CHECK(std::find(entries.begin(), entries.end(), name) == entries.end());
+    ed.command("palette run Board Window");
+    ed.step_frame_headless();
+    CHECK(ed.window_rect_for_test(WindowKind::Board).w > 0);
+  });
+
+  test("1690: My Tools and shortcuts skip retired commands and retain Board and mesh drawing", [] {
+    Editor ed;
+    ed.init_headless(1200, 800);
+    const std::string prefs = fs::join(test_dir(), "1690-docks.txt");
+    CHECK(fs::write_file(prefs, "layout=L(21,0,22,24:3)\nworkspace=Drawing\nopened=21;22;24\n"
+                                "panel=Views|Draw Window;window Layers;sketch on;board newpaper;Board Window;draw rectangle\n"
+                                "useraction=user.1|Old sketch|window Draw\nuseraction=user.2|Reference|window Board\n"));
+    ed.prefs_for_test(prefs);
+    ed.load_prefs_for_test();
+    CHECK(ed.dock_serialize_for_test() == "L(0,24:1)");
+    CHECK(ed.panels_prefs_text_for_test() == "panel=Views|Board Window;draw rectangle\n");
+    CHECK(ed.user_actions_count_for_test() == 1);
+    ed.command("panel add Views layout Drawing with References");
+    ed.command("shortcut Ctrl+Shift+U board openpaper Old");
+    CHECK(ed.panels_prefs_text_for_test() == "panel=Views|Board Window;draw rectangle\n");
+    CHECK(ed.user_actions_count_for_test() == 1);
+    CHECK(ed.ui_file_text_for_test().find("workspace=Custom\n") != std::string::npos);
+  });
+}
+
+static void tests_editing_1694() {
+  auto click = [](Editor &ed, const std::string &label) {
+    Recti r;
+    CHECK(ed.button_rect_for_test(label, r) && !r.empty());
+    if (!r.empty()) r34_click(ed, r.x + r.w / 2, r.y + r.h / 2);
+    ed.step_frame_headless();
+  };
+  test("1694: Develop the Last Render selects Editing and keeps the comparison, masks and both histories", [&] {
+    Editor ed;
+    ed.init_headless(1440, 900);
+    ed.record_buttons_for_test(true);
+    ed.set_guides_for_test(true);
+    ed.command("layout Editing");
+    ed.step_frame_headless();
+    Image pic;
+    pic.resize(40, 30);
+    std::fill(pic.pixels.begin(), pic.pixels.end(), 0xFF808080u);
+    ed.set_render_image_for_test(pic);
+    auto &doc = ed.edit_doc_for_test();
+    ed.command("develop open render");
+    ed.command("develop preset Cinematic Teal-Orange");
+    ed.command("develop mask 0 add radial");
+    ed.command("develop split 0.37");
+    ed.command("develop add Exposure");
+    ed.command("develop undo");
+    const auto revision = doc.revision();
+    const auto result = doc.result().px;
+    const auto source = doc.source().px;
+    CHECK(doc.stack().size() == 4 && doc.can_undo() && doc.can_redo() && doc.edit_path().empty());
+    click(ed, "Render");  // The Editing panel's own Render button.
+    CHECK(doc.revision() == revision && doc.result().px == result);
+    const Recti tab = ed.tab_rect_for_test(WindowKind::Render);
+    CHECK(!tab.empty());
+    if (!tab.empty()) r34_click(ed, tab.x + tab.w / 2, tab.y + tab.h / 2);
+    ed.step_frame_headless();
+    CHECK(ed.focused_window_for_test() == (int)WindowKind::Render);
+    click(ed, "Develop the Last Render");
+    CHECK(ed.focused_window_for_test() == (int)WindowKind::Editing);
+    CHECK(ed.ui_for_test().button_rects.count("Before / After") == 1);
+    CHECK(doc.revision() == revision && doc.source().px == source && doc.result().px == result);
+    CHECK(doc.stack().size() == 4 && doc.stack()[0].mask.size() == 1 && ed.edit_split_for_test() == 0.37f);
+    click(ed, "Redo");
+    CHECK(doc.stack().size() == 5);
+    click(ed, "Undo");
+    CHECK(doc.stack().size() == 4 && doc.result().px == result);
+    const std::string path = fs::join(test_dir(), "1694-render.edit");
+    ed.command("develop save " + path);
+    CHECK(!doc.source_path().empty());
+    click(ed, "Develop the Last Render");
+    CHECK(doc.stack().size() == 4 && doc.can_redo() && doc.result().px == result);
+    pic.pixels.back() = 0xFF808081u;
+    ed.set_render_image_for_test(pic);
+    click(ed, "Develop the Last Render");
+    CHECK(doc.source().px != source && doc.stack().empty() && !doc.can_undo() && !doc.can_redo());
+  });
+
+  test("1694: a missing render keeps the picture, and a render supersedes file reads and equal-sized sources", [] {
+    Editor ed;
+    ed.init_headless(900, 700);
+    Image pic;
+    pic.resize(40, 30);
+    std::fill(pic.pixels.begin(), pic.pixels.end(), 0xFF808080u);
+    const std::string path = fs::join(test_dir(), "1694-image.png");
+    CHECK(write_png(path, pic.pixels.data(), pic.width, pic.height, pic.width));
+    ed.command("develop open " + path);
+    ed.command("develop add Exposure");
+    auto &doc = ed.edit_doc_for_test();
+    const auto source = doc.source().px;
+    ed.command("develop open render");
+    CHECK(doc.source_path() == path && doc.stack().size() == 1 && doc.can_undo());
+    ed.set_render_image_for_test(pic);
+    ed.command("develop open render");
+    CHECK(doc.source().px == source && doc.label() == "Render" && doc.stack().empty());
+    ed.command("develop add Contrast");
+    ed.set_async_jobs_for_test(true);
+    ed.command("develop open " + path);
+    CHECK(doc.loading());
+    ed.command("develop open render");
+    ed.step_frame_headless();
+    CHECK(!doc.loading() && doc.label() == "Render" && doc.stack().size() == 1 && doc.can_undo());
+    auto texture = ed.new_texture_asset_for_test("Bricks");
+    CHECK(texture != nullptr);
+    if (!texture) return;
+    texture->width = texture->height = 128;
+    texture->touch();
+    ed.command("develop open texture " + texture->asset_path);
+    CHECK(doc.label().find("Texture: ") == 0 && doc.source().w == 128);
+    ed.command("develop add Exposure");
+    pic.resize(128, 128);
+    const Bitmap albedo = texture->output(0);
+    CHECK(albedo.rgba8.size() == pic.pixels.size() * 4);
+    if (albedo.rgba8.size() != pic.pixels.size() * 4) return;
+    for (size_t i = 0; i < pic.pixels.size(); i++) {
+      const uint8_t *p = albedo.rgba8.data() + i * 4;
+      pic.pixels[i] = 0xFF000000u | (uint32_t)p[0] << 16 | (uint32_t)p[1] << 8 | p[2];
+    }
+    ed.set_render_image_for_test(pic);
+    ed.command("develop open render");
+    CHECK(doc.label() == "Render" && doc.stack().empty() && !doc.can_undo());
+  });
+
+  test("1694: reopening linear light applies the current view and exposure without losing the stack", [] {
+    Editor ed;
+    ed.init_headless(900, 700);
+    auto &render = ed.scene().render;
+    render.engine = 1;
+    render.width = 64, render.height = 48, render.percent = 100, render.samples = 1;
+    render.denoise = false;
+    ed.command("device cpu");
+    ed.command("render");
+    for (int frame = 0; frame < 20000 && ed.rendering_for_test(); ++frame) ed.step_frame_headless();
+    CHECK(!ed.rendering_for_test());
+    ed.command("develop open render");
+    auto &doc = ed.edit_doc_for_test();
+    const auto &light = ed.render_linear_for_test();
+    CHECK(!light.empty() && doc.source().px.size() == light.size() / 3 * 4);
+    if (light.empty() || doc.source().px.empty()) return;
+    CHECK(doc.source().px[0] == light[0] && doc.source().px[1] == light[1] && doc.source().px[2] == light[2]);
+    ed.command("develop add Contrast");
+    render.view_transform = view_transform_setting(ViewTransform::ACES);
+    render.exposure = 1.5f;
+    ed.command("develop open render");
+    CHECK(doc.view() == ViewTransform::ACES && doc.view_exposure() == 1.5f && doc.stack().size() == 1 && doc.can_undo());
+  });
+
+  test("1694: Preset, Before / After, Undo and Redo fit and work at narrow and full widths", [&] {
+    for (float scale : {1.0f, 1.5f}) {
+      for (int width : {459, 460, 467, 1100}) {
+        Editor ed;
+        ed.init_headless(width + (int)(4 * scale), 900);
+        ed.set_ui_scale_for_test(scale);
+        ed.record_buttons_for_test(true);
+        ed.dock_reset_for_test("L(19:0)");
+        Image pic;
+        pic.resize(40, 30);
+        std::fill(pic.pixels.begin(), pic.pixels.end(), 0xFF808080u);
+        ed.set_render_image_for_test(pic);
+        ed.command("develop open render");
+        ed.step_frame_headless();
+        auto &u = ed.ui_mut_for_test();
+        const Recti pane = ed.window_rect_for_test(WindowKind::Editing);
+        CHECK(pane.w == width);
+        Recti preset;
+        for (const auto &control : u.controls)
+          if (control.label == "Preset..." && control.layer == 0) preset = control.r;
+        CHECK(preset.w >= u.font.text_width("Preset...") + preset.h + u.px(5));
+        Recti previous = preset;
+        for (const char *label : {"Before / After", "Undo", "Redo"}) {
+          Recti r;
+          CHECK(ed.button_rect_for_test(label, r) && r.w >= u.font.text_width(label) + 2 * u.px(4));
+          CHECK(r.x >= pane.x && r.right() <= pane.right() && r.bottom() <= pane.bottom());
+          CHECK(r.y >= previous.bottom() || (r.y == previous.y && r.x >= previous.right()));
+          previous = r;
+        }
+        if (preset.empty()) continue;
+        r34_click(ed, preset.x + preset.w / 2, preset.y + preset.h / 2);
+        click(ed, "menu:Cinematic Teal-Orange");
+        auto &doc = ed.edit_doc_for_test();
+        CHECK(doc.stack().size() == 4 && doc.can_undo());
+        click(ed, "Before / After");
+        CHECK(ed.edit_split_for_test() == 0.5f);
+        click(ed, "Undo");
+        CHECK(doc.stack().empty() && doc.can_redo());
+        click(ed, "Redo");
+        CHECK(doc.stack().size() == 4 && !doc.can_redo());
+      }
+    }
+  });
+}
+
 void run_editor_tests() {
+  tests_editing_1694();
+  tests_docks_1690();
+  tests_uv_click_1681();
+  tests_scene_notices_1670();
+  tests_recent_scenes_1660();
+  bl::ProjectDestinationTests::register_save_history();
+  tests_export_textures_1591();
+  tests_face_slot_1587();
   tests_dense_paint_0924();
   test("0920: surface job memory counts private paint copies through landing, including groups and masks",
        bl::ProjectDestinationTests::surface_snapshot_memory);
@@ -20436,5 +21600,7 @@ void run_editor_tests() {
   tests_selection_0884();
   tests_edit_0886();
   tests_jobs_0905();
+  tests_modifier_index_1622();
+  bl::LibraryDownloadTests::run();
   coverage_tests();
 }

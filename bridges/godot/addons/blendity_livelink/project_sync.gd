@@ -13,6 +13,7 @@ const MODES := ["protect", "automatic", "two_way"]
 var pair := ""
 var mode := ""
 var display := Display.new()
+var rejected_final := false
 
 
 static func token(value) -> bool:
@@ -182,6 +183,7 @@ func _control(j: Dictionary, a, id: int, record: Dictionary) -> bool:
 
 
 func apply(j: Dictionary, bin: PackedByteArray, a) -> bool:
+	rejected_final = false
 	var r = j.get("revision126")
 	if not r is Dictionary or r.get("type") != "revision126" or not scoped(r) or not decimal(r.get("object"), "9007199254740991"):
 		return false
@@ -196,7 +198,13 @@ func apply(j: Dictionary, bin: PackedByteArray, a) -> bool:
 		if not bin.is_empty() or not _control(j, a, id, record):
 			return false
 	else:
-		if r.get("op") not in ["preview", "final", "cancel"] or record.get("deleted", false) or not owned(a, id):
+		var guarded: bool = is_same(j.get("guard127"), true) and is_same(j.get("history127"), true) and r.get("op") == "final" and r.component == "mesh" and r.asset == "" and j.get("id") == id
+		if r.get("op") not in ["preview", "final", "cancel"] or record.get("deleted", false):
+			return false
+		if not guarded and not owned(a, id):
+			return false
+		if guarded and previous.get("revision") == r.revision and previous.get("op") == "rejected":
+			rejected_final = true
 			return false
 		if not newer(r.revision, record.get("barrier", "")):
 			return false
@@ -206,13 +214,22 @@ func apply(j: Dictionary, bin: PackedByteArray, a) -> bool:
 		var receipts: Dictionary = record.get("receipts", {})
 		if receipts.has(r.revision) and not advance:
 			return false
-		if r.op == "cancel":
+		if guarded:
+			# Check live ownership again before allowing the final to touch the mesh.
+			var n = a.objects.get(id)
+			if not owned(a, id) or not n is MeshInstance3D or not a.geometry.allows_preview(a, n, j):
+				rejected_final = true
+			elif not display.receive(a, id, j, bin):
+				rejected_final = true
+		elif r.op == "cancel":
 			if not advance or not bin.is_empty():
 				return false
 			display.clear(id)
 		elif not display.receive(a, id, j, bin):
 			return false
-		streams[r.component] = {"revision":r.revision, "asset":r.asset, "op":r.op}
+		if j.has("history127") and is_same(j.get("prepare127"), true):
+			return true
+		streams[r.component] = {"revision":r.revision, "asset":r.asset, "op":"rejected" if rejected_final else r.op}
 		record.streams = streams
 		receipts[r.revision] = true
 		record.receipts = receipts
@@ -220,7 +237,7 @@ func apply(j: Dictionary, bin: PackedByteArray, a) -> bool:
 		record.high = r.revision
 	records[r.object] = record
 	a.root.set_meta(RECORDS, records)
-	return true
+	return not rejected_final
 
 
 # Native presence is independent of the sender inventory. In particular an

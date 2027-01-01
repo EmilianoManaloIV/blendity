@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
+// 1544: the old operation that absorbs pieces and merges shared faces is now explicit (--merge).
+// These tests cover that operation, including removal of the former owners. Editable joins use test_blockout_sections.
 #include "../test_common.h"
 
 #include "../../src/editor/vg124/remap.h"
@@ -199,7 +201,7 @@ void run_vg124_1033_tests() {
 
     editor.select_for_test(left->id, false);
     rebuild(editor);
-    editor.command("blockout join VolumeLeft VolumeRight");
+    editor.command("blockout join --merge VolumeLeft VolumeRight");
     CHECK(scene.find(removed) == nullptr);
     const GameObject *surviving_piece = scene.find(piece_id);
     CHECK(surviving_piece && surviving_piece->parent == left);
@@ -264,7 +266,7 @@ void run_vg124_1033_tests() {
     const auto previous_baked_mesh = baked->get<MeshFilter>()->mesh;
     const auto depth = editor.undo_depth_for_test();
     const OwnerId baked_id = baked->id;
-    editor.command("blockout join LiveVolumeBlockout AlreadyBaked");
+    editor.command("blockout join --merge LiveVolumeBlockout AlreadyBaked");
     const GameObject *unchanged = scene.find(baked_id);
     CHECK(unchanged && unchanged == baked && unchanged->get<BlockoutBaked>());
     CHECK(live->get<MeshFilter>()->mesh == previous_mesh);

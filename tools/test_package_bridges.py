@@ -16,7 +16,7 @@ import package_bridges
 import unity_meta
 
 
-VERSION = "1.2.6"  # Bridge release, independent of the application VERSION.
+VERSION = "1.2.7"  # Bridge release, independent of the application VERSION.
 ROOT = Path(package_bridges.BRIDGES)
 BLENDER = ROOT / "blender/blendity_livelink"
 GODOT = ROOT / "godot/addons/blendity_livelink"
@@ -38,7 +38,7 @@ class BridgePackages(unittest.TestCase):
         self.assertEqual(json.loads((UNITY / "package.json").read_bytes())["version"], VERSION)
         unreal = json.loads((UNREAL / "BlendityLiveLink.uplugin").read_bytes())
         self.assertEqual(unreal["VersionName"], VERSION)
-        self.assertEqual(unreal["Version"], 6)
+        self.assertEqual(unreal["Version"], 7)
 
         protocol = UNREAL / "Source/BlendityLiveLink"
         for path, symbol in [(BLENDER / "discovery.py", "BRIDGE_VERSION"),

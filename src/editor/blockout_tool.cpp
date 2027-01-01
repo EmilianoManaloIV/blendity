@@ -14,7 +14,8 @@
 // a quarter round the surface's normal, and by default they rise (an arch spans) along the rectangle's longer side.
 #include "editor.h"
 
-#include "artist126/placement/a126_placement_snap.h"
+#include "blockout_snap.h"
+#include "blockout_sphere_choices.h"
 #include "blockout_pick.h"
 
 #include "../core/core.h"
@@ -28,15 +29,6 @@
 namespace bl {
 
 namespace {
-
-artist126::placement::Mode room_placement(const artist126::settings::Store &settings) {
-  return artist126::placement::mode(settings.get(artist126::settings::Scope::Project, "", "placement"));
-}
-
-Recti placement_bar(ui::Context &u, const Recti &view) {
-  const int width = std::min(view.w / 3, std::max(u.px(78), u.font.text_width("Blockout") + u.px(16))) * 3;
-  return {view.x + (view.w - width) / 2, std::max(view.y, view.bottom() - u.row_h() - u.px(8)), width, u.row_h()};
-}
 
 /* The axis a footprint's first side lies along: a horizontal one on a wall, the world's X laid into a floor or a ceiling. */
 Vec3 surface_axis(Vec3 n) {
@@ -507,7 +499,7 @@ static void placement_mesh_targets(const Scene &scene, artist126::placement::Tar
 Vec3 Editor::room_snap_point(Vec3 p, Vec3 n) {
   namespace placement = artist126::placement;
   if (ui_.in.ctrl() || !scene_ || !finite3(p) || !finite3(n) || length_sq(n) < 0.5f) return p;
-  const auto mode = room_placement(artist_project_);
+  const auto mode = blockout_snap::mode(artist_project_);
   if (mode == placement::Mode::Free) return p;
   placement::Targets targets{p, n};
   if (mode == placement::Mode::Blockout) {
@@ -583,7 +575,7 @@ bool Editor::room_update(const Recti &view) {
     return true;
   }
   // Leave the press for the buttons drawn over the scene. A release still completes a footprint drag.
-  if (in.pressed[0] && u.hovered(placement_bar(u, view))) {
+  if (in.pressed[0] && u.hovered(blockout_snap::placement_bar(u, view, !last_op_hidden_ && obj_last_valid()))) {
     in.double_clicked[0] = false;
     return true;
   }
@@ -709,7 +701,7 @@ bool Editor::room_update(const Recti &view) {
   else {
     h = closest_on_line_to_ray(centre, r.normal, ray);
     if (!in.ctrl() && finite_bits(h)) {
-      const auto mode = room_placement(artist_project_);
+      const auto mode = blockout_snap::mode(artist_project_);
       if (mode == artist126::placement::Mode::Blockout)
         h = artist126::placement::snap_height(h, centre, r.normal, blockout_targets({}));
       else if (mode == artist126::placement::Mode::Editor && snap_ && finite_bits(snap_move_) && snap_move_ > 0.0f)
@@ -741,9 +733,45 @@ bool Editor::room_update(const Recti &view) {
 
 /* The footprint and the room's box over the picture, the numbers beside the mouse; before the first press, a ground marker under it. */
 void Editor::room_draw(const Recti &view) {
-  if (!room_.active) return;
-  room_.preview = DrawnPiece(), room_.preview_lines = 0;  // (set again below while a piece is in progress)
   auto &u = ui_;
+  auto draw_bar = [&] {
+    const char *label = "";
+    auto selected = blockout_snap::mode(artist_project_);
+    const Recti bar = blockout_snap::placement_bar(u, view, !last_op_hidden_ && obj_last_valid());
+    if (bar.empty()) return artist126::placement::choices[(int)selected].label;
+    Recti button{bar.x, bar.y, bar.w / 3, bar.h};
+    for (const auto &choice : artist126::placement::choices) {
+      if (u.record_buttons) u.button_rects[std::string("blockout:snap:") + choice.key] = button;
+      const bool current = choice.id == selected;
+      if (u.button(button, choice.label, current) && !current) {
+        room_options_command({"blockout", "roomopt", "placement", choice.key});
+        selected = blockout_snap::mode(artist_project_);
+      }
+      u.tooltip(choice.tip);
+      button.x += button.w;
+    }
+    // Mark the committed choice after all buttons have handled release, including failed saves.
+    button.x = bar.x;
+    for (const auto &choice : artist126::placement::choices) {
+      if (choice.id == selected) {
+        // Distinguish the selected button from the one being pressed even without colour.
+        const int mark = std::min(u.px(2), button.h);
+        u.canvas.fill_rect({button.x, button.bottom() - mark, button.w, mark}, u.theme.text_bright);
+        label = choice.label;
+      }
+      button.x += button.w;
+    }
+    return label;
+  };
+  if (!room_.active) {
+    if (!playing_ && !edit_mode_ && scene_ && blockout_snap::selected(*scene_, selection_)) {
+      u.canvas.push_clip(view);
+      draw_bar();
+      u.canvas.pop_clip();
+    }
+    return;
+  }
+  room_.preview = DrawnPiece(), room_.preview_lines = 0;  // (set again below while a piece is in progress)
   const RoomTool &r = room_;
   u.canvas.push_clip(view);
   auto line = [&](Vec3 a, Vec3 b, uint32_t col) {
@@ -755,7 +783,7 @@ void Editor::room_draw(const Recti &view) {
   const uint32_t yellow = Color::hex(0xFFD040), blue = Color::hex(0x4A8CFF);
   std::string label;
   const int opening = r.solid ? opening_of(r.piece) : 0;
-  if (r.stage == 0 && scene_hovered_ && !u.hovered(placement_bar(u, view))) {
+  if (r.stage == 0 && scene_hovered_ && !u.hovered(blockout_snap::placement_bar(u, view, !last_op_hidden_ && obj_last_valid()))) {
     Vec3 p, n;
     Vec2 s;
     if (room_surface_hit(view, u.in.mx, u.in.my, p, n) && (!opening || std::fabs(n.y) < 0.9f) &&
@@ -830,29 +858,8 @@ void Editor::room_draw(const Recti &view) {
     u.canvas.fill_round_rect(box, u.px(3), Color::hex(0x202020, 230));
     u.label(box, label, u.theme.text_bright, ui::Align::Center);
   }
-  auto selected = room_placement(artist_project_);
-  const Recti bar = placement_bar(u, view);
-  Recti button{bar.x, bar.y, bar.w / 3, bar.h};
-  for (const auto &choice : artist126::placement::choices) {
-    const bool current = choice.id == selected;
-    if (u.button(button, choice.label, current) && !current) {
-      room_options_command({"blockout", "roomopt", "placement", choice.key});
-      selected = room_placement(artist_project_);
-    }
-    u.tooltip(choice.tip);
-    button.x += button.w;
-  }
-  // Mark the committed choice after all buttons have handled release, including failed saves.
-  button.x = bar.x;
-  for (const auto &choice : artist126::placement::choices) {
-    if (choice.id == selected) {
-      // Distinguish the selected button from the one being pressed even without colour.
-      const int mark = u.px(2);
-      u.canvas.fill_rect({button.x, button.bottom() - mark, button.w, mark}, u.theme.text_bright);
-      if (label.empty()) label = choice.label;
-    }
-    button.x += button.w;
-  }
+  const char *mode_label = draw_bar();
+  if (label.empty()) label = mode_label;
   room_.shown = label;
   u.canvas.pop_clip();
 }
@@ -1147,8 +1154,15 @@ void Editor::draw_blockout_style_rows(ui::Layout &lay) {
     /* The label takes what its text needs and the dropdown the rest; when the longest name still does not fit beside the label (Linux's wider font in a narrow pane at
      * UI scale 1.5 clipped "Spiral Stairs"), the label stands alone and the dropdown shares the next row with Add - still two rows, so nothing below moves out of
      * a short window. */
+    // Domes use ordinary editable sphere parameters rather than a serialized preset number.
+    static const std::vector<const char *> choices = [] {
+      std::vector<const char *> names(kBlockoutPresetNames + 1, kBlockoutPresetNames + kBlockoutPresets);
+      names.push_back(kDomedCeiling.label);
+      names.push_back(kObservatory.label);
+      return names;
+    }();
     int widest = 0;
-    for (int k = 1; k < kBlockoutPresets; k++) widest = std::max(widest, u.font.text_width(kBlockoutPresetNames[k]));
+    for (const char *label : choices) widest = std::max(widest, u.font.text_width(label));
     const int label_w = std::min(row.w / 2, u.font.text_width("Architecture") + u.px(12));
     const bool beside = widest + u.px(28) <= row.w - label_w - u.px(10);
     u.label({row.x + u.px(4), row.y, beside ? label_w : row.w - u.px(8), row.h}, "Architecture");
@@ -1157,14 +1171,17 @@ void Editor::draw_blockout_style_rows(ui::Layout &lay) {
     const Recti add{add_row.x + add_row.w - u.px(4) - add_w, add_row.y, add_w, add_row.h};
     const Recti pick = beside ? Recti{row.x + u.px(4) + label_w, row.y, row.w - label_w - u.px(10), row.h} : Recti{add_row.x + u.px(4), add_row.y, add_row.w - add_w - u.px(12), add_row.h};
     if (u.record_buttons) u.button_rects["tools:architecture"] = pick;
-    blockout_architecture_ = std::min(kBlockoutPresets - 2, std::max(0, blockout_architecture_));
-    u.combo(u.id("tools_architecture"), pick, blockout_architecture_, kBlockoutPresetNames + 1, kBlockoutPresets - 1);
-    u.tooltip("Column, Pilaster, Beam, Railing, Roof, Stairs L, Stairs U, Spiral Stairs, Arcade, Portico or Pergola: one piece with numbers (Inspector, Adjust Last Operation, handles). GameObject > Blockout has them too.\n"
+    blockout_architecture_ = std::clamp(blockout_architecture_, 0, int(choices.size()) - 1);
+    u.combo(u.id("tools_architecture"), pick, blockout_architecture_, choices.data(), int(choices.size()));
+    u.tooltip("Column, Pilaster, Beam, Railing, Roof, Stairs L, Stairs U, Spiral Stairs, Arcade, Portico, Pergola, Domed Ceiling or Observatory: one piece with numbers (Inspector, Adjust Last Operation, handles). GameObject > Blockout has them too.\n"
               "Console: blockout add column|pilaster|beam|railing|roof|stairs l|stairs u|stairs spiral|arcade|portico|pergola [numbers].");
     if (u.record_buttons) u.button_rects["tools:architecture_add"] = add;
     if (u.button(add, "Add")) {
-      const std::string kind = std::string("Blockout Piece: ") + (blockout_architecture_ == kPresetSpiral - 1 ? "Stairs Spiral" : kBlockoutPresetNames[blockout_architecture_ + 1]);
-      create_object(kind);
+      const int preset = blockout_architecture_ + 1;
+      const char *kind = preset == kBlockoutPresets ? kDomedCeiling.kind :
+                         preset == kBlockoutPresets + 1 ? kObservatory.kind :
+                         preset == kPresetSpiral ? "Stairs Spiral" : choices[blockout_architecture_];
+      create_object(std::string("Blockout Piece: ") + kind);
     }
     u.tooltip("Makes the piece chosen in Architecture under the selected Blockout (a new Blockout when none is selected). A Pilaster stands against the wall under the mouse or the selected room's first wall.");
   }

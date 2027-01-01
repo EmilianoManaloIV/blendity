@@ -622,28 +622,6 @@ static void vertex_paint_rows(Report &rep, int faces, int moves) {
   stroke_row(rep, "Vertex paint, Draw", size_text((size_t)faces) + " faces", f, f2(start - red()) + " red removed");
 }
 
-static void sketch_pen_row(Report &rep, int moves) {
-  auto ed = fresh(1600, 900, true);
-  ed->command("sketch on");
-  step(*ed);
-  if (!ed->sketch_active_for_test()) return rep.note("0892 skipped Sketch (mode unavailable)");
-  const Recti view = ed->scene_view_rect();
-  auto pen = [&](ET type, int i) {
-    auto e = mouse(type, view.x + view.w / 3 + 240 * i / moves, view.y + view.h / 2 + i);
-    e.pointer = platform::Pointer::Pen;
-    e.pen = true;
-    e.pressure = 0.25f + 0.75f * (float)i / moves;
-    return e;
-  };
-  const size_t count = ed->sketch_for_test().strokes.size();
-  step(*ed, {pen(ET::MouseMove, 0)});
-  const double press = frame(*ed, {pen(ET::MouseDown, 0)});
-  for (int i = 1; i <= moves; ++i) step(*ed, {pen(ET::MouseMove, i)});
-  const double release = frame(*ed, {pen(ET::MouseUp, moves)});
-  if (ed->sketch_for_test().strokes.size() <= count) return rep.note("0892 skipped Sketch (no committed stroke)");
-  rep.note("0892 Sketch pen press frame (ms) " + f2(press) + ", release with corrected stroke (ms) " + f2(release));
-}
-
 /* A stroke on a bone's group. */
 static void weight_paint_rows(Report &rep, int faces, int moves) {
   Rig r = make_rig(faces);
@@ -676,7 +654,7 @@ static void test_sculpt_paint(Report &rep, const Options &o) {
   rep.title("Sculpt and paint strokes (round 504)",
             "Real mouse events through step_frame_headless on a sphere alone in the Scene view, with the jobs on workers as the app has them: a stroke of "
             "40 moves along a spiral inward on the sphere (quick: 12 on a 20k-face sphere), 1.5 dab spacings a move, with each Sculpt brush on a 100k- and a "
-            "500k-face sphere, then texture, vertex and weight paint on the first size and a Sketch pen stroke. A brush "
+            "500k-face sphere, then texture, vertex and weight paint on the first size. A brush "
             "puts a dab down only when the pointer is a dab spacing from the last one, so a stroke has frames in which it works and frames that only "
             "move the pointer: 'frames that worked' counts the first (the brush's own counter moved: dabs made, texels covered, weights summed) and the "
             "times are theirs (weight paint: a frame worked when the weights changed - a dab changes only the vertices nearer its centre than the stroke's earlier dabs were), judged against the live-drag budget (16.7 ms median, none over 100 ms). Slow strokes of a few pixels a frame work "
@@ -693,7 +671,6 @@ static void test_sculpt_paint(Report &rep, const Options &o) {
   vertex_paint_rows(rep, sizes[0], moves);
   texture_paint_rows(rep, sizes[0], moves, false);
   texture_paint_rows(rep, sizes[0], moves, true);
-  sketch_pen_row(rep, moves);
   rep.note("Where a Sculpt stroke's frame goes (round 508, part D): the mean over the stroke's frames, in ms; the dabs and the uploads are inside the UI's and the views' times.");
   rep.table(parts_header());
   for (const std::vector<std::string> &row : parts) rep.row(row);

@@ -417,6 +417,40 @@ void get_window_rect(Window *w, int &x, int &y, int &width, int &height) {
 }
 
 /* The window manager's fullscreen state (EWMH _NET_WM_STATE_FULLSCREEN), asked for with a client message. */
+bool hub_maximized(Window *w) {
+  Atom type;
+  int format;
+  unsigned long count, rest;
+  unsigned char *raw = nullptr;
+  auto atom = [&](const char *n) { return XInternAtom(w->dpy,n,False); };
+  const int result = XGetWindowProperty(w->dpy, w->win, atom("_NET_WM_STATE"), 0, 128, False,
+                                        XA_ATOM, &type, &format, &count, &rest, &raw);
+  bool horizontal = false, vertical = false;
+  if (result == Success && raw && type == XA_ATOM && format == 32) {
+    const Atom x = atom("_NET_WM_STATE_MAXIMIZED_HORZ"), y = atom("_NET_WM_STATE_MAXIMIZED_VERT");
+    for (unsigned long i = 0; i < count; ++i) {
+      const Atom a = reinterpret_cast<Atom *>(raw)[i];
+      horizontal |= a == x;
+      vertical |= a == y;
+    }
+  }
+  if (raw) XFree(raw);
+  return horizontal && vertical;
+}
+void hub_maximize(Window *w, bool on) {
+  XEvent e{};
+  e.xclient.type = ClientMessage;
+  e.xclient.window = w->win;
+  e.xclient.message_type = XInternAtom(w->dpy,"_NET_WM_STATE",False);
+  e.xclient.format = 32;
+  e.xclient.data.l[0] = on ? 1 : 0;
+  e.xclient.data.l[1] = long(XInternAtom(w->dpy,"_NET_WM_STATE_MAXIMIZED_HORZ",False));
+  e.xclient.data.l[2] = long(XInternAtom(w->dpy,"_NET_WM_STATE_MAXIMIZED_VERT",False));
+  e.xclient.data.l[3] = 1;
+  XSendEvent(w->dpy, DefaultRootWindow(w->dpy), False, SubstructureRedirectMask | SubstructureNotifyMask, &e);
+  XFlush(w->dpy);
+}
+
 void set_fullscreen(Window *w, bool on) {
   XEvent e{};
   e.xclient.type = ClientMessage;

@@ -1780,6 +1780,7 @@ Transform transform_from_matrix(const Mat4 &m);
 class GameObject {
  public:
   uint64_t id = 0;
+  uint64_t blockout_peer = 0;  // Reciprocal scene ID. Ordinary duplicates start unpaired.
   std::string name = "GameObject";
   bool active = true;
   GameObject *parent = nullptr;
@@ -2174,6 +2175,7 @@ class Scene {
   vg124::Model volume_groups;
   vg124::ProfileCatalog volume_profiles;
   std::vector<std::string> volume_extensions;
+  std::vector<std::string> reference_records;  // Scoped checkpoints, including detached references.
   std::shared_ptr<vg124::Runtime> volume_runtime;  // Session only, excluded from snapshots.
   bool jolt_session = false;  // Runtime only. update() without start() uses the lightweight solver.
 

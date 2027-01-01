@@ -186,9 +186,8 @@ uint32_t find_root(std::vector<uint32_t> &up, uint32_t a) {
   return a;
 }
 
-/* An object's UV islands (faces joined where they share a vertex at the same lightmap UV) as charts: each its texel box
- * at the object's resolution plus half the padding and a texel on every side, so neighbouring islands stay padding + 2
- * texels apart as the unwrap's own margin keeps them. `isl` gets each corner's chart. */
+/* An object's UV islands (faces joined where they share a vertex at the same lightmap UV) as charts. Live Link
+ * checks the full padding against the page edge. Only neighbouring charts can share that clearance. */
 void island_charts(const Mesh &m, const std::vector<Vec2> &uv, uint32_t obj, int res, int padding, std::vector<Chart> &charts, std::vector<int32_t> &isl) {
   const size_t nf = m.face_count();
   std::vector<uint32_t> up(nf);
@@ -204,7 +203,7 @@ void island_charts(const Mesh &m, const std::vector<Vec2> &uv, uint32_t obj, int
     }
   std::unordered_map<uint32_t, int32_t> chart_of_root;
   isl.assign(uv.size(), -1);
-  const int half = padding / 2 + 1;
+  const int border = std::max(1, padding);
   struct Box {
     float x0 = 1e30f, y0 = 1e30f, x1 = -1e30f, y1 = -1e30f;
   };
@@ -227,8 +226,9 @@ void island_charts(const Mesh &m, const std::vector<Vec2> &uv, uint32_t obj, int
       charts.push_back({obj, 1, 1, 0, 0, 0, 0, 0, res});
       continue;
     }
-    const int bx = (int)std::floor(b.x0) - half, by = (int)std::floor(b.y0) - half;
-    const int w = std::min(res + 2 * half, (int)std::ceil(b.x1) + half - bx), h = std::min(res + 2 * half, (int)std::ceil(b.y1) + half - by);
+    const int bx = (int)std::floor(b.x0) - border, by = (int)std::floor(b.y0) - border;
+    const int w = std::min(res + 2 * border, (int)std::ceil(b.x1) + border - bx);
+    const int h = std::min(res + 2 * border, (int)std::ceil(b.y1) + border - by);
     charts.push_back({obj, std::max(1, w), std::max(1, h), 0, 0, 0, bx, by, res});
   }
   for (int32_t &c : isl)

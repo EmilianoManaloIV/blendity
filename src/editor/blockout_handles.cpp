@@ -6,12 +6,15 @@
 // changes the piece's component and transform - the next frame's update_blockouts sees the new hash and builds on a worker
 // (round 477): nothing here builds or waits for a build.
 #include "editor.h"
+#include "../scene/blockout_sections.h"
+#include "blockout_snap.h"
 
 #include "../core/core.h"
 
 #include <algorithm>
 #include <cctype>
 #include <cmath>
+#include <unordered_set>
 
 namespace bl {
 
@@ -23,10 +26,12 @@ bool finite3(Vec3 v) { return finite_bits(v.x) && finite_bits(v.y) && finite_bit
 
 /* The place of a plane square to the handle's line (metres from `origin` along `dir`) where another piece of the Blockout has a face
  * or a corner: dragging the handle there lays its face flush with that piece's face, or on the line of its edge. */
-void snap_candidates(const GameObject &bo, uint64_t skip, Vec3 origin, Vec3 dir, std::vector<float> &out, uint64_t only = 0) {
+void snap_candidates(const GameObject &bo, uint64_t skip, Vec3 origin, Vec3 dir, std::vector<float> &out, uint64_t only = 0,
+                     const std::unordered_set<uint64_t> *moving = nullptr) {
   std::vector<const GameObject *> pieces;
   blockout_piece_objects(bo, pieces);
   for (const GameObject *p : pieces) {
+    if (moving && moving->count(p->id)) continue;
     if (only ? p->id != only : p->id == skip) continue;  // (`only`: the places of that one piece's corners)
     const BlockoutPiece *bp = p->get<BlockoutPiece>();
     Mat4 frame = p->world_matrix();
@@ -49,7 +54,7 @@ void snap_candidates(const GameObject &bo, uint64_t skip, Vec3 origin, Vec3 dir,
     if (!bp->is_room()) continue;
     const GameObject *owner = blockout_of_piece(*p);
     RoomGrowth g;
-    if (owner && blockout_room_growth(bp->to_piece(p->id, blockout_piece_matrix(*p, *owner)), g))
+    if (owner && blockout_room_growth(bp->to_piece(p->id, blockout_section_matrix(*p, *owner)), g))
       add_box({centre.x - h.x - (float)g.x, centre.y - h.y - (float)g.down, centre.z - h.z - (float)g.z},
               {centre.x + h.x + (float)g.x, centre.y + h.y + (float)g.up, centre.z + h.z + (float)g.z});
   }
@@ -135,7 +140,7 @@ void Editor::blockout_handle_view(const GameObject &g, std::vector<BlockoutHandl
   RoomGrowth grow;
   bool has_growth = false;
   if (bp->is_room())
-    if (const GameObject *bo = blockout_of_piece(g)) has_growth = blockout_room_growth(bp->to_piece(g.id, blockout_piece_matrix(g, *bo)), grow);
+    if (const GameObject *bo = blockout_of_piece(g)) has_growth = blockout_room_growth(bp->to_piece(g.id, blockout_section_matrix(g, *bo)), grow);
   blockout_handles(*bp, finite3(toward) ? toward : Vec3(0.0f), has_growth ? &grow : nullptr, out);
   if (!visible_only) return;
   /* A handle whose line runs within about 10 degrees of the view ray cannot be pulled with the mouse (every ray reads the same place on it):
@@ -202,7 +207,7 @@ bool Editor::blockout_handle_begin(GameObject &g, const BlockoutHandle &h, Block
   d.scale_dir = len;
   d.dir_w = way * (1.0f / len);
   d.origin_w = d.world0.point(h.at);
-  const float to_bo = length(blockout_piece_matrix(g, *bo).dir(h.dir));
+  const float to_bo = length(blockout_section_matrix(g, *bo).dir(h.dir));
   d.to_blockout = to_bo > 0.0f && finite_bits(to_bo) ? to_bo : 1.0f;
   return finite3(d.origin_w) && finite3(d.dir_w);
 }
@@ -221,7 +226,10 @@ void Editor::blockout_handle_move(GameObject &g, const BlockoutDrag &d, float me
  * face or corner within a few pixels, kept until the mouse is twice as far from it; else the grid step. Ctrl: none of it. */
 float Editor::blockout_snap_t(const Recti &, const GameObject &g, float raw) {
   BlockoutDrag &d = blockout_drag_;
-  if (ui_.in.ctrl()) {
+  const auto mode = blockout_snap::mode(artist_project_);
+  const float grid = blockout_snap::grid(mode, snap_, snap_move_, ui_.in.ctrl());
+  if (mode != blockout_snap::Mode::Blockout) d.snapped = false;
+  if (grid == 0.0f) {
     d.snapped = false;
     return raw;
   }
@@ -229,7 +237,7 @@ float Editor::blockout_snap_t(const Recti &, const GameObject &g, float raw) {
     /* The radius, not the handle's place, goes on the grid: another piece's face is nothing a radius is flush with. */
     d.snapped = false;
     /* (A fifth of the move snap: 5 cm at the default quarter metre - a radius is a small number beside a room's size.) */
-    const float step = std::max(1e-3f, snap_move_ * 0.2f), per_t = d.to_blockout / d.scale_dir;  // (radius per world metre along the line)
+    const float step = std::max(1e-3f, grid * 0.2f), per_t = d.to_blockout / d.scale_dir;  // (radius per world metre along the line)
     if (!(per_t > 0.0f) || !finite_bits(per_t)) return raw;
     const float was = finite_bits(d.before.blend) ? std::max(0.0f, d.before.blend) : 0.0f;
     return (std::round((was + raw * per_t) / step) * step - was) / per_t;
@@ -239,7 +247,7 @@ float Editor::blockout_snap_t(const Recti &, const GameObject &g, float raw) {
     return scene_r3d_.project(d.origin_w + d.dir_w * t, s, z);
   };
   Vec2 mouse;
-  if (screen(raw, mouse)) {
+  if (mode == blockout_snap::Mode::Blockout && screen(raw, mouse)) {
     const float reach = (float)ui_.px(8);
     Vec2 held;
     if (d.snapped) {
@@ -264,7 +272,7 @@ float Editor::blockout_snap_t(const Recti &, const GameObject &g, float raw) {
       }
     }
   }
-  const float step = std::max(1e-3f, snap_move_);
+  const float step = grid;
   for (int a = 0; a < 3; a++) {
     if (std::fabs(d.dir_w[a]) < 0.9999f) continue;
     const float x0 = d.origin_w[a], target = std::round((x0 + d.dir_w[a] * raw) / step) * step;  // (the face's own world coordinate on the grid)
@@ -274,6 +282,7 @@ float Editor::blockout_snap_t(const Recti &, const GameObject &g, float raw) {
 }
 
 bool Editor::blockout_move_snap(const Recti &, const GameObject &lead, Vec3 start_pos, Vec3 axis, float &d) {
+  if (blockout_snap::mode(artist_project_) != blockout_snap::Mode::Blockout) return false;
   const GameObject *bo = blockout_of_piece(lead);
   if (!bo || !finite_bits(d) || !(length(axis) > 0.5f)) return false;
   Vec2 a, b;
@@ -285,8 +294,23 @@ bool Editor::blockout_move_snap(const Recti &, const GameObject &lead, Vec3 star
   const float moved = dot(lead.world_position() - start_pos, axis);
   std::vector<float> own, others;
   snap_candidates(*bo, 0, start_pos, axis, own, lead.id);     // (the piece's corners along the axis, where it is now)
-  snap_candidates(*bo, lead.id, start_pos, axis, others);     // (every other piece's)
-  blockout_cross_candidates(*bo, start_pos, axis, others);    // (round 501: and the other Blockouts')
+  // A second moving piece must never attract the lead back to the group's previous position.
+  std::unordered_set<uint64_t> moving;
+  std::vector<uint64_t> excluded{bo->id};
+  for (uint64_t id : selection_) {
+    if (id == lead.id) continue;
+    const GameObject *g = scene_->find(id);
+    if (!g) continue;
+    moving.insert(g->id);
+    if (g->get<Blockout>()) excluded.push_back(g->id);
+    const GameObject *owner = blockout_of_piece(*g);
+    if (owner && owner != bo) excluded.push_back(owner->id);
+  }
+  snap_candidates(*bo, lead.id, start_pos, axis, others, 0, &moving);
+  for (Vec3 p : blockout_targets(std::move(excluded))) {
+    const float t = dot(p - start_pos, axis);
+    if (finite_bits(t)) others.push_back(t);
+  }
   float best = reach, at = d;
   for (float o : own)
     for (float c : others) {
@@ -363,8 +387,8 @@ void Editor::blockout_planar_move(GameObject &g, const Ray &ray) {
   if (!bp || !ray_plane(ray, d.origin_w, d.dir_w, t) || !finite_bits(t)) return;
   Vec3 at = ray.origin + ray.dir * t + d.grab_off;
   d.snapped = false;
-  if (!ui_.in.ctrl()) {
-    const float step = std::max(1e-3f, snap_move_);
+  const float step = blockout_snap::grid(blockout_snap::mode(artist_project_), snap_, snap_move_, ui_.in.ctrl());
+  if (step > 0.0f) {
     if (std::fabs(d.dir_w.y) > 0.9999f) at = Vec3(std::round(at.x / step) * step, at.y, std::round(at.z / step) * step);  // (a level plane: the world's grid)
     else {
       const Vec3 own = d.world0.inverse().point(at);
@@ -384,6 +408,11 @@ bool Editor::blockout_handles_update(const Recti &view) {
   auto &u = ui_;
   auto &in = u.in;
   if (blockout_drag_.active && blockout_drag_update(view)) return true;
+  if (in.pressed[0] && !playing_ && !edit_mode_ && scene_ && u.hovered(blockout_snap::placement_bar(u, view, !last_op_hidden_ && obj_last_valid())) &&
+      blockout_snap::selected(*scene_, selection_)) {
+    in.double_clicked[0] = false;
+    return true;  // Leave the press for the selection bar, even when it covers a handle.
+  }
   GameObject *g = blockout_handle_target();
   auto &pick = handle_choice_;
   if (pick.window == active_window_ && (!g || pick.scene != scene_->serial || pick.piece != g->id ||

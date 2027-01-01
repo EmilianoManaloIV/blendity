@@ -383,14 +383,23 @@ void Editor::draw_libraries_dialog(const std::function<void()> &close) {
                                std::string("With them: Embree's fast ray tracing, OpenImageDenoise, OpenColorIO's views, Jolt physics,"),
                                std::string("FFmpeg's MP4s and the rest of Blender's libraries. Download them (") + size + ")?",
                                std::string("Either way works; Preferences > Libraries changes it later.")}) {
-    Recti row = u.popup_row();
-    u.label({row.x + u.px(12), row.y, row.w - u.px(20), row.h}, l);
+    for (const auto &span : u.wrap_lines(l, std::max(1, u.popup_width() - u.px(28)))) {
+      Recti row = u.popup_row();
+      u.label({row.x + u.px(12), row.y, row.w - u.px(20), row.h}, l.substr(span.first, span.second - span.first));
+    }
   }
   if (draw_update_progress()) return;
-  Recti b = u.popup_row(u.row_h() + u.px(10));
-  if (u.button({b.right() - u.px(330), b.y + u.px(4), u.px(110), b.h - u.px(8)}, "Download")) download_verified(*a, *releases::checksums(*r), true);
-  if (u.button({b.right() - u.px(212), b.y + u.px(4), u.px(90), b.h - u.px(8)}, "Not now")) return close();
-  if (!u.button({b.right() - u.px(114), b.y + u.px(4), u.px(102), b.h - u.px(8)}, "Never ask")) return;
+  Recti row = u.popup_row(u.row_h() + u.px(10));
+  const bool stack = row.w < u.px(342);
+  auto action = [&](const char *label, int offset, int width) {
+    if (stack) return u.button({row.x + u.px(12), row.y + u.px(4), std::max(1, row.w - u.px(24)), row.h - u.px(8)}, label);
+    return u.button({row.right() - u.px(offset), row.y + u.px(4), u.px(width), row.h - u.px(8)}, label);
+  };
+  if (action("Download", 330, 110)) download_verified(*a, *releases::checksums(*r), true);
+  if (stack) row = u.popup_row(row.h);
+  if (action("Not now", 212, 90)) return close();
+  if (stack) row = u.popup_row(row.h);
+  if (!action("Never ask", 114, 102)) return;
   libs_never_ask_ = true;
   save_prefs();
   close();
@@ -459,19 +468,34 @@ void Editor::draw_libraries_settings() {
   auto &u = ui_;
   const launch::Status &st = launch::status();
   Recti r = u.popup_row(u.row_h() + u.px(4));
-  u.label({r.x + u.px(12), r.y, u.px(140), r.h}, "Libraries");
-  if (u.checkbox({r.x + u.px(160), r.y + u.px(2), r.h - u.px(4), r.h - u.px(4)}, use_libs_)) {
-    libs_never_ask_ = libs_never_ask_ && !use_libs_;  // (turned on again: asking is fine again)
+  // Other Preferences sections combine fixed columns with right-aligned controls.
+  // Fit only this section without moving their destructive actions.
+  const int visible = std::max(1, fb_.width - r.x - u.px(12));
+  r.w = std::min(r.w, visible);
+  const bool compact = r.w < u.px(540);
+  const int toggle = r.x + u.px(compact ? 12 : 160);
+  if (!compact) u.label({r.x + u.px(12), r.y, u.px(140), r.h}, "Libraries");
+  if (u.checkbox({toggle, r.y + u.px(2), r.h - u.px(4), r.h - u.px(4)}, use_libs_)) {
+    libs_never_ask_ = libs_never_ask_ && !use_libs_;
     save_prefs();
   }
-  u.label({r.x + u.px(160) + r.h, r.y, u.px(220), r.h}, "Use Blender's libraries");
+  const bool tiny = r.w < u.px(340);
+  u.label({toggle + r.h, r.y, std::max(1, r.right() - u.px(tiny ? 12 : 132) - toggle - r.h), r.h}, "Use Blender's libraries");
   u.tooltip("On: Blendity starts with Blender's libraries (Embree, OpenImageDenoise, OpenColorIO, Jolt, FFmpeg...) when\n"
             "they're installed. Off: always the dependency-free Blendity. Takes effect when Blendity starts.");
+  if (tiny) {
+    r = u.popup_row(r.h);
+    r.w = std::min(r.w, visible);
+  }
   if (!st.full && use_libs_ && st.why != launch::Status::Chosen && u.button({r.right() - u.px(130), r.y + u.px(2), u.px(118), r.h - u.px(4)}, "Download..."))
     update_command({"update", "libs"});
-  Recti s = u.popup_row();
   const std::string now = st.full ? "Running with Blender's libraries." : st.reason.empty() ? std::string("Running without them.") : "Running without them: " + st.reason + ".";
-  u.label({s.x + u.px(160), s.y, s.w - u.px(170), s.h}, now, u.theme.text_dim);
+  const int indent = u.px(compact ? 12 : 160);
+  const int room = std::max(1, r.w - indent - u.px(12));
+  for (const auto &span : u.wrap_lines(now, room)) {
+    Recti line = u.popup_row();
+    u.label({line.x + indent, line.y, room, line.h}, now.substr(span.first, span.second - span.first), u.theme.text_dim);
+  }
 }
 
 /* update check | history | install <tag> | auto on|off | previews on|off: the console's updater. */

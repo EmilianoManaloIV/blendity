@@ -99,12 +99,14 @@ bool Corners(const GlbMesh& G, const FBytes& Data, GlbMesh& Split, TArray<FVecto
 }
 }
 
-bool FBlendityBulk::AtlasDelta(FBlendityLinkApplier& Link, const FJson& Body, const uint8* Data, size_t Size)
+bool FBlendityBulk::AtlasDelta(FBlendityLinkApplier& Link, const FJson& Body, const uint8* Data, size_t Size, bool Replay)
 {
 	using namespace BlendityCornerStream;
 	using blendity_return::revision;
 	auto Next = Charts;
+	const bool Complete = Body.has("bake127");
 	auto NextPages = Pages;
+	if (Complete) NextPages.Reset();
 	TMap<uint64, FBytes> Incoming, Bindings, Streams;
 	size_t Remaining = Size;
 	auto Read = [&](const char* Field, const char* Name, TMap<uint64, FBytes>& Items)
@@ -114,7 +116,7 @@ bool FBlendityBulk::AtlasDelta(FBlendityLinkApplier& Link, const FJson& Body, co
 		{
 			uint64 Key = revision(Record[Name].str);
 			const auto& N = Record["size"];
-			if (!Key || Items.Contains(Key) || !N.integer_token || !N.num || N.num > Remaining) return false;
+			if (!Key || Items.Contains(Key) || !N.integer_token || N.num < 1 || N.num > Remaining) return false;
 			Items.Add(Key, FBytes(Data, Data+size_t(N.num)));
 			Data += size_t(N.num);
 			Remaining -= size_t(N.num);
@@ -124,6 +126,45 @@ bool FBlendityBulk::AtlasDelta(FBlendityLinkApplier& Link, const FJson& Body, co
 	if (!Read("pages","id",Incoming) || !Read("bindings","owner",Bindings) ||
 		!Read("corners","owner",Streams) || Remaining || Body["clears"].type != FJson::Arr ||
 		Body["directLights"].type != FJson::Arr) return false;
+	if (Complete)
+	{
+		if (Bindings.Num() != Streams.Num() || (Bindings.IsEmpty() && (Body["clears"].arr.empty() || !Body["directLights"].arr.empty()))) return false;
+		uint64 Hash = 14695981039346656037ULL;
+		auto Feed = [&](uint64 Value)
+		{
+			for (int I = 0; I < 8; ++I) Hash = (Hash ^ uint8(Value >> (8 * I))) * 1099511628211ULL;
+		};
+		for (const auto* Group : {&Incoming, &Bindings, &Streams})
+		{
+			TArray<uint64> Keys;
+			Group->GetKeys(Keys);
+			Keys.Sort();
+			Feed(Keys.Num());
+			for (uint64 Key : Keys)
+			{
+				const auto& Bytes = Group->FindChecked(Key);
+				Feed(Key);
+				Feed(Bytes.size());
+				if (Group != &Incoming)
+					for (uint8 Byte : Bytes) Hash = (Hash ^ Byte) * 1099511628211ULL;
+				else if (Replay && (!Pages.Contains(Key) || Pages[Key]->Data != Bytes)) return false;
+			}
+		}
+		for (const char* Field : {"clears", "directLights"})
+		{
+			TSet<uint64> Seen;
+			Feed(Body[Field].arr.size());
+			for (const auto& Item : Body[Field].arr)
+			{
+				const uint64 Key = revision(Item.str);
+				if (!Key || Seen.Contains(Key)) return false;
+				Seen.Add(Key);
+				Feed(Key);
+			}
+		}
+		if (std::to_string(Hash) != Body["bake127"].str) return false;
+		if (Replay) return true;
+	}
 	for (const auto& Clear : Body["clears"].arr)
 	{
 		uint64 Owner = revision(Clear.str);
@@ -132,7 +173,9 @@ bool FBlendityBulk::AtlasDelta(FBlendityLinkApplier& Link, const FJson& Body, co
 	}
 	for (auto& Pair : Incoming)
 	{
-		if (auto* Cached = Pages.Find(Pair.Key))
+		if (Complete && (Pair.Value.size() < 48 ||
+			bool(Word(Pair.Value.data()+12) & 4) != !Body["directLights"].arr.empty())) return false;
+		if (auto* Cached = NextPages.Find(Pair.Key))
 		{
 			if ((*Cached)->Data != Pair.Value) return false;
 			continue;
@@ -164,8 +207,14 @@ bool FBlendityBulk::AtlasDelta(FBlendityLinkApplier& Link, const FJson& Body, co
 			FStaticMeshAttributes Attributes(*Chart.Description);
 			auto Channels = Attributes.GetVertexInstanceUVs();
 			Channels.SetNumChannels(2);
+			// Apply BAB1 placement in bottom-left coordinates before flipping V.
+			float ST[4];
+			FMemory::Memcpy(ST, Bytes.data()+40, sizeof(ST));
 			for (int I = 0; I < UV.Num(); ++I)
-				Channels.Set(FVertexInstanceID(I), 1, UV[I]);
+			{
+				const FVector2f Placed(UV[I].X * ST[0] + ST[2], 1.f - ((1.f - UV[I].Y) * ST[1] + ST[3]));
+				Channels.Set(FVertexInstanceID(I), 1, Placed);
+			}
 			Streams.Remove(Pair.Key);
 		}
 		else
@@ -176,7 +225,7 @@ bool FBlendityBulk::AtlasDelta(FBlendityLinkApplier& Link, const FJson& Body, co
 		}
 		Next.Add(Owner, MoveTemp(Chart));
 	}
-	if (!Streams.IsEmpty()) return false;
+	if (!Streams.IsEmpty() || (Complete && Next.Num() != Bindings.Num())) return false;
 	TSet<uint64> Used;
 	uint64 Lighting = 0;
 	for (const auto& Pair : Next)

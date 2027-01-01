@@ -132,6 +132,7 @@ struct Repo {
   fs::path root, dir, common;
   std::string origin, config;
   bool has_origin = false, maps_origin = false;
+  RepositoryAuthor author;
 };
 Repo locate(const fs::path& input) {
   require(input.is_absolute() && fs::is_directory(input), "Open an existing absolute project directory");
@@ -192,7 +193,11 @@ void inspect_config(Repo& r) {
     if (section == "[core]" && key == "bare" && value == "false") continue;
     static const std::set<std::string> flags{"filemode","logallrefupdates","symlinks","ignorecase","precomposeunicode"};
     if (section == "[core]" && flags.count(key) && (value == "true" || value == "false")) continue;
-    if (section == "[user]" && (key == "name" || key == "email")) continue;
+    if (section == "[user]" && (key == "name" || key == "email")) {
+      value.erase(value.find_last_not_of(" \t") + 1);
+      (key == "name" ? r.author.name : r.author.email) = value;
+      continue;
+    }
     if (section == "origin" && key == "url") { r.origin = value; continue; }
     if (section == "origin" && key == "fetch" && value == "+refs/heads/*:refs/remotes/origin/*") {
       r.maps_origin = true;
@@ -330,6 +335,7 @@ void inventory(const std::string& refs, Result& result, bool tracking) {
     if (info.remote && (!tracking || locals.count(info.name))) info.selectable = false;
 }
 void status(Session& s, Result& result) {
+  result.repository_author = s.repo.author;
   require(same_root(s.repo.root, fs::u8path(line(s.run({"rev-parse","--show-toplevel"})))), "Wrong Git root");
   auto head = s.call({"rev-parse","--verify","--quiet","HEAD"});
   require(head.exit_code == 0 || head.exit_code == 1, "Cannot read HEAD");
@@ -634,21 +640,10 @@ Args network(Session& s, const Result& r) {
   require(github(s.repo.origin) && !r.head_oid.empty() && branch_name(r.branch),
           "A GitHub HTTPS origin and committed local branch are required");
   // This helper is a fixed installed program, with no repository-controlled command text.
+  project_github::configure_cli_environment(s.env);
   auto gh=program("gh",false);
   Args args{"-c","fetch.fsckObjects=true"};
   if (!gh.empty()) args.insert(args.end(),{"-c","credential.helper=!'"+gh+"' auth git-credential"});
-  return args;
-}
-Args identity(const Request& q) {
-  Args args{"-c","user.useConfigOnly=true"};
-  if (q.author_name.empty() && q.author_email.empty()) return args;
-  auto valid=[](const std::string& value) {
-    return !value.empty() && value.size()<255 && value.find_first_of("<>\r\n") == value.npos &&
-           value.find('\0') == value.npos;
-  };
-  require(valid(q.author_name) && valid(q.author_email) && q.author_email.find('@')!=q.author_email.npos,
-          "Enter a name and email for the commit");
-  args.insert(args.end(),{"-c","user.name="+q.author_name,"-c","user.email="+q.author_email});
   return args;
 }
 void commit_index(Session& s,const Request& q,Result& r,Args args) {
@@ -770,7 +765,7 @@ void workspace(Session& s,const Request& q,Result& r) {
   require(current.snapshot==q.snapshot,"Workspace changed. Refresh and review again.");
   if (saving) {
     auto message="Blendity workspace "+r.branch;
-    auto args=identity(q);
+    auto args=author_options(q, s.repo.author);
     args.insert(args.end(),{"--no-literal-pathspecs","stash","push","--include-untracked",
                             "-m",message,"--",exclude_recovery});
     s.run(std::move(args));
@@ -882,6 +877,10 @@ void load_tracking(Session& s, Result& r) {
   }
 }
 
+#include "../scene/git_partial.inl"
+
+#include "git_stage.inl"
+
 void perform(Session& s, const Request& q, Result& r) {
   if (q.operation == Op::Status || q.operation == Op::Inventory) {
     load_tracking(s, r);
@@ -900,6 +899,12 @@ void perform(Session& s, const Request& q, Result& r) {
   if ((writer(q.operation) || q.operation == Op::PreviewBranch) && (q.snapshot.empty() || q.snapshot != r.snapshot)) {
     r.stale = true;
     throw std::runtime_error("Project changed. Refresh and review before retrying.");
+  }
+  if (!q.partial_index.empty() || !q.partial_saved.empty() || !q.partial_candidate.empty()) {
+    require(q.operation == Op::Stage && !q.partial_candidate.empty(),
+            "Review the complete partial scene before staging");
+    stage_partial(s, q, r);
+    return;
   }
   Args args;
   switch (q.operation) {
@@ -989,10 +994,11 @@ void perform(Session& s, const Request& q, Result& r) {
         require(entry != r.entries.end() && !entry->conflicted(), "Select a changed, non-conflicting file");
         args.push_back(name);
       }
+      if (q.operation == Op::Unstage && r.head_oid.empty() && unstage_initial(s, q, r)) return;
       break;
     case Op::Commit:
       require(!q.message.empty() && q.message.find('\0') == q.message.npos, "Enter a commit message");
-      args=identity(q);
+      args=author_options(q, s.repo.author);
       args.insert(args.end(),{"-c","core.abbrev=40","commit","--no-gpg-sign","--no-verify",
                               "--cleanup=verbatim","-m",q.message});
       if (q.auto_stage) commit_working(s,q,r,std::move(args));
@@ -1019,6 +1025,13 @@ void perform(Session& s, const Request& q, Result& r) {
         if (!q.expected_head.empty())
           require(q.expected_head==r.head_oid && q.branch==r.branch && q.origin_url==r.origin_url,
                   "Push target changed. Review the branch and destination again.");
+        if (q.verified_account) {
+          const auto &account = *q.verified_account;
+          require(account.valid(),
+                  "Check the GitHub account and review the push again.");
+          // Ask the CLI helper for the reviewed user even if the active login changes after review.
+          args.insert(args.end(), {"-c", "credential.username=" + account.login});
+        }
         args.insert(args.end(),{"push","--no-verify","--recurse-submodules=no","--",r.origin_url,r.head_oid+":"+ref});
       } else {
         args.insert(args.end(),{"fetch","--no-tags","--no-recurse-submodules","--",r.origin_url,
@@ -1057,7 +1070,7 @@ void perform(Session& s, const Request& q, Result& r) {
         require(oid(base),"Unrelated histories require external handling");
         safe_checkout_tree(s,base);
         // No text auto-merge of concurrent scene edits. Leave the merge open for review.
-        args=identity(q);
+        args=author_options(q, s.repo.author);
         args.insert(args.end(),{"-c","merge.default=binary","merge","--no-edit","--no-commit","--no-overwrite-ignore",target});
       }
       break;
@@ -1095,6 +1108,13 @@ void perform(Session& s, const Request& q, Result& r) {
     }
     if (merged.exit_code) throw std::runtime_error(merged.err.empty() ? "Git rejected the merge" : merged.err);
     r.text=merged.out;
+    return;
+  }
+  if (q.operation == Op::Push && q.verified_account) {
+    auto pushed = s.call(std::move(args));
+    require(!pushed.exit_code,
+            "Check the selected account in GitHub, refresh branch status and review write access before retrying.");
+    r.text = std::move(pushed.out);
     return;
   }
   r.text = s.run(std::move(args));

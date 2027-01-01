@@ -1,5 +1,7 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """Stand-alone Blender atlas transaction and loop triangle checks."""
+import json
+import zlib
 from copy import deepcopy
 from importlib import import_module
 from pathlib import Path
@@ -16,10 +18,10 @@ def receiver():
     package = ModuleType("atlas_fixture")
     package.__path__ = [str(Path(__file__).resolve().parents[3] / "bridges/blender/blendity_livelink")]
     with patch.dict(sys.modules, {"atlas_fixture": package, "atlas_fixture.apply": Mock(), "bpy": Mock()}):
-        return import_module("atlas_fixture.bulk"), import_module("atlas_fixture.native_bake")
+        return import_module("atlas_fixture.bulk"), import_module("atlas_fixture.native_bake"), import_module("atlas_fixture.stream")
 
 
-bulk, native_bake = receiver()
+bulk, native_bake, wire = receiver()
 lightmaps = bulk.lightmaps
 UV2 = bulk.mesh_assets.UV2_NAME
 A = [(0, 0), (1, 0), (0, 1)]
@@ -225,7 +227,7 @@ class Transaction(unittest.TestCase):
             change.start()
             self.addCleanup(change.stop)
 
-    def send(self, revision, second):
+    def send(self, revision, second, complete=False):
         page = struct.pack("<4sIII32x3f", b"BAP1", 1, 1, 0, revision, 2, 0.5)
         key = 14695981039346656037
         for byte in page:
@@ -247,7 +249,69 @@ class Transaction(unittest.TestCase):
                     corners.extend(struct.pack("<II5f", vertex, len(corners) // 28, -x, z, -y, *point))
             streams.append(corners)
             body["corners"].append(dict(owner=str(i), size=len(corners)))
-        bulk.atlas(self.link, dict(revision=str(revision), body=body), page + b"".join(bindings + streams))
+        if not complete:
+            return bulk.atlas(self.link, dict(revision=str(revision), body=body), page + b"".join(bindings + streams))
+        other = page[:-4] + struct.pack("<f", 7)
+        other_key = 14695981039346656037
+        for byte in other:
+            other_key = ((other_key ^ byte) * 1099511628211) & ((1 << 64) - 1)
+        bindings[1] = b"BAB1" + struct.pack("<Q", other_key) + bindings[1][12:]
+        pages = dict(sorted(((key, page), (other_key, other))))
+        body["pages"] = [dict(id=str(k), size=len(v)) for k, v in pages.items()]
+        body["bake127"] = bulk.bake_content(pages, dict(zip((7, 8), bindings)), dict(zip((7, 8), streams)), [], [])
+        return body, b"".join(list(pages.values()) + bindings + streams)
+
+    def test_complete_atlas_chunk_receipts_and_rollback(self):
+        session = wire.Session("peer", bulk.LL125_HANDLERS)
+        scope = dict(peer="peer", scene="fixture", session="s1", v=1)
+        session.dispatch(self.link, dict(scope, t="ll125", ready=True), b"")
+
+        def submit(revision, packet, status):
+            body, attachment = packet
+            inner = dict(scope, t="ll125_atlas", feature="atlas", owner="0", version=1,
+                         revision=str(revision), body=body)
+            data = json.dumps(inner).encode() + b"\n" + attachment
+            outer = dict(scope, t="ll125_chunk", key="atlas", rev=str(revision), total=len(data),
+                         codec="raw", offset=0, raw=len(data), bin=len(data), crc=zlib.crc32(data))
+            if status == "rejected":
+                with self.assertRaises(ValueError):
+                    session.dispatch(self.link, outer, data)
+            else:
+                session.dispatch(self.link, outer, data)
+            self.assertEqual(json.loads(session.outgoing), dict(scope, t="ll125_ack", feature="atlas",
+                             owner="0", revision=str(revision), version=1, status=status))
+            session.outgoing.clear()
+
+        first = self.send(1, (A, B), True)
+        submit(1, first, "applied")
+        original = self.link.atlas_items
+        folder = self.link.atlas_folder.objects
+        visible = folder.copy()
+        submit(1, first, "applied")
+        self.assertIs(self.link.atlas_items, original)
+        body, data = self.send(2, (A, B), True)
+        submit(1, (body, data), "rejected")
+        submit(2, (body, data[:119] + bytes([data[119] ^ 1]) + data[120:]), "rejected")
+        submit(2, (dict(body, pages=body["pages"][:1]), data[:60] + data[120:]), "rejected")
+        link = folder.link
+        def fail_second(item):
+            if len(folder) == 3:
+                raise RuntimeError("Native link failed")
+            link(item)
+        with patch.object(folder, "link", fail_second):
+            submit(2, (body, data), "rejected")
+        self.assertEqual(folder, visible)
+        self.assertIs(self.link.atlas_items, original)
+        self.assertEqual(self.link.atlas_revision, 1)
+        submit(2, (body, data), "applied")
+        submit(1, first, "rejected")
+        self.assertEqual(self.link.atlas_revision, 2)
+        clear = dict(pages=[], bindings=[], corners=[], clears=["7", "8"], directLights=[],
+                     bake127=bulk.bake_content({}, {}, {}, [7, 8], []))
+        submit(3, (clear, b""), "applied")
+        self.assertFalse(folder)
+        self.assertFalse(self.link.atlas_items)
+        self.assertEqual(bulk.bake_content({}, {}, {}, [7, 8, 9], []), "12385267693019846912")
 
     def test_bad_second_owner_preserves_entire_atlas_and_retry_succeeds(self):
         self.send(1, (A, B))

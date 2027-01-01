@@ -47,6 +47,7 @@ private:
 	int32 Port = 0;
 	FString PendingScene;
 	blendity_link::Stream Stream;
+	TSharedPtr<struct FBlenditySavedReferences> SavedReferences;
 	TUniquePtr<FBlendityLinkApplier> Applier;
 	TArray<uint8> Chunk;
 };

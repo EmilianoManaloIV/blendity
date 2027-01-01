@@ -133,7 +133,7 @@ static class SyncCheck
         Check(bytes.Length <= 512 && offer.GetString("pair126") == pairing, "paired hello size and scope");
         Check(offer.GetBool("png126") && offer.GetDict("ac") != null, "PNG and legacy colliders");
         string features = offer.GetString("ll125");
-        foreach (string lane in new[] { "geometry126", "texture126", "alpha126", "recovery126" })
+        foreach (string lane in new[] { "geometry126", "texture126", "alpha126", "recovery126", "auto127", "enforce127", "managed127", "references127", "history127" })
             Check(features.Contains(lane + "=1"), "paired feature " + lane);
         Check(!features.Contains("materials="), "exclude unscoped material extensions");
         if (Environment.GetCommandLineArgs().Length == 2 && Environment.GetCommandLineArgs()[1] == "--hello")

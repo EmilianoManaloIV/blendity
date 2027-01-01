@@ -7,7 +7,9 @@
 // BLENDITY_SWEEP_OUT names a JSON file for tools/hci_sweep.py; BLENDITY_SWEEP_SHOTS a folder for a PNG of each screen of
 // each configuration, one sub-folder a configuration (the screenshot review, docs/hci/review-313.md).
 #include "test_common.h"
+#include "../src/editor/retired_windows.h"
 #include "../src/core/view_perf.h"
+#include "../src/editor/raster_display.inl"
 
 #include <cstdlib>
 #include <map>
@@ -291,6 +293,7 @@ void sweep_config(Sweep &sw, int w, int h, const char *theme, float scale, bool 
   }
   /* Every window, in the Default layout. */
   for (int k = 0; k < (int)WindowKind::Count; k++) {
+    if (retired_window((WindowKind)k)) continue;
     ed.command("layout Default");
     ed.command(std::string("window ") + window_title((WindowKind)k));
     check_screen(ed, sw, config, std::string("window ") + window_title((WindowKind)k), shots, shot_dir);
@@ -508,10 +511,10 @@ void tests_round559_layout() {
 
 }  // namespace
 
-/* Round 570 (task 0552): the five log lines that named Adjust Last Operation's key as a written "F9" - an Edit Mode operator's "done"
- * line, the drag helper's line, and the box, the cylinder / cone and the Push/Pull made from construction lines. */
+/* Round 570 (task 0552): the two log lines that named Adjust Last Operation's key as a written "F9" - an Edit Mode operator's "done"
+ * line and the drag helper's line. The sketch construction operators retired with ADR 0255. */
 namespace R570 {
-struct Lines { std::string op, drag, box, cone, pull; };
+struct Lines { std::string op, drag; };
 
 /* The newest log line since `since` holding `part` (empty when none), and `since` moved past what was read. */
 std::string logged(size_t &since, const char *part) {
@@ -523,7 +526,7 @@ std::string logged(size_t &since, const char *part) {
   return {};
 }
 
-/* Runs the five operations on a fresh editor after `bind` set the keymap, and returns what each logged. */
+/* Runs the two operations on a fresh editor after `bind` set the keymap, and returns what each logged. */
 Lines run(const std::function<void(Editor &)> &bind) {
   Editor ed;
   ed.init_headless(1200, 800);
@@ -551,41 +554,14 @@ Lines run(const std::function<void(Editor &)> &bind) {
   ed.step_frame_headless({ev(platform::EventType::MouseUp, cx, cy)});
   ed.step_frame_headless();
   out.drag = logged(since, "adjusts it");
-  ed.command("edit");
-  ed.command("newscene");
-  /* The solids from construction lines, as the Drawing in Perspective lesson's commands make them. */
-  ed.command("camera 35 -30 6");
-  ed.command("sketch on");
-  ed.step_frame_headless();
-  ed.command("sketchcanvas ground");
-  ed.command("sketchline 0 0 0 1.5 0 0");
-  ed.command("sketchline 0 0 0 0 0 1");
-  ed.command("sketchcanvas plane z 0 0 0");
-  ed.command("sketchline 0 0 0 0 0.8 0");
-  ed.command("sketchbuild box");
-  ed.step_frame_headless();
-  out.box = logged(since, "Box from the construction");
-  /* Push/Pull: the box's top face selected, and a line up from its middle on a wall through it. */
-  ed.command("fsel facing 0 1 0");
-  ed.command("sketchcanvas plane z 0.75 0 0.5");
-  ed.command("sketchline 0.75 0.8 0.5 0.75 1.3 0.5");
-  ed.command("sketchbuild pull");
-  ed.step_frame_headless();
-  out.pull = logged(since, "Push/Pull from the construction");
-  ed.command("sketchcanvas ground");
-  ed.command("sketchcircle -2 0 0 0.5");
-  ed.command("sketchcanvas plane z -2 0 0");
-  ed.command("sketchline -2 0 0 -2 1.2 0");
-  ed.command("sketchbuild cone");
-  ed.step_frame_headless();
-  out.cone = logged(since, "Cone from the construction");
+
   return out;
 }
 
-/* Every one of the five was logged and holds `want`; none holds `never` (when given). */
+/* Every one of the two was logged and holds `want`; none holds `never` (when given). */
 bool all_say(const Lines &l, const char *state, const char *want, const char *never) {
   bool ok = true;
-  for (const std::string *s : {&l.op, &l.drag, &l.box, &l.cone, &l.pull}) {
+  for (const std::string *s : {&l.op, &l.drag}) {
     std::printf("    %s: '%s'\n", state, s->c_str());
     if (s->empty() || s->find(want) == std::string::npos) ok = false;
     if (never && s->find(never) != std::string::npos) ok = false;
@@ -619,7 +595,7 @@ void tests_round570_adjust_key() {
     CHECK(header().find("Adjust Last Operation. Changing") == 0);
   });
 
-  test("hci: the log lines that point at Adjust Last Operation - an operator's 'done', the drag helper's, a box, a cone and a Push/Pull from construction lines - name the keymap's key: F9, Ctrl+F9 in Maya's preset, a rebound chord (round 570, task 0552)", [] {
+  test("hci: the log lines that point at Adjust Last Operation - an operator's 'done', the drag helper's - name the keymap's key: F9, Ctrl+F9 in Maya's preset, a rebound chord (round 570, task 0552)", [] {
     CHECK(R570::all_say(R570::run([](Editor &) {}), "default", "F9", "Ctrl+"));
     CHECK(R570::all_say(R570::run([](Editor &ed) { ed.command("keymap Maya"); }), "Maya", "Ctrl+F9", nullptr));
     const R570::Lines rebound = R570::run([](Editor &ed) { ed.set_binding("edit.adjust_last", {KeyChord{platform::KEY_U, platform::MOD_CTRL | platform::MOD_SHIFT}}); });
@@ -628,13 +604,13 @@ void tests_round570_adjust_key() {
 
   test("hci: with no key bound to Adjust Last Operation those log lines name the panel, not F9, and leave no empty bracket (round 570, task 0552)", [] {
     const R570::Lines l = R570::run([](Editor &ed) { ed.set_binding("edit.adjust_last", {}); });
-    for (const std::string *s : {&l.op, &l.drag, &l.box, &l.cone, &l.pull}) {
+    for (const std::string *s : {&l.op, &l.drag}) {
       std::printf("    unbound: '%s'\n", s->c_str());
       CHECK(!s->empty());
       CHECK(s->find("F9") == std::string::npos && s->find("()") == std::string::npos && s->find("( ") == std::string::npos);
     }
     CHECK(l.op.find("Scene view.") != std::string::npos);  // (the sentence ends where the bracket was)
-    for (const std::string *s : {&l.drag, &l.box, &l.cone, &l.pull}) CHECK(s->find("(Adjust Last Operation ") != std::string::npos);
+    CHECK(l.drag.find("(Adjust Last Operation ") != std::string::npos);
   });
 
   test("hci: Edit Mode's Inspector note on where a tool's settings are names Adjust Last Operation's key from the keymap, and with no key bound shows no key and no empty bracket (round 571, task 0553)", [] {
@@ -1627,7 +1603,7 @@ void run_hci_tests() {
     for (int i = 0; i < 3; i++) ed.step_frame_headless();
     const auto &u = ed.ui_for_test();
     std::set<std::string> seen;
-    int dup = 0, bad_stop = 0, number_text = 0, toggles = 0, narrow_toggles = 0;
+    int dup = 0, bad_stop = 0, number_text = 0, toggles = 0, narrow_toggles = 0, checkbox_fields = 0;
     for (const auto &c : u.controls) {
       const std::string kind = c.kind;
       if (c.r.w <= 0 || c.r.h <= 0) continue;
@@ -1643,12 +1619,25 @@ void run_hci_tests() {
       const bool hand = kind == "mark" || kind == "textarea" || kind == "draglabel" || kind == "curve" || kind == "ramp";
       if (!c.tab_stop && !hand) bad_stop++, std::printf("    tab_stop %d on a %s at %s\n", (int)c.tab_stop, c.kind, rect_str(c.r).c_str());
       if (kind == "checkbox" && !c.label.empty()) {
+        /* Round 1659: the Inspector names its checkbox after drawing a separate label.
+         * Match the field's position as well as its name. Only toggle rows include their label in the hit area. */
+        const auto it = u.button_rects.find("field:" + c.label);
+        if (it != u.button_rects.end() && it->second.x == c.r.x && it->second.y == c.r.y) {
+          checkbox_fields++;
+          CHECK(c.tab_stop);
+          CHECK(c.r.w == c.r.h && c.r.w >= u.row_h());
+          CHECK(c.mark.w > 0 && c.mark.w == c.mark.h);
+          CHECK(c.mark.x == c.r.x && c.mark.y >= c.r.y);
+          CHECK(c.mark.right() <= c.r.right() && c.mark.bottom() <= c.r.bottom());
+          continue;
+        }
         toggles++;
         if (c.r.w <= 2 * c.r.h) narrow_toggles++, std::printf("    toggle row '%s' only %dx%d\n", c.label.c_str(), c.r.w, c.r.h);
       }
     }
     std::printf("    %zu controls: %d recorded twice, %d with a wrong tab_stop, %d fields, %d toggle rows (%d narrow)\n", u.controls.size(), dup, bad_stop, number_text, toggles, narrow_toggles);
     CHECK(number_text > 0);
+    CHECK(checkbox_fields > 0);
     CHECK(dup == 0);
     CHECK(bad_stop == 0);
     CHECK(narrow_toggles == 0);
@@ -2532,25 +2521,6 @@ void run_hci_tests() {
     }
   });
 
-  test("hci: the Draw window's toolbar folds More to its icon and shrinks the brush group before More lies on the size field or the colour, at 1366x768 x1 and 1024x640 x1.5 (round 509, task 0493)", [] {
-    struct Cfg { int w, h; float scale; };
-    for (const Cfg &c : {Cfg{1366, 768, 1.0f}, Cfg{1024, 640, 1.5f}}) {
-      Editor ed;
-      Fix::open(ed, c.w, c.h, c.scale);
-      ed.command("window Draw");
-      Kb::settle(ed);
-      const Recti win = ed.window_rect_for_test(WindowKind::Draw);
-      std::vector<std::pair<std::string, Recti>> bar;
-      for (const char *key : {"draw:Undo", "draw:Redo", "draw:Brush", "draw:color", "draw:size", "draw:zoom", "draw:More"}) {
-        Recti r;
-        if (ed.button_rect_for_test(key, r)) bar.push_back({key, r});
-      }
-      std::printf("    %dx%d x%g: the Draw window %dpx wide, %zu toolbar controls\n", c.w, c.h, c.scale, win.w, bar.size());
-      CHECK(bar.size() >= 4);
-      CHECK(Fix::apart(bar));
-      for (const auto &b : bar) CHECK(b.second.right() <= win.right());
-    }
-  });
 
   test("hci: the Stylized layout's last tab does not lie under the tab strip's +1 button (round 509, task 0493)", [] {
     Editor ed;
@@ -2571,7 +2541,7 @@ void run_hci_tests() {
     CHECK(checked > 0);
   });
 
-  test("hci: the labels the sweep found cut are whole - the Modeling Tools' grids and Guides from Edges, the Lighting, Live Link, Layers, Rigging, Light Probe Group and MeshFilter buttons - at 1024x640 x1.5 and 1366x768 x1 (round 509, task 0493)", [] {
+  test("hci: the labels the sweep found cut are whole - the Modeling Tools' grids and Guides from Edges, the Lighting, Live Link, Rigging, Light Probe Group and MeshFilter buttons - at 1024x640 x1.5 and 1366x768 x1 (round 509, task 0493)", [] {
     {  // 1024x640 at 1.5x: the side panes are about 220 px wide
       Editor ed;
       Fix::open(ed, 1024, 640, 1.5f);
@@ -2600,14 +2570,7 @@ void run_hci_tests() {
         const std::string label = std::string(id) == "unity" ? "Unity Project..." : std::string(id) == "godot" ? "Godot Project..." : "Unreal Project...";
         CHECK(ed.button_rect_for_test(k, r) && ed.text_width_for_test(label) + ed.ui_for_test().px(8) <= r.w);
       }
-      ed.command("layout Drawing");
-      ed.command("window Layers");
-      Kb::settle(ed);
-      for (const char *k : {"New Layer", "Group", "Merge Down", "Duplicate", "Delete"}) {
-        Recti r;
-        if (ed.button_rect_for_test(k, r)) CHECK(Fix::whole(ed, k));  // (a short window shows fewer buttons; those it shows are whole)
-      }
-      CHECK(!Kb::button_named(ed, "New Layer").empty());
+
       ed.command("layout Default");
       ed.command("rig humanoid");
       ed.command("window Rigging");
@@ -2897,30 +2860,6 @@ void run_hci_tests() {
     }
   });
 
-  test("hci: the Draw window's toolbar has no control narrower than a row (20 px at x1) or 26 px (x1.5) at 1024x640, and More lies on nothing (round 509, task 0493)", [] {
-    for (float scale : {1.0f, 1.5f}) {
-      Editor ed;
-      Fix::open(ed, 1024, 640, scale);
-      ed.command("window Draw");
-      Kb::settle(ed);
-      const Recti win = ed.window_rect_for_test(WindowKind::Draw);
-      /* (Undo and Redo fold into More in a narrow window, so the toolbar's row is found by the brush group, which never folds.) */
-      Recti undo, more;
-      CHECK(ed.button_rect_for_test("draw:Brush", undo) && ed.button_rect_for_test("draw:More", more));
-      const int limit = scale > 1.0f ? 26 : 20;
-      int band = 0;
-      for (const auto &c : ed.ui_for_test().controls) {
-        if (c.layer != 0 || c.r.w <= 0 || !inside(c.r, win)) continue;
-        if (c.r.y < undo.y - 2 || c.r.bottom() > undo.bottom() + 2) continue;  // (the toolbar's row)
-        band++;
-        if (c.r.w < limit) std::printf("      x%g: %s '%s' %s is %d px wide\n", scale, c.kind, c.label.c_str(), rect_str(c.r).c_str(), c.r.w);
-        CHECK(c.r.w >= limit);
-        if (rect_str(c.r) != rect_str(more)) CHECK(overlap_area(c.r, more) == 0);
-      }
-      std::printf("    x%g: the Draw window %dpx wide, %d toolbar controls, More %s\n", scale, win.w, band, rect_str(more).c_str());
-      CHECK(band >= 4);
-    }
-  });
 
   test("hci: Preferences' Animation Assistants Install... / Remove button is a row high at scale 1 (round 509, task 0493)", [] {
     Editor ed;
@@ -2973,7 +2912,7 @@ void run_hci_tests() {
      * pane (a narrow side one) the label is the plain two words. (The first version asked "Default" alone and found the label with
      * its key: that layout gives Lighting a wide pane.) */
     int plain = 0, with_key = 0;
-    for (const char *layout : {"Default", "Stylized", "Drawing", "Animation", "UV Unwrapping", "Texturing & Materials", "Default@2", "Drawing@2", "Animation@2"}) {
+    for (const char *layout : {"Default", "Stylized", "Reference & Planning", "Animation", "UV Unwrapping", "Texturing & Materials", "Default@2", "Reference & Planning@2", "Animation@2"}) {
       const std::string name = layout;
       const bool big = name.size() > 2 && name.substr(name.size() - 2) == "@2";
       Editor ed;
@@ -3371,11 +3310,11 @@ void run_hci_tests() {
 
   /* ---------------------------------------------------------------- round 510, task 0494 */
 
-  test("hci: the Board's Paste tooltip and the Draw window's Undo tooltip name the keymap's key, follow a rebinding, and still read right with no key (round 510, task 0494)", [] {
+  test("hci: the Board's Paste tooltip names the keymap's key, follows a rebinding, and still reads right with no key (round 510, task 0494)", [] {
     struct Case { const char *window, *button, *action, *old_key; int w, h; };
-    for (const Case &c : {Case{"Board", "board:Paste", "board.paste", "Ctrl+V", 1366, 768}, Case{"Draw", "draw:Undo", "edit.undo", "Ctrl+Z", 1920, 1080}}) {
+    for (const Case &c : {Case{"Board", "board:Paste", "board.paste", "Ctrl+V", 1366, 768}, Case{"Board", "board:Paste", "board.paste", "Ctrl+V", 1024, 640}}) {
       Editor ed;
-      Fix::open(ed, c.w, c.h, 1.0f, "Drawing");
+      Fix::open(ed, c.w, c.h, 1.0f, "Reference & Planning");
       ed.command(std::string("window ") + c.window);
       Kb::settle(ed);
       const auto tip_of = [&]() {
@@ -3456,7 +3395,7 @@ void run_hci_tests() {
   test("hci: the Sequencer window's toolbar wraps at 1024x640 at scale 1 and 1.5: every control inside its pane, none on another (round 510, task 0494)", [] {
     int panes = 0, wrapped = 0;
     for (float scale : {1.0f, 1.5f})
-      for (const char *layout : {"Default", "Stylized", "Drawing", "Animation", "UV Unwrapping", "Texturing & Materials"}) {
+      for (const char *layout : {"Default", "Stylized", "Reference & Planning", "Animation", "UV Unwrapping", "Texturing & Materials"}) {
         Editor ed;
         Fix::open(ed, 1024, 640, scale, layout);
         ed.command("seq new Edit");  // (the lanes are drawn only with a sequence)
@@ -3497,7 +3436,7 @@ void run_hci_tests() {
   test("hci: the Game view keeps its camera dropdown inside its pane in the layouts' headers (round 510, task 0494)", [] {
     int panes = 0, narrow = 0;
     for (float scale : {1.0f, 1.5f, 2.0f})
-      for (const char *layout : {"Default", "Stylized", "Drawing", "Animation", "UV Unwrapping", "Texturing & Materials"}) {
+      for (const char *layout : {"Default", "Stylized", "Reference & Planning", "Animation", "UV Unwrapping", "Texturing & Materials"}) {
         Editor ed;
         Fix::open(ed, 1024, 640, scale, layout);
         ed.command("window Game");
@@ -3841,7 +3780,7 @@ void run_hci_tests() {
   test("hci: the Sequencer's toolbar at 1024x640 x1.5 in every layout that shows it - every button inside its pane and each reachable by a real click: |< moves the playhead home, Add Track adds a track (round 510, task 0494)", [] {
     using ET = platform::EventType;
     int panes = 0;
-    for (const char *layout : {"Default", "Stylized", "Drawing", "Animation", "UV Unwrapping", "Texturing & Materials"}) {
+    for (const char *layout : {"Default", "Stylized", "Reference & Planning", "Animation", "UV Unwrapping", "Texturing & Materials"}) {
       Editor ed;
       Fix::open(ed, 1024, 640, 1.5f, layout);
       ed.command("seq new Edit");
@@ -3890,7 +3829,7 @@ void run_hci_tests() {
     int panes = 0, narrow = 0;
     struct Size { int w, h; float scale; };
     for (const Size &sz : {Size{1024, 640, 1.5f}, Size{1024, 640, 2.0f}, Size{800, 600, 2.0f}})
-      for (const char *layout : {"Default", "Stylized", "Drawing", "Animation", "UV Unwrapping", "Texturing & Materials"}) {
+      for (const char *layout : {"Default", "Stylized", "Reference & Planning", "Animation", "UV Unwrapping", "Texturing & Materials"}) {
         Editor ed;
         Fix::open(ed, sz.w, sz.h, sz.scale, layout);
         ed.command("create Camera");
@@ -5211,5 +5150,521 @@ void run_hci_tests() {
       return s.empty() ? std::string() : s + "...";
     };
     for (int w = -1; w <= u.font.text_width(label) + 1; ++w) CHECK(u.elide(label, w) == previous(w));
+  });
+
+  test("1653: the Unity warning shows its remedy below the Scene overlays and a click on the last line opens Console", [] {
+    auto check_height = [](int height) {
+      Editor ed;
+      ed.init_headless(980, height);
+      ed.dock_reset_for_test("L(0:0)");
+      ed.set_ui_scale_for_test(1.5f);
+      ed.set_clock_for_test(100.0);
+      ed.record_buttons_for_test(true);
+      ed.step_frame_headless();
+      ed.clear_toasts_for_test();
+      // The shorter package path fits one line with Segoe UI. Exercise a wrapped remedy on every platform.
+      const std::string warning = "Unity already references com.blendity.livelink file:../Shared/Packages/"
+                                  "GameDevelopment/Integrations/Unity/BlendityLiveLink/Editor/Bridge. "
+                                  "Review it in Package Manager.";
+      Log::add(LogLevel::Warning, warning);
+      ed.step_frame_headless();
+      const Recti view = ed.scene_view_rect();
+      auto &u = ed.ui_mut_for_test();
+      const int lh = u.font.line_height();
+      Recti frame;
+      CHECK(ed.button_rect_for_test("toast:" + warning, frame));
+      if (frame.empty()) return;
+      CHECK(frame.intersect(view) == frame);
+      CHECK(frame.intersect(ed.view_gizmo_rect_for_test()).empty());
+      CHECK(frame.y >= view.y + u.px(8) + 6 * lh);
+      CHECK(frame.h >= 2 * lh + 2 * u.px(8));
+      const Recti last{frame.x + u.px(8) + lh, frame.bottom() - u.px(8) - lh, frame.w - 2 * u.px(8) - lh, lh};
+      const auto lines = u.wrap_lines(warning, last.w);
+      // Fallback fonts can wrap onto a third line at 150%. Only accept clipping
+      // when another line cannot fit. Check every line in the taller viewport.
+      const int shown = (frame.h - 2 * u.px(8)) / lh;
+      CHECK(shown >= 2 && shown <= int(lines.size()));
+      if (shown < 2 || shown > int(lines.size())) return;
+      if (height == 640) CHECK(shown == int(lines.size()));
+      if (shown < int(lines.size())) CHECK(frame.bottom() + lh > view.bottom() - u.px(10));
+      Image expected;
+      expected.resize(last.w, lh);
+      std::fill(expected.pixels.begin(), expected.pixels.end(), u.theme.button);
+      Canvas reference;
+      reference.begin(&expected);
+      if (shown == int(lines.size()))
+        reference.text(u.font, 0, 0, warning.substr(lines.back().first), u.theme.text_bright);
+      else {
+        const auto [begin, end] = lines[shown - 1];
+        reference.text_ellipsis(u.font, 0, 0, last.w, warning.substr(begin, end - begin) + "...", u.theme.text_bright);
+      }
+      CHECK(r34_crop(ed, last) == expected.pixels);
+      r34_click(ed, last.x + last.w / 2, last.y + last.h / 2);
+      CHECK(!ed.window_rect_for_test(WindowKind::Console).empty());
+      std::vector<LogEntry> log;
+      Log::fetch(0, log);
+      CHECK(std::any_of(log.begin(), log.end(), [&](const LogEntry &e) { return e.text == warning; }));
+    };
+    check_height(480);
+    check_height(640);
+  });
+
+  test("1653: a tall narrow Scene keeps warnings clickable above expanded and collapsed Adjust Last", [] {
+    Editor ed;
+    ed.init_headless(400, 800);
+    ed.dock_reset_for_test("L(0:0)");
+    ed.set_ui_scale_for_test(1.5f);
+    ed.set_clock_for_test(100.0);
+    ed.record_buttons_for_test(true);
+    ed.step_frame_headless();
+    ed.command("create Cube");
+    ed.step_frame_headless();
+    ed.step_frame_headless();
+    ed.clear_toasts_for_test();
+    const std::string warning = "Unity already references this package. Review it in Package Manager.";
+    Log::add(LogLevel::Warning, warning);
+    ed.step_frame_headless();
+    const Recti expanded = ed.obj_last_rect_for_test();
+    Recti frame{}, title{};
+    CHECK(!expanded.empty());
+    CHECK(ed.button_rect_for_test("toast:" + warning, frame));
+    CHECK(!frame.empty() && frame.bottom() <= expanded.y);
+    CHECK(ed.button_rect_for_test("adjust:title", title));
+    if (title.empty()) return;
+    r34_click(ed, title.x + title.w / 2, title.y + title.h / 2);
+    ed.step_frame_headless();
+    const Recti collapsed = ed.obj_last_rect_for_test();
+    CHECK(!collapsed.empty() && collapsed.h < expanded.h);
+    CHECK(ed.button_rect_for_test("toast:" + warning, frame));
+    if (frame.empty()) return;
+    CHECK(frame.bottom() <= collapsed.y && frame.intersect(ed.scene_view_rect()) == frame);
+    auto &u = ed.ui_mut_for_test();
+    const int lh = u.font.line_height(), pad = u.px(8);
+    const auto lines = u.wrap_lines(warning, frame.w - 2 * pad - lh);
+    CHECK(lines.size() > 1 && frame.h == int(lines.size()) * lh + 2 * pad);
+    r34_click(ed, frame.x + pad + lh + 2, frame.bottom() - pad - lh / 2);
+    CHECK(!ed.window_rect_for_test(WindowKind::Console).empty());
+  });
+
+  test("1653: a tablet user can click Fix on a wrapped Paint refusal without opening Console", [] {
+    Editor ed;
+    ed.init_headless(1280, 1200);
+    ed.dock_reset_for_test("H(0.55,L(0:0),L(12:0))");
+    ed.record_buttons_for_test(true);
+    ed.set_clock_for_test(100.0);
+    ed.set_tablet_posture_for_test(0);
+    ed.step_frame_headless();
+    ed.set_tablet_posture_for_test(1);
+    GameObject *cube = ed.scene().find_by_name("Cube");
+    CHECK(cube != nullptr);
+    if (!cube) return;
+    ed.select_for_test(cube->id, false);
+    ed.step_frame_headless();
+    CHECK(ed.tablet_for_test());
+    Recti paint;
+    if (!r509_scroll_to(ed, WindowKind::Tools, "Paint", paint)) {
+      CHECK(false);
+      return;
+    }
+    ed.clear_toasts_for_test();
+    r34_click(ed, paint.x + paint.w / 2, paint.y + paint.h / 2);
+    ed.step_frame_headless();
+    Recti fix;
+    CHECK(ed.button_rect_for_test("Fix: make a surface", fix));
+    const auto frames = ed.toast_frames_for_test();
+    CHECK(!frames.empty());
+    if (frames.empty() || fix.empty()) return;
+    const auto &u = ed.ui_for_test();
+    CHECK(frames.front().h > u.font.line_height() + 2 * u.px(8));
+    CHECK(fix.intersect(frames.front()) == fix);
+    CHECK(fix.h >= u.px(28));
+    r34_click(ed, fix.x + fix.w / 2, fix.y + fix.h / 2);
+    ed.step_frame_headless();
+    CHECK(ed.surface_of_for_test(cube, nullptr) != nullptr);
+    CHECK(!ed.window_docked_for_test(WindowKind::Console));
+  });
+
+  test("1653: a shallow Scene keeps a warning beside the gizmo when statistics are visible", [] {
+    int height;
+    {
+      Editor probe;
+      probe.init_headless(980, 480);
+      probe.dock_reset_for_test("L(0:0)");
+      probe.step_frame_headless();
+      const auto &u = probe.ui_for_test();
+      // Leave one pixel less than a full notice below the gizmo, including margins.
+      height = 480 - probe.scene_view_rect().bottom() + probe.view_gizmo_rect_for_test().bottom() +
+               u.px(6) + u.font.line_height() + 2 * u.px(8) + u.px(10) - 1;
+    }
+    Editor ed;
+    ed.init_headless(980, height);
+    ed.dock_reset_for_test("L(0:0)");
+    ed.step_frame_headless();
+    ed.clear_toasts_for_test();
+    Log::warn("Check the package in Package Manager.");
+    ed.step_frame_headless();
+    const auto frames = ed.toast_frames_for_test();
+    CHECK(frames.size() == 1);
+    if (frames.empty()) return;
+    CHECK(frames.front().right() <= ed.view_gizmo_rect_for_test().x);
+    CHECK(frames.front().intersect(ed.scene_view_rect()) == frames.front());
+  });
+
+  test("1653: short notices stay on one line and a shallow Scene view clips the stack to its bounds", [] {
+    Editor ed;
+    ed.init_headless(720, 360);
+    ed.dock_reset_for_test("L(0:0)");
+    ed.set_clock_for_test(100.0);
+    ed.step_frame_headless();
+    ed.clear_toasts_for_test();
+    Log::add(LogLevel::Warning, std::string(8192, 'W'));
+    Log::warn("Saved.");
+    ed.step_frame_headless();
+    const auto frames = ed.toast_frames_for_test();
+    CHECK(!frames.empty());
+    if (frames.empty()) return;
+    const auto &u = ed.ui_for_test();
+    CHECK(frames.front().h == u.font.line_height() + 2 * u.px(8));
+    int bottom = ed.scene_view_rect().y;
+    for (const auto &frame : frames) {
+      CHECK(frame.intersect(ed.scene_view_rect()) == frame);
+      CHECK(frame.intersect(ed.view_gizmo_rect_for_test()).empty());
+      CHECK(frame.y >= bottom);
+      bottom = frame.bottom();
+    }
+  });
+
+  test("1680: the Modeling Tools Window Style list stays readable after hovering its arrow", [] {
+    using ET = platform::EventType;
+    Editor ed;
+    ed.init_headless(1600, 900);
+    ed.set_guides_for_test(false);
+    ed.record_buttons_for_test(true);
+    ed.set_clock_for_test(10.0);
+    ed.command("layout Default");
+    ed.command("window Modeling Tools");
+    ed.command("alltools on");
+    for (int i = 0; i < 4; ++i) ed.step_frame_headless();
+    Recti field;
+    CHECK(ed.button_rect_for_test("tools:window_style", field));
+    if (field.empty()) return;
+    const int x = field.right() - 10, y = field.y + field.h / 2;
+    ed.step_frame_headless({ev(ET::MouseMove, x, y)});
+    ed.set_clock_for_test(10.6);
+    ed.step_frame_headless();
+    const auto help = ed.ui_for_test().tooltip_text_for_test();
+    CHECK(help.find("What the next Window") != std::string::npos);
+    ed.step_frame_headless({ev(ET::MouseDown, x, y)});
+    ed.step_frame_headless({ev(ET::MouseUp, x, y)});
+    ed.set_clock_for_test(12.0);
+    ed.step_frame_headless();
+    CHECK(ed.popup_count_for_test() == 1);
+    CHECK(ed.ui_for_test().tooltip_text_for_test().empty());
+    Recti grid;
+    CHECK(ed.button_rect_for_test("menu:Grid", grid));
+    if (grid.empty()) return;
+    const int gx = grid.x + grid.w / 2, gy = grid.y + grid.h / 2;
+    ed.step_frame_headless({ev(ET::MouseMove, gx, gy)});
+    ed.step_frame_headless({ev(ET::MouseDown, gx, gy)});
+    ed.step_frame_headless({ev(ET::MouseUp, gx, gy)});
+    ed.step_frame_headless();
+    CHECK(ed.popup_count_for_test() == 0);
+    ed.step_frame_headless({ev(ET::MouseMove, x, y)});
+    CHECK(ed.ui_for_test().tooltip_text_for_test().empty());
+    ed.set_clock_for_test(12.6);
+    ed.step_frame_headless();
+    CHECK(ed.ui_for_test().tooltip_text_for_test() == help);
+  });
+
+  test("1680: Window Style help clears when the list opens and returns after dismissal", [] {
+    ui::Context u;
+    Image img;
+    img.resize(480, 280);
+    const Recti field{20, 20, 160, 24};
+    const char *styles[] = {"Opening Only", "Grid", "Round"};
+    const char *help = "Choose the next window style.";
+    const auto list = u.id("Window Style");
+    int style = 0;
+    u.in.mx = field.right() - 10;
+    u.in.my = field.y + 10;
+    auto frame = [&](double time) {
+      u.begin_frame(&img, time);
+      u.combo(list, field, style, styles, 3);
+      u.tooltip(help);
+      u.end_frame();
+      u.in.pressed[0] = u.in.released[0] = false;
+    };
+    frame(1.0);
+    frame(1.6);
+    CHECK(u.tooltip_text_for_test() == help);
+    u.in.pressed[0] = u.in.down[0] = true;
+    frame(1.7);
+    CHECK(u.popup_open(list) && u.tooltip_text_for_test().empty());
+    u.in.down[0] = false;
+    u.in.released[0] = true;
+    frame(1.8);
+    frame(3.0);
+    CHECK(u.popup_open(list) && u.tooltip_text_for_test().empty());
+    u.in.key_pressed[platform::KEY_ESCAPE] = true;
+    frame(3.1);
+    u.in.key_pressed[platform::KEY_ESCAPE] = false;
+    CHECK(!u.any_popup_open() && style == 0 && u.tooltip_text_for_test().empty());
+    frame(3.7);
+    CHECK(u.tooltip_text_for_test() == help);
+  });
+
+  test("1680: a popup item still explains itself on hover above a control with help", [] {
+    ui::Context u;
+    Image img;
+    img.resize(480, 280);
+    const Recti opener{20, 20, 160, 24};
+    const auto menu = u.id("Actions");
+    const char *reason = "Select a room first.";
+    Recti row{};
+    auto frame = [&](double time) {
+      u.begin_frame(&img, time);
+      u.button(opener, "Actions");
+      u.tooltip("Open actions.");
+      u.popup(menu, 180, [&] {
+        u.menu_item("Add window", nullptr, false, false, ui::Icon::None, reason);
+        row = u.last_widget();
+      });
+      u.end_frame();
+    };
+    u.open_popup(menu, opener);
+    frame(1.0);
+    u.in.mx = row.x + 10;
+    u.in.my = row.y + row.h / 2;
+    frame(1.2);
+    frame(1.8);
+    CHECK(u.popup_open(menu) && u.tooltip_text_for_test() == reason);
+  });
+
+  test("1682 Submitted geometry keeps unmeasured counts and times out of the overlays", [] {
+    Renderer3D renderer;
+    renderer.note_submitted(13, 4772);
+    const auto &s = renderer.stats();
+    CHECK(!raster_display::measured(s));
+    CHECK(raster_display::triangles(s) == "Triangles 4772 submitted");
+    CHECK(raster_display::objects(s) == "Objects 13 submitted");
+    CHECK(raster_display::stage_time(s, s.ms_total) == "Unavailable");
+    CHECK(raster_display::stage_time(s, s.ms_shade) == "Unavailable");
+  });
+
+  test("1682 Measured frames show the drawn and culled counts including a fully culled view", [] {
+    RasterStats s;
+    s.objects_submitted = 3;
+    s.tris_submitted = 400;
+    s.tris_rasterized = 120;
+    s.objects_culled = 1;
+    s.ms_total = 2.5;
+    CHECK(raster_display::measured(s));
+    CHECK(raster_display::triangles(s) == "Triangles 400 (120 drawn)");
+    CHECK(raster_display::objects(s) == "Objects 3 (1 culled)");
+    CHECK(raster_display::stage_time(s, s.ms_total) == "2.50 ms");
+    s.tris_rasterized = 0;
+    s.objects_culled = 3;
+    CHECK(raster_display::triangles(s) == "Triangles 400 (0 drawn)");
+    CHECK(raster_display::objects(s) == "Objects 3 (3 culled)");
+    s.objects_culled = 0;
+    CHECK(raster_display::measured(s));
+    CHECK(raster_display::stage_time(s, s.ms_shade) == "0.00 ms");
+  });
+
+  test("1688 Sequencer keeps all tracks and triggers reachable by mouse in a short dock", [&] {
+    Editor ed;
+    Fix::open(ed, 1024, 640, 1.0f, "Animation");
+    ed.scene().create("R1688Actor");
+    ed.command("select R1688Actor");
+    ed.mark_changed_for_test("Add actor");
+    ed.step_frame_headless();
+    ed.command("anim new");
+    const auto clip = ed.anim_clip_for_test();
+    CHECK(clip && !clip->asset_path.empty());
+    if (!clip) return;
+    ed.command("seq new R1688Edit");
+    ed.command("window Sequencer");
+    Kb::settle(ed);
+    const Recti pane = ed.window_rect_for_test(WindowKind::Sequencer);
+    const auto seq = ed.seq_for_test_sequence();
+    CHECK(!pane.empty() && seq);
+    if (pane.empty() || !seq) return;
+    const Recti add_track = Kb::button_named(ed, "Add Track");
+    CHECK(!add_track.empty() && inside(add_track, pane));
+    click_at(ed, add_track);
+    CHECK(seq->tracks.size() == 3);
+    if (seq->tracks.size() != 3) return;
+    const auto wheel = [&](float amount) {
+      const int x = pane.x + pane.w / 2, y = pane.bottom() - 10;
+      Kb::move(ed, x, y);
+      auto event = ev(platform::EventType::Wheel, x, y);
+      event.wheel_y = amount;
+      ed.step_frame_headless({event});
+      Kb::settle(ed);
+    };
+    const auto visible = [&](const char *label) {
+      const Recti rect = Kb::button_named(ed, label);
+      for (const auto &control : ed.ui_for_test().controls)
+        if (control.r == rect && inside(rect, control.clip) && inside(rect, pane)) return rect;
+      return Recti{};
+    };
+    const Recti first = Kb::button_named(ed, "seq_track0");
+    const Recti lanes = ed.seq_for_test().lanes;
+    CHECK(!first.empty() && inside(first, pane));
+    const std::string file = resolve_asset_path(clip->asset_path);
+    CHECK(ed.seq_drop_clip_for_test(file, lanes.x + 5, first.y + first.h / 2));
+    Kb::settle(ed);
+    CHECK(seq->tracks[0].items.size() == 1);
+    for (size_t count = 1; count <= 6; ++count) {
+      wheel(-10);
+      const Recti add = visible("Add Trigger");
+      CHECK(!add.empty());
+      if (add.empty()) return;
+      click_at(ed, add);
+      CHECK(seq->triggers.size() == count);
+    }
+    wheel(-10);
+    const Recti last = visible("seq:key 5");
+    CHECK(!last.empty() && !visible("Add Trigger").empty());
+    if (last.empty() || seq->triggers.size() != 6) return;
+    click_at(ed, last);
+    Kb::key(ed, platform::KEY_J);
+    CHECK(seq->triggers.back().key == "J");
+    click_at(ed, last);
+    wheel(10);
+    CHECK(visible("seq:key 5").empty());
+    Kb::key(ed, platform::KEY_K);
+    CHECK(seq->triggers.back().key == "J");
+    wheel(-10);
+    const Recti remove = visible("x");
+    CHECK(!remove.empty() && remove.y == last.y);
+    if (remove.empty()) return;
+    click_at(ed, remove);
+    CHECK(seq->triggers.size() == 5 && seq->triggers.back().key == "5");
+    CHECK(!ed.seq_drop_clip_for_test(file, lanes.x + 5, pane.y - 1));
+    CHECK(!ed.seq_drop_clip_for_test(file, lanes.x + 5, pane.bottom()));
+    wheel(10);
+    CHECK(Kb::button_named(ed, "seq_track0") == first);
+    CHECK(Kb::button_named(ed, "Add Track") == add_track);
+    const Recti ruler = Kb::button_named(ed, "seq_ruler");
+    CHECK(!ruler.empty() && inside(ruler, pane));
+    click_at(ed, ruler);
+    CHECK(std::fabs(ed.seq_for_test().frame - ed.seq_for_test().end * 0.5f) <= 1.0f);
+    // Scroll just past the first track, leaving the next two visible.
+    const int row_h = ed.ui_for_test().row_h();
+    wheel(-(first.h + row_h + 1.0f) / (3.0f * row_h));
+    const Recti second = Kb::button_named(ed, "seq_track1");
+    const Recti third = Kb::button_named(ed, "seq_track2");
+    CHECK(Kb::button_named(ed, "seq_track0").empty());
+    CHECK(!second.empty() && !third.empty() && inside(second, pane) && inside(third, pane));
+    if (second.empty() || third.empty()) return;
+    const auto drag = [&](int x, int y) {
+      const int start_x = third.x + third.w / 2, start_y = third.y + third.h / 2;
+      Kb::move(ed, start_x, start_y);
+      ed.step_frame_headless({ev(platform::EventType::MouseDown, start_x, start_y)});
+      ed.step_frame_headless({ev(platform::EventType::MouseMove, x, y)});
+      ed.step_frame_headless({ev(platform::EventType::MouseUp, x, y)});
+      Kb::settle(ed);
+    };
+    drag(pane.right() + 2, second.y + second.h / 4);
+    CHECK(seq->tracks[2].name == "Track 3");
+    drag(second.x + second.w / 2, second.y + second.h / 4);
+    CHECK(seq->tracks[0].name == "Track 1" && seq->tracks[0].items.size() == 1);
+    CHECK(seq->tracks[1].name == "Track 3" && seq->tracks[2].name == "Track 2");
+  });
+
+  test("1695 History scrolls to image buttons and scene steps independently in a short dock", [&] {
+    const auto png = fs::join(test_dir(), "1695-image.png");
+    std::vector<uint32_t> pixels(40 * 30, 0xFF808080u);
+    CHECK(write_png(png, pixels.data(), 40, 30, 40));
+    for (float scale : {1.0f, 1.5f}) {
+      Editor ed;
+      Fix::open(ed, 1024, 640, scale);
+      ed.dock_reset_for_test("V(0.180,L(23,5:0),L(19:0))");
+      ed.command("develop open " + png);
+      ed.command("develop set Exposure.Exposure 1");
+      Kb::settle(ed);
+      const Recti pane = ed.window_rect_for_test(WindowKind::History);
+      auto &image = ed.edit_doc_for_test();
+      const auto count = image.undo_count();
+      CHECK(!pane.empty() && count > 0 && ed.undo_steps_for_test() == 0);
+      if (pane.empty() || !count) return;
+      const auto wheel = [&](float amount) {
+        const int x = pane.x + pane.w / 2, y = pane.y + pane.h / 2;
+        Kb::move(ed, x, y);
+        auto event = ev(platform::EventType::Wheel, x, y);
+        event.wheel_y = amount;
+        ed.step_frame_headless({event});
+        Kb::settle(ed);
+      };
+      const auto click = [&](const char *key) {
+        const Recti row = Kb::button_named(ed, key);
+        CHECK(!row.empty() && inside(row, pane));
+        if (!row.empty() && inside(row, pane)) click_at(ed, row);
+      };
+      wheel(-10);
+      click("history:image:undo");
+      CHECK(image.undo_count() + 1 == count && ed.undo_steps_for_test() == 0);
+      const Recti console = ed.tab_rect_for_test(WindowKind::Console);
+      CHECK(!console.empty());
+      if (console.empty()) return;
+      click_at(ed, console);
+      CHECK(!ed.window_rect_for_test(WindowKind::Console).empty());
+      click_at(ed, ed.tab_rect_for_test(WindowKind::History));
+      CHECK(ed.window_rect_for_test(WindowKind::History) == pane);
+      ed.mark_changed_for_test("First");
+      Kb::settle(ed);
+      ed.mark_changed_for_test("Second");
+      Kb::settle(ed);
+      wheel(10);
+      CHECK(Kb::button_named(ed, "history:start").empty());
+      const auto &u = ed.ui_for_test();
+      const int pitch = u.row_h() + u.px(2) + 2;
+      wheel(-float(u.px(4) + 4 * pitch) / (3 * u.row_h()));
+      click("history:start");
+      CHECK(ed.undo_steps_for_test() == 0 && ed.history_rows_for_test().future.size() == 2);
+      CHECK(image.undo_count() + 1 == count && image.can_redo());
+      wheel(-10);
+      click("history:redo:1");
+      CHECK(ed.undo_steps_for_test() == 2 && image.undo_count() + 1 == count);
+      wheel(-10);
+      click("history:0");
+      CHECK(ed.undo_steps_for_test() == 1 && image.can_redo());
+      wheel(10);
+      wheel(-float(u.px(4) + 2 * pitch) / (3 * u.row_h()));
+      click("history:image:redo");
+      CHECK(image.undo_count() == count && ed.undo_steps_for_test() == 1);
+    }
+  });
+
+  test("1702: Modeling Tools shows the current Join shortcut and omits it when cleared", [] {
+    Editor ed;
+    ed.init_headless(1600, 900);
+    ed.command("layout Default");
+    ed.command("window Modeling Tools");
+    ed.command("alltools on");
+    ed.record_buttons_for_test(true);
+    auto *cube = ed.scene().find_by_name("Cube");
+    auto *camera = ed.scene().find_by_name("Main Camera");
+    CHECK(cube && camera);
+    if (!cube || !camera) return;
+    ed.select_for_test(cube->id, false);
+    ed.select_for_test(camera->id, true);
+    auto tooltip = [&]() {
+      Kb::settle(ed);
+      Recti join;
+      if (!r509_scroll_to(ed, WindowKind::Tools, "Join", join)) return std::string();
+      const auto &tips = ed.ui_for_test().tooltip_texts;
+      const auto found = tips.find(rect_str(join));
+      return found == tips.end() ? std::string() : found->second;
+    };
+    for (const char *preset : {"Unity", "Blender"}) {
+      ed.command(std::string("keymap ") + preset);
+      CHECK(tooltip().find("(Ctrl+J).") != std::string::npos);
+      ed.command("keymap bind object.join Ctrl+Shift+J");
+      CHECK(tooltip().find("(Ctrl+Shift+J).") != std::string::npos);
+      ed.command("keymap clear object.join");
+      CHECK(tooltip() == "Join meshes or review selected Blockouts and pieces.");
+    }
   });
 }

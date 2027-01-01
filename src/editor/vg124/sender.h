@@ -33,6 +33,8 @@ class VolumeSender {
   bool scene(Id identity);
   bool dirty() const { return dirty_ || !recreated_.empty(); }
   void collider(Id owner, const std::vector<std::string> &lines);
+  // Replay the complete set after pairing, even for labels without active members.
+  void replay_groups() { if (offered_) dirty_ = replay_ = true; }
   void recreate(Id owner) { if (offered_) recreated_.insert(owner); }
   VolumeUpdate update(const Model &model, const ProfileCatalog &profiles,
                       const std::unordered_set<Id> &active);
@@ -45,7 +47,7 @@ class VolumeSender {
   bool resolve(Member &member) const;
   std::string greeting_;
   Id scene_ = 0;
-  bool offered_ = false, dirty_ = true, reset_ = false;
+  bool offered_ = false, dirty_ = true, reset_ = false, replay_ = false;
   std::unordered_map<Id, Snapshot> snapshots_;
   std::unordered_set<Id> changed_, recreated_;
   std::map<Id, WireEvent> sent_;

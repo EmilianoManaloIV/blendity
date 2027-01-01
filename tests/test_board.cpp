@@ -30,7 +30,7 @@ struct BoardRig {
   explicit BoardRig(const std::string &name = "") {
     ed.init_headless(1600, 900);
     ed.record_buttons_for_test(true);
-    ed.command("layout Drawing");
+    ed.command("layout V(0.76,L(24:0),L(4:0))");  // (Board above Project for asset drags)
     step();
     ed.command("window Board");
     for (int i = 0; i < 3; i++) step();
@@ -39,9 +39,6 @@ struct BoardRig {
       if (!e.is_dir) fs::remove_file(fs::join(refs, e.name));
     const std::string n = name.empty() ? strprintf("Test Board %u", (unsigned)(std::rand() % 1000000)) : name;
     for (const char *ext : {".board"}) fs::remove_file(fs::join(fs::join(ed.assets_dir_for_test(), "Boards"), n + ext));
-    const std::string papers = fs::join(ed.assets_dir_for_test(), "Papers");  // (earlier tests' papers: review 326)
-    for (const DirEntry &e : fs::list(papers))
-      if (!e.is_dir) fs::remove_file(fs::join(papers, e.name));
     ed.command("board new " + n);
   }
   void step(std::vector<platform::Event> events = {}) {
@@ -94,14 +91,13 @@ struct BoardRig {
 };
 
 void tests_round322() {
-  test("the Board window: a tab beside the Draw tab in the Drawing layout (window Board brings it forward), side by side with it in Drawing with References; an item's frame maps both ways", [] {
+  test("the Board window opens beside the Scene view and an item's frame maps both ways", [] {
     BoardRig r;
     CHECK(r.ed.window_rect_for_test(WindowKind::Board).w > 600);
-    r.ed.command("layout Drawing with References");
+    r.ed.command("layout H(0.5,L(0:0),L(24:0))");
     for (int i = 0; i < 3; i++) r.step();
-    const Recti w = r.ed.window_rect_for_test(WindowKind::Board), d = r.ed.window_rect_for_test(WindowKind::Draw);
-    std::printf("    the Board %d,%d %dx%d; the Draw tab %d,%d %dx%d\n", w.x, w.y, w.w, w.h, d.x, d.y, d.w, d.h);
-    CHECK(w.w > 200 && w.h > 200 && d.w > 200 && w.x >= d.right() - 2);
+    const Recti w = r.ed.window_rect_for_test(WindowKind::Board), scene = r.ed.window_rect_for_test(WindowKind::Scene);
+    CHECK(w.w > 200 && w.h > 200 && scene.w > 200 && w.x >= scene.right() - 2);
     BoardItem it;
     it.w = 200, it.h = 100, it.pos = {50, 20}, it.scale = 1.5f, it.angle = 30.0f, it.flip_x = true;
     const Vec2 p = it.from_local({0.25f, 0.75f}), back = it.to_local(p);
@@ -300,7 +296,8 @@ void tests_round322_review() {
     const std::string a = write_test_png(fs::join(r.assets(), "Textures"), "close.png", 20, 20, 0xFF112233, 0xFF112233);
     r.ed.command("board add " + a + " 0 0");
     r.settle();
-    r.ed.command("window Draw");  // (the board hidden behind the Draw tab)
+    r.ed.command("layout L(24,0:1)");  // Keep the board hidden behind Scene after Draw retired.
+    r.step();
     r.ed.command("board move 50 0");
     CHECK(r.ed.board_dirty_for_test());
     r.ed.request_close_for_test();
@@ -483,99 +480,106 @@ void tests_round322_review2() {
   });
 }
 
-/* The sum of a picture's pixels' colour (a change in it: a drawing changed). */
-uint64_t picture_sum(const std::shared_ptr<BoardPicture> &p) {
-  uint64_t s = 0;
-  if (!p || p->levels.empty()) return 0;
-  for (uint32_t v : p->levels[0].argb) s += ((v >> 16) & 255) + ((v >> 8) & 255) + (v & 255);
-  return s;
-}
-
 const BoardItem *first_paper(const Board &b) {
   for (const BoardItem &it : b.items)
     if (it.kind == BoardItem::Paper) return &it;
   return nullptr;
 }
 
-/* Round 325 (task 0305): papers on the board - one place for the references and the sketches. */
-void tests_round325() {
-  test("papers on the board: Boards > New Paper Here puts a paper on it; double-click opens it on the Draw tab with the source Paper; a stroke drawn there shows on the board's picture of it", [] {
+/* Task 1691 replaces authoring and rename checks with a saved page. Only this fixture is cleaned up. */
+struct PaperFixture {
+  std::string name, path, text;
+  explicit PaperFixture(const std::string &dir) {
+    fs::make_dirs(dir);
+    do {
+      name = strprintf("BoardRef%u", (unsigned)std::rand());
+      path = fs::join(dir, name + ".paper");
+    } while (fs::exists(path));
+    Sketch sk;
+    SketchStroke stroke;
+    stroke.pts = {{0.2f, 0.5f}, {1.8f, 0.5f}};
+    stroke.width = 16.0f;
+    sk.strokes.push_back(stroke);
+    text = save_paper_text(sk, 2.0f, 0xFFFFFFFFu);
+    CHECK(fs::write_file(path, text));
+  }
+  ~PaperFixture() { fs::remove_file(path); }
+};
+
+void tests_round1691() {
+  test("Board references are read-only after a double-click or a retired command (1691)", [] {
     BoardRig r;
-    using platform::EventType;
-    CHECK(r.click("board:Boards") && r.click("menu:New Paper Here"));
-    const BoardItem *it = first_paper(r.ed.board_for_test());
-    CHECK(it != nullptr);
+    const std::string dir = fs::join(r.assets(), "Papers");
+    PaperFixture paper(dir);
+    Recti button;
+    CHECK(r.click("board:Boards") && r.ed.button_rect_for_test("menu:New Board", button));
+    CHECK(!r.ed.button_rect_for_test("menu:New Paper Here", button));
+    CHECK(r.ed.button_rect_for_test("submenu:Add Paper", button));
+    r.step({BoardRig::ev(platform::EventType::MouseMove, button.x + 10, button.y + 5)});
+    r.step();
+    CHECK(r.click("menu:" + paper.name));
+    const Board &board = r.ed.board_for_test();
+    const BoardItem *it = first_paper(board);
+    CHECK(it && it->path == r.ed.paper_rel_for_test(paper.name));
     if (!it) return;
-    const std::string rel = it->path;
-    std::printf("    the paper item %s, %.0f x %.0f\n", rel.c_str(), it->w, it->h);
-    CHECK(std::fabs(it->w / it->h - 1.41421356f) < 0.01f);
-    auto pic = r.ed.paper_thumb_for_test(rel);
+    CHECK(std::fabs(it->w / it->h - 2.0f) < 0.01f);
+    const auto pic = r.ed.paper_thumb_for_test(it->path);
     CHECK(pic && !pic->levels.empty());
-    const uint64_t blank = picture_sum(pic);
-    /* Double-click it: the Draw tab, on that paper. */
+    if (pic && !pic->levels.empty()) {
+      const auto &level = pic->levels.front();
+      CHECK(level.w == 2 * level.h && level.argb[0] == 0xFFFFFFFFu);
+      CHECK(level.argb[(size_t)(level.h / 2) * level.w + level.w / 2] != 0xFFFFFFFFu);
+    }
     r.ed.command("board fit");
     r.step();
-    const Vec2 at = r.ed.board_to_screen_for_test(r.ed.board_for_test().items.back().pos);
+    const Vec2 at = r.ed.board_to_screen_for_test(it->pos);
+    const uint64_t id = it->id;
+    const int source = r.ed.draw_source_for_test();
+    const size_t files = fs::list(dir).size();
+    r.ed.command("board none");
+    using platform::EventType;
     for (int k = 0; k < 2; k++) {
       r.step({BoardRig::ev(EventType::MouseMove, (int)at.x, (int)at.y)});
       r.step({BoardRig::ev(EventType::MouseDown, (int)at.x, (int)at.y)});
       r.step({BoardRig::ev(EventType::MouseUp, (int)at.x, (int)at.y)});
     }
-    for (int i = 0; i < 3; i++) r.step();
-    std::printf("    after the double-click: source %d, paper %s\n", r.ed.draw_source_for_test(), r.ed.paper_name_for_test().c_str());
-    CHECK(r.ed.draw_source_for_test() == 2 && r.ed.paper_rel_for_test(r.ed.paper_name_for_test()) == rel);
-    /* A stroke on the pad. */
-    r.ed.command("sketch correct none");
-    const Recti pad = r.ed.pad_rect_for_test();
-    const Vec2 c{pad.x + pad.w * 0.5f, pad.y + pad.h * 0.5f};
-    r.step({BoardRig::ev(EventType::MouseMove, (int)c.x - 80, (int)c.y)});
-    r.step({BoardRig::ev(EventType::MouseDown, (int)c.x - 80, (int)c.y)});
-    for (int i = 1; i <= 12; i++) r.step({BoardRig::ev(EventType::MouseMove, (int)c.x - 80 + i * 14, (int)c.y + i * 3)});
-    r.step({BoardRig::ev(EventType::MouseUp, (int)c.x + 88, (int)c.y + 36)});
-    CHECK(r.ed.paper_for_test().strokes.size() == 1);
-    r.ed.set_clock_for_test(r.ed.clock_for_test() + 0.5);  // (past the thumbnail's quarter second)
-    r.step();
-    pic = r.ed.paper_thumb_for_test(rel);
-    const uint64_t drawn = picture_sum(pic);
-    std::printf("    the board's picture of it: %llu -> %llu\n", (unsigned long long)blank, (unsigned long long)drawn);
-    CHECK(drawn < blank);  // (a dark stroke on white paper)
-    /* Double-clicking the open paper again, and New Paper Here, keep its history (review 326). */
-    const int depth = r.ed.paper_undo_depth_for_test();
-    r.ed.command("window Board");
-    for (int i = 0; i < 3; i++) r.step();
-    r.ed.command("board select all");
+    CHECK(r.ed.board_sel_for_test().size() == 1 && r.ed.board_sel_for_test()[0] == id);
+    CHECK(r.ed.window_rect_for_test(WindowKind::Board).w > 0 && r.ed.paper_name_for_test().empty());
     r.ed.command("board openpaper");
-    r.ed.command("window Board");
     r.ed.command("board newpaper");
-    std::printf("    the paper's undo steps: %d, after opening it again and New Paper Here %d (paper %s)\n", depth, r.ed.paper_undo_depth_for_test(), r.ed.paper_name_for_test().c_str());
-    CHECK(depth >= 1 && r.ed.paper_undo_depth_for_test() == depth && r.ed.paper_rel_for_test(r.ed.paper_name_for_test()) == rel);
-    r.ed.command("paper delete");
-    r.ed.command("draw source scene");
-    r.ed.command("sketch off");
+    r.step();
+    CHECK(r.ed.paper_name_for_test().empty() && r.ed.draw_source_for_test() == source);
+    CHECK(board.items.size() == 1 && fs::list(dir).size() == files);
+    std::string text;
+    CHECK(fs::read_file(paper.path, text) && text == paper.text);
   });
-  test("papers on the board: the same paper on two boards is one drawing; renaming it keeps both boards linked; Duplicate Board and Delete Board; a board with a paper saves and opens again", [] {
+  test("Board paper references survive save, copy, reopen and export without changing their files (1691)", [] {
     BoardRig r;
-    r.ed.command("paper new Round325 Shared");
-    const std::string name = r.ed.paper_name_for_test();
-    const std::string one = strprintf("Round325 One %u", (unsigned)(std::rand() % 100000)), two = strprintf("Round325 Two %u", (unsigned)(std::rand() % 100000));
-    r.ed.command("board rename " + one);
-    r.ed.command("board addpaper " + name);
+    PaperFixture paper(fs::join(r.assets(), "Papers"));
+    const std::string one = r.ed.board_for_test().name;
+    const std::string two = one + " Second";
+    const std::string rel = r.ed.paper_rel_for_test(paper.name);
+    r.ed.command("board addpaper " + paper.name);
     r.ed.command("board save");
     r.ed.command("board new " + two);
-    r.ed.command("board addpaper " + name);
+    r.ed.command("board addpaper " + paper.name);
     r.ed.command("board save");
     const BoardItem *second = first_paper(r.ed.board_for_test());
-    CHECK(second && second->path == r.ed.paper_rel_for_test(name));
-    CHECK(r.ed.paper_thumb_for_test(r.ed.paper_rel_for_test(name)) != nullptr);
-    /* Rename: this board in memory, the other in its file. */
-    r.ed.command("paper rename Round325 Renamed");
-    const std::string rel = r.ed.paper_rel_for_test("Round325 Renamed");
-    CHECK(first_paper(r.ed.board_for_test()) && first_paper(r.ed.board_for_test())->path == rel);
+    CHECK(second && second->path == rel && r.ed.paper_thumb_for_test(rel));
     r.ed.command("board open " + one);
     const BoardItem *first = first_paper(r.ed.board_for_test());
-    std::printf("    board One names %s\n", first ? first->path.c_str() : "nothing");
     CHECK(first && first->path == rel && first->kind == BoardItem::Paper);
-    /* Duplicate and delete the board. */
+    const std::string png = fs::join(test_dir(), paper.name + ".png");
+    r.ed.command("board export " + png + " size 400 bg white");
+    r.ed.board_export_wait_for_test();
+    Bitmap b;
+    std::string err;
+    CHECK(load_image(png, b, err));
+    if (b.width > 0 && b.height > 0 && !b.rgba8.empty()) {
+      CHECK(b.width == 400 && b.height == 215);  // (2:1 page with the default 4% margin on each side)
+      CHECK(b.rgba8[0] == 255 && b.rgba8[((size_t)(b.height / 2) * b.width + b.width / 2) * 4] < 100);
+    }
+    fs::remove_file(png);
     r.ed.command("board copy");
     CHECK(r.ed.board_for_test().name == one + " copy" && first_paper(r.ed.board_for_test()));
     r.ed.command("board trash");
@@ -584,12 +588,122 @@ void tests_round325() {
       r.ed.command("board open " + n);
       r.ed.command("board trash");
     }
-    r.ed.command("paper open Round325 Renamed");
-    r.ed.command("paper delete");
+    std::string text;
+    CHECK(fs::read_file(paper.path, text) && text == paper.text);
+  });
+  test("Project paper drops link the original and missing or damaged pages stay unreadable (1691)", [] {
+    BoardRig r;
+    PaperFixture paper(fs::join(r.assets(), "Textures"));
+    const Vec2 m = r.mid();
+    using platform::EventType;
+    r.step({BoardRig::ev(EventType::MouseMove, 40, 860)});
+    r.step({BoardRig::ev(EventType::MouseDown, 40, 860)});
+    r.ed.start_asset_drag_for_test(paper.path);
+    r.step({BoardRig::ev(EventType::MouseMove, (int)m.x, (int)m.y)});
+    r.step({BoardRig::ev(EventType::MouseUp, (int)m.x, (int)m.y)});
+    r.settle();
+    const BoardItem *it = first_paper(r.ed.board_for_test());
+    CHECK(it && fs::stem(it->path) == paper.name && r.ed.paper_thumb_for_test(it->path));
+    if (!it) return;
+    CHECK(fs::normalize(r.ed.resolve_asset_path_for_test(it->path)) == fs::normalize(paper.path));
+    CHECK(!fs::exists(fs::join(r.assets(), "Papers/" + paper.name + ".paper")));
+    const Vec2 before = it->pos;
+    const Vec2 at = r.ed.board_to_screen_for_test(before);
+    r.drag(at, at + Vec2{48, 0});
+    CHECK(r.ed.board_for_test().items.front().pos.x > before.x);
+    r.ed.command("board undo");
+    CHECK(r.ed.board_for_test().items.front().pos.x == before.x);
+    r.ed.command("board redo");
+    CHECK(r.ed.board_for_test().items.front().pos.x > before.x);
+    std::string text;
+    CHECK(fs::read_file(paper.path, text) && text == paper.text);
+    r.ed.command("board new Missing");
+    CHECK(fs::write_file(paper.path, "invalid paper"));
+    CHECK(!r.ed.paper_thumb_for_test(paper.path));
+    CHECK(fs::read_file(paper.path, text) && text == "invalid paper");
+    fs::remove_file(paper.path);
+    r.ed.command("board new Missing Again");
+    CHECK(!r.ed.paper_thumb_for_test(paper.path) && !fs::exists(paper.path));
+  });
+  test("A truncated legacy paper stays unreadable instead of showing a blank page (1691)", [] {
+    BoardRig r;
+    PaperFixture paper(fs::join(r.assets(), "Papers"));
+    const std::string header = "blendity_paper 1\n";
+    CHECK(fs::write_file(paper.path, header));
+    r.ed.command("board addpaper " + paper.name);
+    r.step();
+    CHECK(!r.ed.paper_thumb_for_test(paper.path));
+    std::string text;
+    CHECK(fs::read_file(paper.path, text) && text == header);
+  });
+  test("Board protects paper destinations and refreshes an open reference after damage and restoration (1691)", [] {
+    BoardRig r;
+    PaperFixture paper(fs::join(r.assets(), "Papers"));
+    r.ed.command("board addpaper " + paper.name);
+    const auto original = r.ed.paper_thumb_for_test(paper.path);
+    CHECK(original && !original->levels.empty());
+    const std::string upper = fs::join(test_dir(), paper.name + ".PAPER");
+    for (const std::string &dest : {paper.path, upper}) {
+      r.ed.command("board export " + dest + " png size 400");
+      r.ed.board_export_wait_for_test();
+      std::string text;
+      CHECK(fs::read_file(paper.path, text) && text == paper.text);
+      CHECK(!fs::exists(upper));
+    }
+    const std::string png = fs::join(test_dir(), paper.name + ".png");
+    const auto rejected = [&] {
+      r.ed.command("board export " + png + " size 400");
+      r.ed.board_export_wait_for_test();
+      CHECK(!fs::exists(png));
+      CHECK(!r.ed.paper_thumb_for_test(paper.path));
+    };
+    CHECK(fs::remove_file(paper.path));
+    CHECK(!r.ed.paper_thumb_for_test(paper.path));
+    rejected();
+    CHECK(fs::write_file(paper.path, paper.text));
+    CHECK(r.ed.paper_thumb_for_test(paper.path));
+    const std::string damaged = "blendity_paper 1\npaper 2oops broken\n";
+    CHECK(fs::write_file(paper.path, damaged));
+    rejected();  // (export sees the bad file before the next thumbnail lookup)
+    std::string text;
+    CHECK(fs::read_file(paper.path, text) && text == damaged);
+    CHECK(fs::write_file(paper.path, paper.text));
+    const auto restored = r.ed.paper_thumb_for_test(paper.path);
+    CHECK(restored && restored != original);
+    CHECK(fs::write_file(paper.path, "invalid paper"));
+    CHECK(!r.ed.paper_thumb_for_test(paper.path));
+    CHECK(fs::write_file(paper.path, paper.text));
+    r.ed.command("board export " + png + " size 400");
+    r.ed.board_export_wait_for_test();
+    CHECK(fs::exists(png) && r.ed.paper_thumb_for_test(paper.path));
+    fs::remove_file(png);
+    fs::remove_file(upper);
+  });
+  test("Learn keeps the Board and construction topics in place and offers only supported actions (1691)", [] {
+    CHECK(lesson_index("references") == 18 && lesson_index("drawing") == 29);
+    CHECK(lesson_index("perspective") == 30 && lesson_index("sketch") == 36 && lesson_index("papers") == 37);
+    CHECK(std::string(lesson(29).body).find("draw rectangle") != std::string::npos);
+    CHECK(std::string(lesson(37).body).find("Boards > Add Paper") != std::string::npos);
+    for (int i = 0; i < lesson_count(); i++) {
+      const std::string body = lesson(i).body;
+      for (const char *retired : {"Window > Draw", "Draw tab", "window Draw", "layout Drawing", "draw source",
+                                  "board newpaper", "board openpaper", "cmd:paper ", "cmd:sketch", "; sketch "})
+        CHECK(body.find(retired) == std::string::npos);
+    }
+    BoardRig r;
+    for (const char *topic : {"perspective", "sketch", "papers"}) {
+      std::istringstream lines(lesson(lesson_index(topic)).body);
+      std::string line;
+      while (std::getline(lines, line)) {
+        if (line.rfind("! cmd:", 0) != 0) continue;
+        r.ed.command(line.substr(6, line.find(" | ") - 6));
+        r.step();
+      }
+    }
+    CHECK(r.ed.window_rect_for_test(WindowKind::Sequencer).w > 0);
   });
 }
 
-/* Round 326 (task 0306): a board exported as a PNG, a JPEG or a PDF. */
 void tests_round326() {
   test("board export: two images as a PNG of the asked size with each image's colour in its place; the selection only; a transparent PNG; a JPEG that decodes; a one-page PDF whose xref points at its objects and whose picture decodes; Export... in the Boards menu (time printed)", [] {
     BoardRig r;
@@ -712,6 +826,6 @@ void run_board_tests() {
   tests_round322();
   tests_round322_review();
   tests_round322_review2();
-  tests_round325();
   tests_round326();
+  tests_round1691();
 }

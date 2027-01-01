@@ -4,6 +4,7 @@
 // (Blendity's left-handed Y up mirrored in X): mirroring back gives Unity's - Blendity's own numbers - exactly.
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using UnityEngine;
 using UnityEngine.Rendering;
 
@@ -29,8 +30,68 @@ namespace Blendity.LiveLink
         readonly Dictionary<int, Dictionary<string, object>> materialMsgs = new Dictionary<int, Dictionary<string, object>>();
         HashSet<long> seen;
         int expectedObjects;
+        readonly HashSet<long> importedBases = new HashSet<long>();
+        readonly HashSet<long> skippedBases = new HashSet<long>();
+        HashSet<long> snapshotOwners;
+        int expectedBases = -1;
+        int ResolvedBases => importedBases.Count + skippedBases.Count;
+        bool receivedSnapshot, initialImport;
+
+        // A snapshot registers the objects before its worker finishes the GLBs.
+        // A count of committed base meshes is independent of texture, LOD and bake delivery.
+        internal bool InitialImport => initialImport;
+        bool DeferredWork => meshStale.Count != 0 || colliderStale.Count != 0 || pendingLabels.Count != 0 ||
+            receiver.HasPendingTransfer || bindings.Count != 0 || deadlines.Count != 0;
+
+        public string ImportProgress
+        {
+            get
+            {
+                if (!receivedSnapshot) return "";
+                if (seen != null)
+                    return "Registering objects " + seen.Count + (expectedObjects < 0 ? "" : " / " + expectedObjects);
+                string count = importedBases.Count + (expectedBases < 0 ? "" : " / " + expectedBases);
+                if (skippedBases.Count != 0)
+                    count += " (" + skippedBases.Count + " skipped)";
+                if (incidents.Keys.Any(key => key.Item1 == journal && key.Item3 == 0 &&
+                    participants.Contains(key.Item2) && !retired.Contains(key.Item2)))
+                    return "Meshes applied " + count + "\nReview mesh recovery below";
+                if (expectedBases >= 0 && ResolvedBases < expectedBases)
+                    return "Applying meshes " + count;
+                if (DeferredWork)
+                    return "Meshes applied " + count + "\nFinishing colliders and assets";
+                return "Meshes applied " + count;
+            }
+        }
+
+        void TrackBase(long id, GameObject go)
+        {
+            if (!receivedSnapshot || !appliedMeshes.TryGetValue(id, out var mesh) || !mesh ||
+                OwnMesh(go) != mesh || go.GetComponent<BlendityLink>().MeshFrozen) return;
+            skippedBases.Remove(id);
+            importedBases.Add(id);
+            if (expectedBases >= 0 && ResolvedBases > expectedBases) expectedBases = -1;
+        }
+
+        void SkipBase(long id)
+        {
+            if (!receivedSnapshot || !(seen ?? snapshotOwners).Contains(id)) return;
+            importedBases.Remove(id);
+            skippedBases.Add(id);
+            if (expectedBases >= 0 && ResolvedBases > expectedBases) expectedBases = -1;
+        }
+
+        void ChangeMembership(long id)
+        {
+            importedBases.Remove(id);
+            skippedBases.Remove(id);
+            snapshotOwners?.Remove(id);
+            // A delta carries no replacement total for the old snapshot.
+            if (seen == null) expectedBases = -1;
+        }
         const long MaxSceneId = 9007199254740991L; // MiniJson stores numeric IDs as doubles.
-        readonly Transform root;
+        Transform root;
+        readonly UnityEngine.SceneManagement.Scene origin;
 
         readonly ReceiverSession receiver;
         public string Peer { get { return receiver.Peer; } }
@@ -90,7 +151,7 @@ namespace Blendity.LiveLink
             if (Pipeline == "builtin" || Pipeline == "urp")
             {
                 features["assets"] = 1;
-                features["atlas"] = 1;
+                features["atlas"] = features["bake127"] = 1;
             }
             Offer1092(features);
             Offer1093(features);
@@ -135,22 +196,28 @@ namespace Blendity.LiveLink
             CloseModules();
         }
 
-        public LiveLinkApplier()
+        public LiveLinkApplier() : this(false) { }
+
+        internal LiveLinkApplier(bool deferRoot)
         {
             const string peerKey = "Blendity.LiveLink.Peer";
             string saved = UnityEditor.SessionState.GetString(peerKey, "");
             receiver = new ReceiverSession(saved.Length == 0 ? null : saved);
             if (saved.Length == 0) UnityEditor.SessionState.SetString(peerKey, Peer);
             Pipeline = CurrentPipeline();
-            var scene = UnityEngine.SceneManagement.SceneManager.GetActiveScene();
+            origin = UnityEngine.SceneManagement.SceneManager.GetActiveScene();
             GameObject go = null;
-            foreach (var candidate in scene.GetRootGameObjects())
+            foreach (var candidate in origin.GetRootGameObjects())
             {
                 if (candidate.name != RootName) continue;
                 if (go != null) throw new System.InvalidOperationException("Multiple Live Link roots in active scene");
                 go = candidate;
             }
-            if (!go) go = new GameObject(RootName);
+            if (!go)
+            {
+                if (!deferRoot) CreateRoot();
+                return;
+            }
             root = go.transform;
             IndexVolumes();
             var claimed = new HashSet<string>(System.StringComparer.OrdinalIgnoreCase);
@@ -177,6 +244,17 @@ namespace Blendity.LiveLink
                     lightUsers[lamp] = count + 1;
                 }
             }
+        }
+
+        // Legacy delivery has no pairing acknowledgement to wait for.
+        internal void CreateLegacyRoot()
+        {
+            if (scope == null) CreateRoot();
+        }
+
+        void CreateRoot()
+        {
+            if (!root) root = new GameObject(RootName).transform;
         }
 
         [System.Serializable]
@@ -307,7 +385,7 @@ namespace Blendity.LiveLink
             {
                 case "vg1": OnVolumeGroup(m); break;
                 case "sync": BeginSync(j); break;
-                case "sync_end": EndSync(); break;
+                case "sync_end": EndSync(j); break;
                 case "play": Playing = j.GetBool("playing"); break;
                 case "object": OnObject(j); break;
                 case "transform": OnTransform(j); break;
@@ -329,9 +407,10 @@ namespace Blendity.LiveLink
                 case "lightvolume": OnLightVolume(j); break;  // (round 397)
                 case "reflectionprobe": OnReflectionProbe(j); break;  // (round 401: LiveLinkWorld.cs)
                 case "lightvolumebake": OnLightVolumeBake(j, m.Bin); break;  // (round 398)
-                case "avatar": OnAvatar(j); break;  // (round 381: LiveLinkVRChat.cs)
+                // Inferred rig and spring metadata never requests SDK components, even from older senders.
+                case "avatar":
+                case "springs": break;
                 case "vrccomponents": OnVrcComponents(j); break;  // (round 402: LiveLinkVRChat.cs)
-                case "springs": OnSprings(j); break;
                 case "light": OnLight(j); break;
                 case "camera": OnCamera(j); break;
                 case "world": OnWorld(j); break;  // (round 376: LiveLinkLook.cs)
@@ -385,6 +464,12 @@ namespace Blendity.LiveLink
 
         void BeginSync(Dictionary<string, object> j)
         {
+            initialImport = !receivedSnapshot;
+            receivedSnapshot = true;
+            importedBases.Clear();
+            skippedBases.Clear();
+            snapshotOwners = null;
+            expectedBases = -1;
             expectedObjects = j.ContainsKey("objects") ? checked((int)SceneNumber(j, "objects", true)) : -1;
             foreach (var id in Objects.Keys)
                 CheckOwner(id);
@@ -408,12 +493,18 @@ namespace Blendity.LiveLink
             ResetColliderSets();
             seen = new HashSet<long>();
             Playing = j.GetBool("playing");
-            EnsureSceneDescriptor();
         }
 
-        void EndSync()
+        void EndSync(Dictionary<string, object> j)
         {
             if (seen == null) return;
+            if (j.ContainsKey("baseMeshes"))
+            {
+                long count = SceneNumber(j, "baseMeshes", true);
+                if (count > seen.Count || count < ResolvedBases)
+                    throw new System.FormatException("Invalid Live Link base mesh count. Reconnect.");
+                expectedBases = (int)count;
+            }
             // A truncated snapshot cannot authorize pruning objects omitted from the stream.
             if (expectedObjects >= 0 && seen.Count != expectedObjects)
                 throw new System.FormatException("Incomplete Live Link scene. Reconnect before deleting objects.");
@@ -426,6 +517,7 @@ namespace Blendity.LiveLink
             if (scope == null)
                 foreach (var id in gone) Remove(id);
             FinishColliderSync();
+            snapshotOwners = seen;
             seen = null;
         }
 
@@ -455,6 +547,7 @@ namespace Blendity.LiveLink
             long id = j.GetId("id");
             if (seen != null)
                 seen.Add(id);
+            else if (!Objects.ContainsKey(id)) expectedBases = -1;
             string kind = j.GetString("kind", "empty");
             GameObject go;
             if (Objects.TryGetValue(id, out go) && go != null && go.GetComponent<BlendityLink>().Kind != kind)
@@ -474,17 +567,20 @@ namespace Blendity.LiveLink
                 var marker = go.GetComponent<BlendityLink>();
                 var renderer = go.GetComponent<MeshRenderer>();
                 bool hide = !j.GetBool("renderMesh", true);
-                if (renderer && (hide || marker.HiddenHelper)) renderer.enabled = !hide;
-                marker.HiddenHelper = hide;
+                if (renderer && (hide || marker.HiddenHelper || marker.RendererHiddenByLink)) renderer.enabled = !hide;
+                marker.HiddenHelper = hide && !j.GetBool("hasRenderer", false);
+                marker.RendererHiddenByLink = hide && !marker.HiddenHelper;
                 if (hide) slots.Remove(id);
             }
             // Older senders omit this key. Only an explicit false retires offline edits.
             if (!j.GetBool("hasCollider", true))
                 RetireColliders(go, id);
-            go.name = j.GetString("name", go.name);
+            UpdateSourceLabel(go, j.GetString("name"));
             go.SetActive(j.GetBool("active", true));
             SetParentId(id, j.GetId("parent"));
             SetTrs(go.transform, j.GetFloats("position", 0, 0, 0), j.GetFloats("rotation", 0, 0, 0, 1), j.GetFloats("scale", 1, 1, 1));
+            if (scope != null && kind == "mesh" && j.Get("wrappedDecal") is bool wrapped)
+                RecordWrappedDecal(go, wrapped);
             Reparent(id);
             SetStatic(id, go, j.GetBool("static"));  // (round 381: Contribute GI)
             HashSet<long> kids;
@@ -539,7 +635,10 @@ namespace Blendity.LiveLink
                 return;  // (its parent comes later)
             var to = parent != null ? parent.transform : root;
             if (go.transform.parent != to)
+            {
                 go.transform.SetParent(to, false);
+                RecordDecalPose(go);
+            }
         }
 
         void OnTransform(Dictionary<string, object> j)
@@ -548,6 +647,7 @@ namespace Blendity.LiveLink
             if (Objects.TryGetValue(j.GetId("id"), out go) && go != null)
             {
                 SetTrs(go.transform, j.GetFloats("position", 0, 0, 0), j.GetFloats("rotation", 0, 0, 0, 1), j.GetFloats("scale", 1, 1, 1));
+                RecordDecalPose(go);
                 RecheckColliderSets(go);
             }
         }
@@ -578,6 +678,8 @@ namespace Blendity.LiveLink
                 Destroy(go);
                 MeshSceneChanged(root.gameObject);
             }
+            if (scope != null)
+                for (int i = 0; i < MaxLevels; ++i) incidents.Remove((journal, id, i));
             bindings.Remove(id);
             Objects.Remove(id);
             SetParentId(id, 0);
@@ -587,13 +689,13 @@ namespace Blendity.LiveLink
             meshes.Remove(id);
             topology.Remove(id);
             appliedMeshes.Remove(id);
+            ChangeMembership(id);
             shapeWeights.Remove(id);
             lodScreens.Remove(id);
             lodCull.Remove(id);
             colliderMsgs.Remove(id);
             colliderStale.Remove(id);
-            avatarMsgs.Remove(id);
-            avatarWritten.Remove(id);
+            vrcWritten.Remove(id);
             madeStatic.Remove(id);
         }
 
@@ -601,7 +703,8 @@ namespace Blendity.LiveLink
          * of Blendity's, or the user's own - waits at the root (review 380: the user's children had been deleted). */
         void MoveOrDrop(Transform child)
         {
-            if (child.GetComponent<BlendityPart>() != null)
+            var part = child.GetComponent<BlendityPart>();
+            if (part && part.Role != LightPlacementRole)
             {
                 Object.DestroyImmediate(child.gameObject);
                 return;
@@ -611,6 +714,9 @@ namespace Blendity.LiveLink
 
         void Destroy(GameObject go)
         {
+            var owner = go.GetComponent<BlendityLink>();
+            if (owner && owner.LinkedPlacementLights != null)
+                RetirePlacements(owner, 0);
             var kids = new List<Transform>();
             foreach (Transform child in go.transform)
                 kids.Add(child);
@@ -646,25 +752,53 @@ namespace Blendity.LiveLink
                 if (replace && !NeedsSceneDetach() && LightmapSettings.lightmaps.Length >= 65534) return;
                 if (!SupportsDirect(page, replace) || (!replace && !CanInstall(go, pages[page], false))) return;
             }
-            var gm = decoded ?? GlbReader.ReadMesh(bin);
+            NewBase fresh = null;
+            newBases?.TryGetValue(id, out fresh);
+            GlbMesh gm;
+            try { gm = fresh?.Geometry ?? decoded ?? GlbReader.ReadMesh(bin); }
+            catch (System.FormatException e) when (initialImport && !baked)
+            {
+                SkipBase(id);
+                receiver.Report = "Mesh " + id + " was rejected. " + e.Message + ". Check the source and reconnect.";
+                return;
+            }
             if (baked && !ValidChart(gm)) return;
-            ClearPage(go);
+            var link = go.GetComponent<BlendityLink>();
+            bool ordinary = scope != null && !baked && !j.ContainsKey("lightmap") &&
+                !j.ContainsKey("skin") && !j.ContainsKey("shapes") && gm.Joints == null &&
+                gm.Targets.Count == 0 && link && !link.MeshFrozen && !link.Borrows(0) && !link.FrozenMesh(0);
+            if (ManagedPlacement(j, go, 0, gm))
+            {
+                if (link.MeshFrozen) SkipBase(id);
+                else TrackBase(id, go);
+                return;
+            }
 
             // An ordinary GLB precedes the optional lightmap binding. Do not destroy
             // a Unity bake before that later message gets its own admission check.
             bool skinned = false;
-            if (baked || !KeepNativeMesh(id, go, gm))
+            bool keepPage = false;
+            if (fresh != null)
+            {
+                if (OwnMesh(go) || !string.IsNullOrEmpty(link.MeshAssetGuid(0)) ||
+                    !go.transform.IsChildOf(root) || go.scene != origin)
+                    throw new System.InvalidOperationException("Mesh owner changed during import.");
+                link.SetMeshAssetGuid(0, fresh.Guid);
+                UnityEditor.EditorUtility.SetDirty(link);
+                UnityEditor.PrefabUtility.RecordPrefabInstancePropertyModifications(link);
+                BindStoredMesh(go, fresh.Mesh);
+            }
+            else if (baked || !KeepNativeMesh(id, go, gm, ordinary, out keepPage))
             {
                 var mesh = BuildMesh(gm, go.name);
                 skinned = Skin(go, j, gm, mesh);
                 if (!skinned)
                 {
-                    var ownedMesh = StoreMesh(go, 0, mesh);
-                    var filter = Unskin(go);
-                    filter.sharedMesh = ownedMesh;
-                    UnityEditor.PrefabUtility.RecordPrefabInstancePropertyModifications(filter);
+                    var ownedMesh = StoreMeshAsset(go, 0, mesh, ordinary, out bool reused);
+                    if (!reused) BindStoredMesh(go, ownedMesh);
                 }
             }
+            if (!keepPage) ClearPage(go); // Only after ownership and storage succeeded.
             meshes.TryGetValue(id, out var previousGeometry);
             meshes[id] = gm;
             appliedMeshes[id] = OwnMesh(go);
@@ -672,22 +806,45 @@ namespace Blendity.LiveLink
             else if (baked && !skinned) ApplyPage(go, appliedMeshes[id], page);
             topology[id] = j.GetNumber("topology").ToString("R") + "/" + j.GetNumber("verts");
             AssignMaterials(id, skinned ? null : previousGeometry);
-            ColliderAgain(id);
+            ColliderAgain(id, preserveSlot: true);
             MeshSceneChanged(go);
             if (skinned)
-            {
                 ApplyWeights(id);
-                AvatarsAgain(id);  // (round 381: its visemes or blink on an avatar)
-            }
+            TrackBase(id, go);
         }
 
-        static Mesh BuildMesh(GlbMesh gm, string name)
+        void BindStoredMesh(GameObject go, Mesh ownedMesh)
+        {
+            var filter = Unskin(go);
+            var previousSlot = filter.sharedMesh;
+            filter.sharedMesh = ownedMesh;
+            // On adoption the existing collider can precede its first wire
+            // message. Only move a generated single that followed this exact
+            // renderer. A separately assigned collision mesh stays local.
+            if (scope != null && previousSlot && previousSlot != ownedMesh &&
+                ColliderGroup(go.transform) is Transform group && group && group.parent == go.transform)
+            {
+                foreach (var part in group.GetComponentsInChildren<BlendityPart>(true))
+                {
+                    if (part.transform.parent != group || part.Role != BlendityPart.ColliderRole ||
+                        part.ColliderId != "single" || !(part.GeneratedCollider is MeshCollider collision) ||
+                        !collision || collision.gameObject != part.gameObject || collision.sharedMesh != previousSlot) continue;
+                    collision.sharedMesh = ownedMesh;
+                    UnityEditor.PrefabUtility.RecordPrefabInstancePropertyModifications(collision);
+                }
+            }
+            UnityEditor.PrefabUtility.RecordPrefabInstancePropertyModifications(filter);
+        }
+
+        static Mesh BuildMesh(GlbMesh gm, string name, Vector4[] chartTangents = null)
         {
             var mesh = new Mesh { name = name };
             if (gm.VertexCount > 65535)
                 mesh.indexFormat = IndexFormat.UInt32;
-            mesh.vertices = ToVectors(gm.Positions);
-            mesh.normals = ToVectors(gm.Normals);
+            var positions = ToVectors(gm.Positions);
+            var normals = ToVectors(gm.Normals);
+            mesh.vertices = positions;
+            mesh.normals = normals;
             var uv = new Vector2[gm.VertexCount];
             for (int i = 0; i < uv.Length; i++)
                 uv[i] = new Vector2(gm.Uvs[i * 2], gm.Uvs[i * 2 + 1]);
@@ -703,7 +860,41 @@ namespace Blendity.LiveLink
             for (int i = 0; i < gm.Submeshes.Count; i++)
                 mesh.SetTriangles(gm.Submeshes[i], i);
             mesh.RecalculateBounds();
+            if (chartTangents == null) RefreshTangents(mesh, gm, positions, normals, uv);
+            else mesh.tangents = chartTangents;
             return mesh;
+        }
+
+        // Missing GLB channels arrive as zero-filled arrays. Only ask Unity for a
+        // tangent frame when a triangle spans a surface and its material UVs.
+        static bool HasTangentBasis(GlbMesh source, Vector3[] positions, Vector3[] normals, Vector2[] uv)
+        {
+            if (uv.Length != positions.Length || normals.Length != positions.Length) return false;
+            foreach (var triangles in source.Submeshes)
+            {
+                for (int i = 0; i < triangles.Length; i += 3)
+                {
+                    int a = triangles[i], b = triangles[i + 1], c = triangles[i + 2];
+                    if (normals[a].sqrMagnitude == 0 || normals[b].sqrMagnitude == 0 || normals[c].sqrMagnitude == 0)
+                        continue;
+                    var u = uv[b] - uv[a];
+                    var v = uv[c] - uv[a];
+                    if (u.x * v.y == u.y * v.x) continue;
+                    if (Vector3.Cross(positions[b] - positions[a], positions[c] - positions[a]).sqrMagnitude > 0)
+                        return true;
+                }
+            }
+            return false;
+        }
+
+        static bool RefreshTangents(Mesh mesh, GlbMesh source, Vector3[] positions, Vector3[] normals, Vector2[] uv)
+        {
+            if (HasTangentBasis(source, positions, normals, uv))
+                mesh.RecalculateTangents();
+            else if (mesh.HasVertexAttribute(VertexAttribute.Tangent))
+                mesh.tangents = System.Array.Empty<Vector4>();
+            else return false;
+            return true;
         }
 
         /* Round 378: a mesh Live Link sent at rest with its skin ("skin": its joints the bone objects) or shape keys
@@ -786,7 +977,10 @@ namespace Blendity.LiveLink
             if (!mf)
                 mf = go.AddComponent<MeshFilter>();
             if (!go.GetComponent<MeshRenderer>())
-                go.AddComponent<MeshRenderer>().enabled = !go.GetComponent<BlendityLink>().HiddenHelper;
+            {
+                var marker = go.GetComponent<BlendityLink>();
+                go.AddComponent<MeshRenderer>().enabled = !(marker.HiddenHelper || marker.RendererHiddenByLink);
+            }
             return mf;
         }
 
@@ -841,13 +1035,19 @@ namespace Blendity.LiveLink
             NativeMesh row = null;
             if (scope != null)
             {
+                if (MeshSource(j, id) != id || go.GetComponent<BlendityLink>().MeshFrozen ||
+                    j.ContainsKey("instanceMode") && j.GetString("instanceMode") != "follow") return;
                 row = ReadMesh(go.GetComponent<BlendityLink>().MeshAssetGuid(0));
                 if (row == null || row.owner != id || row.level != 0 || !CanUpdate(row, go, mesh)) return;
             }
+            var positions = ToVectors(into);
+            var normals = ToVectors(GlbReader.SmoothNormals(gm, into));
+            if (mesh.vertices.SequenceEqual(positions) && mesh.normals.SequenceEqual(normals)) return;
             bindings.Remove(id);
             ClearPage(go);
-            mesh.vertices = ToVectors(into);
-            mesh.normals = ToVectors(GlbReader.SmoothNormals(gm, into));  // (not RecalculateNormals: UV seams stay smooth)
+            mesh.vertices = positions;
+            mesh.normals = normals;  // (not RecalculateNormals: UV seams stay smooth)
+            RefreshTangents(mesh, gm, positions, normals, mesh.uv);
             mesh.RecalculateBounds();
             PersistChange(row, mesh);
             ColliderDeformed(id);  // (review 380: a Mesh or Convex collider cooked again once it stands still)
@@ -916,7 +1116,11 @@ namespace Blendity.LiveLink
                 if (previous && priorMaterials != null && priorShaders != null &&
                     i < priorMaterials.Length && i < priorShaders.Length &&
                     priorMaterials[i] == previous && previous.shader && priorShaders[i] == previous.shader)
+                {
                     owned1093.GetValue(previous, mat => mat.shader);
+                    if (scope != null && owner.ProjectScope == journal)
+                        RememberReplay(key, previous);
+                }
                 if (m && m.mainTexture && previous && !owned1093.TryGetValue(previous, out _) &&
                     (priorMaterials == null || i >= priorMaterials.Length || !priorMaterials[i]) &&
                     BlankLegacySurface(previous))
@@ -1059,10 +1263,6 @@ namespace Blendity.LiveLink
                                  ? (float)ext.GetDict("KHR_materials_emissive_strength").GetNumber("emissiveStrength", 1) : 1f;
             var emission = (new Color(e[0], e[1], e[2]) * strength).gamma;
             m.SetColor("_EmissionColor", emission);
-            if (emission.maxColorComponent > 0)
-                m.EnableKeyword("_EMISSION");
-            else
-                m.DisableKeyword("_EMISSION");
             SetSurface(m, gltf.GetString("alphaMode", "OPAQUE"), (float)gltf.GetNumber("alphaCutoff", 0.5), gltf.GetBool("doubleSided"));
             var maps = j.GetDict("maps");
             // The legacy path is also used while waiting for the richer material profile.
@@ -1079,8 +1279,14 @@ namespace Blendity.LiveLink
             bool metal = SetTexture(m, maps, "Metallic Map", "_MetallicGlossMap", "_MetallicGlossMap", false);  // (round 377: every map Unity's Lit has)
             SetKeyword(m, "_METALLICSPECGLOSSMAP", metal);  // (URP's)
             SetKeyword(m, "_METALLICGLOSSMAP", metal);      // (the built-in Standard's - review 377)
-            if (SetTexture(m, maps, "Emission Map", "_EmissionMap", "_EmissionMap", false))
-                m.EnableKeyword("_EMISSION");
+            SetTexture(m, maps, "Emission Map", "_EmissionMap", "_EmissionMap", false);
+            // The map multiplies the emission color. Black stays black even with a map.
+            bool emitting = emission.maxColorComponent > 0;
+            // Standard validates this provisional material while other maps are pending.
+            // A black GI flag would make Unity clear the keyword before the mesh arrives.
+            SetKeyword(m, "_EMISSION", emitting);
+            m.globalIlluminationFlags = emitting ? MaterialGlobalIlluminationFlags.BakedEmissive :
+                MaterialGlobalIlluminationFlags.EmissiveIsBlack;
             var toon = ext != null ? ext.GetDict("BLENDITY_toon") : null;
             toonFields[key] = toon != null ? Serialize(toon) : "";
             LilToonMaterial(m, toon);  // (round 402: a lilToon material when the block is on and the project has lilToon)
@@ -1097,7 +1303,11 @@ namespace Blendity.LiveLink
             m.SetFloat("_Cutoff", cutoff);
             m.SetFloat("_AlphaClip", clip ? 1f : 0f);
             m.SetFloat("_Surface", blend ? 1f : 0f);  // (URP)
-            m.SetFloat("_Mode", blend ? 3f : clip ? 1f : 0f);  // (Standard: Opaque, Cutout, Fade, Transparent)
+            // Standard validates materials during asset import. SrcAlpha uses Fade,
+            // while Transparent would rewrite the source factor and keyword to premultiplied.
+            m.SetFloat("_Mode", blend ? 2f : clip ? 1f : 0f);
+            if (m.shader.name == "Standard")
+                m.SetOverrideTag("RenderType", blend ? "Transparent" : clip ? "TransparentCutout" : "");
             m.SetFloat("_SrcBlend", blend ? (float)BlendMode.SrcAlpha : (float)BlendMode.One);
             m.SetFloat("_DstBlend", blend ? (float)BlendMode.OneMinusSrcAlpha : (float)BlendMode.Zero);
             m.SetFloat("_ZWrite", blend ? 0f : 1f);
@@ -1215,6 +1425,184 @@ namespace Blendity.LiveLink
 #else
         const LightType RectangleLight = LightType.Area;  // (named Rectangle from Unity 2023.1)
 #endif
+
+        const string LightPlacementRole = "light-placement";
+
+        static bool ReadPlacements(Dictionary<string, object> j, out Pose[] poses)
+        {
+            poses = null;
+            if (!j.ContainsKey("sourceEnabled")) return !j.ContainsKey("placements");
+            if (!(j.Get("sourceEnabled") is bool)) return false;
+            if (!j.ContainsKey("placements")) return true;
+            if (!(j.Get("placements") is List<object> rows) || rows.Count < 1 || rows.Count > 1000)
+                return false;
+            poses = new Pose[rows.Count];
+            for (int i = 0; i < rows.Count; ++i)
+            {
+                if (!(rows[i] is List<object> row) || row.Count != 9) return false;
+                // These frames are in Blendity world space, already using Unity's axes.
+                var position = new Vector3(Photometry.Element(row, 0), Photometry.Element(row, 1), Photometry.Element(row, 2));
+                var forward = new Vector3(Photometry.Element(row, 3), Photometry.Element(row, 4), Photometry.Element(row, 5));
+                var right = new Vector3(Photometry.Element(row, 6), Photometry.Element(row, 7), Photometry.Element(row, 8));
+                if (Mathf.Abs(forward.sqrMagnitude - 1) > .0001f || Mathf.Abs(right.sqrMagnitude - 1) > .0001f ||
+                    Mathf.Abs(Vector3.Dot(forward, right)) > .0001f) return false;
+                poses[i] = new Pose(position, Quaternion.LookRotation(forward, Vector3.Cross(forward, right)));
+            }
+            return true;
+        }
+
+        static bool OwnedPlacement(BlendityLink owner, Light lamp, int ordinal)
+        {
+            if (!lamp || lamp.transform.parent != owner.transform) return false;
+            var part = lamp.GetComponent<BlendityPart>();
+            return part && part.Role == LightPlacementRole && part.Number == ordinal;
+        }
+
+        static IEnumerable<Light> PlacementLights(BlendityLink owner)
+        {
+            var slots = owner.LinkedPlacementLights;
+            if (slots == null) yield break;
+            for (int i = 0; i < slots.Length; ++i)
+                if (OwnedPlacement(owner, slots[i], i)) yield return slots[i];
+        }
+
+        // Instance IDs and temporary bake output change across reloads. Compare
+        // imported settings and, for generated lights only, their local pose.
+        [System.Serializable]
+        struct PlacementSettings
+        {
+            public bool enabled;
+            public int type, shadows, cullingMask, bakeType;
+            public float radius, angle;
+            public Color color;
+            public float intensity, range, spotAngle, innerSpotAngle, strength, bounce;
+            public Vector2 area;
+            public Vector3 position, scale;
+            public Quaternion rotation;
+        }
+
+        static string PlacementStamp(Light lamp, bool generated)
+        {
+            var values = new PlacementSettings {
+                enabled = lamp.enabled, type = (int)lamp.type, shadows = (int)lamp.shadows,
+                cullingMask = lamp.cullingMask, color = lamp.color, intensity = lamp.intensity,
+                range = lamp.range, spotAngle = lamp.spotAngle, innerSpotAngle = lamp.innerSpotAngle,
+                radius = lamp.shadowRadius, angle = lamp.shadowAngle, bakeType = (int)lamp.lightmapBakeType,
+                strength = lamp.shadowStrength, bounce = lamp.bounceIntensity, area = lamp.areaSize
+            };
+            if (generated)
+            {
+                values.position = lamp.transform.localPosition;
+                values.rotation = lamp.transform.localRotation;
+                values.scale = lamp.transform.localScale;
+                // Mesh-owned lights can be retired independently of their parent.
+                var parent = lamp.transform.parent;
+                if (parent && parent.GetComponent<BlendityLink>()?.Kind == "mesh")
+                    return Hash128.Compute(JsonUtility.ToJson(values) + UnityEditor.EditorJsonUtility.ToJson(lamp)).ToString();
+            }
+            return Hash128.Compute(JsonUtility.ToJson(values)).ToString();
+        }
+
+        static bool PlacementWasEdited(BlendityLink owner, int ordinal)
+        {
+            var lamp = owner.LinkedPlacementLights[ordinal];
+            if (!lamp) return false;
+            if (!OwnedPlacement(owner, lamp, ordinal)) return true;
+            var stamps = owner.PlacementStamps;
+            return stamps != null && ordinal < stamps.Length && !string.IsNullOrEmpty(stamps[ordinal]) &&
+                stamps[ordinal] != PlacementStamp(lamp, true);
+        }
+
+        static bool HasPlacementEdits(BlendityLink owner)
+        {
+            if (!owner || owner.LinkedPlacementLights == null) return false;
+            for (int i = 0; i < owner.LinkedPlacementLights.Length; ++i)
+                if (PlacementWasEdited(owner, i)) return true;
+            return false;
+        }
+
+        static void RetirePlacement(BlendityLink owner, int ordinal)
+        {
+            var lamp = owner.LinkedPlacementLights[ordinal];
+            if (!OwnedPlacement(owner, lamp, ordinal)) return;
+            var child = lamp.gameObject;
+            if (PlacementWasEdited(owner, ordinal))
+            {
+                Object.DestroyImmediate(child.GetComponent<BlendityPart>());
+                return;
+            }
+            // Removing a generated light must not remove a user's additions.
+            if (child.transform.childCount != 0 || child.GetComponents<Component>().Length != 3)
+            {
+                Object.DestroyImmediate(child.GetComponent<BlendityPart>());
+                Object.DestroyImmediate(lamp);
+            }
+            else Object.DestroyImmediate(child);
+            owner.LinkedPlacementLights[ordinal] = null;
+        }
+
+        static void RetirePlacements(BlendityLink owner, int first)
+        {
+            for (int i = first; i < owner.LinkedPlacementLights.Length; ++i)
+                RetirePlacement(owner, i);
+        }
+
+        static void CopyPlacementSettings(Light source, Light lamp, bool enabled)
+        {
+            lamp.type = source.type;
+            lamp.color = source.color;
+            lamp.intensity = source.intensity;
+            lamp.range = source.range;
+            lamp.spotAngle = source.spotAngle;
+            lamp.innerSpotAngle = source.innerSpotAngle;
+            lamp.areaSize = source.areaSize;
+            lamp.shadows = source.shadows;
+            lamp.shadowStrength = source.shadowStrength;
+            lamp.bounceIntensity = source.bounceIntensity;
+            lamp.shadowRadius = source.shadowRadius;
+            lamp.shadowAngle = source.shadowAngle;
+            lamp.lightmapBakeType = source.lightmapBakeType;
+            lamp.bakingOutput = source.bakingOutput;
+            lamp.enabled = enabled;
+            UnityEditor.EditorUtility.SetDirty(lamp);
+        }
+
+        static void ApplyPlacements(BlendityLink owner, Light source, Pose[] poses, bool enabled)
+        {
+            int count = poses?.Length ?? 0;
+            bool primary = count == 0 || ((poses[0].position - source.transform.position).sqrMagnitude < 1e-10f &&
+                (poses[0].rotation * Vector3.forward - source.transform.forward).sqrMagnitude < 1e-10f &&
+                (poses[0].rotation * Vector3.right - source.transform.right).sqrMagnitude < 1e-10f);
+            if (owner.LinkedPlacementLights != null)
+            {
+                RetirePlacements(owner, count);
+                if (primary && owner.LinkedPlacementLights.Length != 0) RetirePlacement(owner, 0);
+            }
+            System.Array.Resize(ref owner.LinkedPlacementLights, count);
+            System.Array.Resize(ref owner.PlacementStamps, count);
+            if (primary && count > 0) owner.PlacementStamps[0] = null;
+            owner.PlacementSourceEnabled = enabled;
+            owner.PlacementUsesOwner = primary;
+            source.enabled = enabled && primary;
+            for (int i = primary ? 1 : 0; i < count; ++i)
+            {
+                var lamp = owner.LinkedPlacementLights[i];
+                if (!OwnedPlacement(owner, lamp, i))
+                {
+                    var child = new GameObject("Blendity Light " + (i + 1));
+                    child.transform.SetParent(owner.transform, false);
+                    var marker = child.AddComponent<BlendityPart>();
+                    marker.Role = LightPlacementRole;
+                    marker.Number = i;
+                    owner.LinkedPlacementLights[i] = lamp = child.AddComponent<Light>();
+                }
+                lamp.transform.SetPositionAndRotation(poses[i].position, poses[i].rotation);
+                CopyPlacementSettings(source, lamp, enabled);
+                owner.PlacementStamps[i] = PlacementStamp(lamp, true);
+            }
+            UnityEditor.EditorUtility.SetDirty(owner);
+            MeshSceneChanged(owner.gameObject);
+        }
 
         void OnLight(Dictionary<string, object> j)
         {

@@ -17,6 +17,7 @@ const UNUSED_OVERRIDES := "blendity_unused_overrides"
 var mesh_assets = optional_module("mesh_assets")
 var static_owners := {}
 var managed_meshes := {}
+var geometry := preload("managed_geometry.gd").new()
 var volumes := preload("link_volumes.gd").new()
 var ac := preload("link_colliders.gd").new()
 var root: Node3D
@@ -401,6 +402,13 @@ func _on_mesh(j: Dictionary, bin: PackedByteArray, parsed: Glb = null) -> bool:
 			for vertex in surface:
 				if vertex >= j.verts:
 					return false
+	if not geometry.pair.is_empty() and (j.has("meshSource") or j.has("instanceMode")) and not g.static_key.is_empty() and not j.has("skin"):
+		if not geometry.apply(self, n, j, g):
+			return false
+		_set_skin(id, n, g, skin)
+		return true
+	if n.has_meta(geometry.KEY):
+		return false
 	var fresh: ArrayMesh
 	if mesh_assets != null and not g.static_key.is_empty() and shapes.is_empty() and not j.has("skin"):
 		fresh = mesh_assets.acquire(g, bin)
@@ -432,6 +440,16 @@ func _on_deform(j: Dictionary, bin: PackedByteArray) -> bool:
 	if skins.has(id) or (n is MeshInstance3D and n.mesh != null and n.mesh.get_blend_shape_count() > 0):
 		return false  # (round 378: it moves by its skin and shapes itself)
 	var g = meshes[id]
+	if n.has_meta(geometry.KEY):
+		if geometry.key_for(j, 0) != n.get_meta(geometry.KEY) or n.get_meta(geometry.MODE) != "follow":
+			return false
+		if j.get("instanceMode", "follow") != "follow" or not geometry._valid(n, n.get_meta(geometry.KEY)):
+			return false
+		if not geometry.canonical(j) or not geometry.writable(self, n.get_meta(geometry.KEY)):
+			return false
+		if not g.deform(bin):
+			return false
+		return geometry.apply(self, n, j, g)
 	if not g.deform(bin):
 		return false
 	_replace_mesh(id, n, g.build(), g.slots)
@@ -923,6 +941,9 @@ func _on_lodmesh(j: Dictionary, bin: PackedByteArray) -> void:
 	var g := Glb.new()
 	if not g.read(bin):
 		return
+	var managed: bool = not geometry.pair.is_empty() and (j.has("meshSource") or j.has("instanceMode"))
+	if managed and (geometry.key_for(j, level).is_empty() or g.static_key.is_empty()):
+		return
 	var lv := _part(n, "lod", level) as MeshInstance3D
 	if lv == null:
 		lv = MeshInstance3D.new()
@@ -931,6 +952,11 @@ func _on_lodmesh(j: Dictionary, bin: PackedByteArray) -> void:
 		n.add_child(lv)
 		_own(lv)
 	lv.name = "%s_LOD%d" % [n.name, level]
+	if managed:
+		geometry.apply(self, lv, j, g, level)
+		return
+	if lv.has_meta(geometry.KEY):
+		return
 	lv.mesh = g.build()
 	lv.set_meta(SURFACE_SLOTS, g.slots)
 	_lod_materials(id)

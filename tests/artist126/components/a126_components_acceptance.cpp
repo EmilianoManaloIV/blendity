@@ -208,7 +208,8 @@ void test_a126_components_acceptance() {
     const size_t base_wires = ed.collider_lines_for_test().ops.size();
     Recti r;
     CHECK(!ed.button_rect_for_test("Preview Colliders", r));
-    CHECK(!ed.button_rect_for_test("Add Modifier", r));
+    // Round 1577 makes the first modifier reachable while collider setup stays optional.
+    CHECK(ed.button_rect_for_test("Add Modifier", r));
 
     if (!choose_component(ed, "auto colliders", "Auto Colliders")) return;
     CHECK(ed.button_rect_for_test("Close Auto Collider Setup", r));

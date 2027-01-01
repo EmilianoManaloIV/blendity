@@ -105,6 +105,19 @@ static ll125::BridgeResult blender_bridge(const std::string &bridges, const std:
   return result;
 }
 
+static std::string bridge_label(std::string engine, ll125::BridgeAction action) {
+  // The command already validated the four lowercase engine IDs.
+  if (!engine.empty()) engine.front() = char(engine.front() - 'a' + 'A');
+  using ll125::BridgeAction;
+  const char *verb = action == BridgeAction::Preview ? "Inspecting" :
+                     action == BridgeAction::Restore ? "Restoring" :
+                     action == BridgeAction::Replace ? "Replacing" : "Installing";
+  return std::string(verb) + " the " + engine + " bridge";
+}
+
+Editor::BridgeJob::BridgeJob(const std::string &engine, ll125::BridgeAction action)
+    : label(bridge_label(engine, action)) {}
+
 void Editor::bridge_job_poll() {
   if (!bridge_job_ || !bridge_job_->done) return;
   const std::shared_ptr<BridgeJob> job = std::move(bridge_job_);
@@ -124,12 +137,14 @@ void Editor::livelink_install_command(const std::vector<std::string> &t) {
     action = BridgeAction::Preview, ++first;
   else if (first < t.size() && to_lower(t[first]) == "replace")
     action = BridgeAction::Replace, ++first;
+  else if (first < t.size() && to_lower(t[first]) == "restore")
+    action = BridgeAction::Restore, ++first;
   const std::string what = first < t.size() ? to_lower(t[first]) : "";
   std::string folder;
   for (size_t k = first + 1; k < t.size(); k++) folder += (k > first + 1 ? " " : "") + t[k];
   if ((what == "blender" && first + 1 != t.size()) ||
       (what != "blender" && (folder.empty() || (what != "unity" && what != "godot" && what != "unreal"))))
-    return Log::warn("livelink install [preview|replace] blender | unity|godot|unreal <project folder>");
+    return Log::warn("livelink install [preview|replace|restore] blender | unity|godot|unreal <project folder>");
   if (bridge_job_) return refuse("Bridge job still enabling or inspecting a bridge. Please wait.", "", "");
   const auto bridges = bridges_dir();
   if (bridges.empty()) return refuse("Install a Bridge: reinstall Blendity or set BLENDITY_BRIDGES_DIR", "", "");
@@ -138,7 +153,10 @@ void Editor::livelink_install_command(const std::vector<std::string> &t) {
     blender = find_blender(version);
     if (blender.empty()) return refuse("Install Blender 4.2 or newer or set BLENDITY_BLENDER", "", "");
   }
-  auto job = std::make_shared<BridgeJob>();
+  // Install a Bridge also accepts an existing package. Keep its backup and
+  // replacement policy, but reserve the replacement label for an explicit request.
+  auto job = std::make_shared<BridgeJob>(what, action);
+  if (action == BridgeAction::Install) action = BridgeAction::Replace;
   bridge_job_ = job;
   auto run = [job, bridges, what, folder, action, blender] {
     const auto result = what == "blender" ? blender_bridge(bridges, blender, action) : ll125::install_bridge(bridges, what, folder, action);
@@ -152,15 +170,15 @@ void Editor::livelink_install_command(const std::vector<std::string> &t) {
     return;
   }
   std::thread(run).detach();
-  toast(LogLevel::Info, action == BridgeAction::Preview ? "Inspecting bridge..." : "Installing bridge...");
+  toast(LogLevel::Info, job->label + "...");
 }
 /* The Live Link window's Install a Bridge row: Blender at once, the engines through a folder picker. */
 void Editor::draw_bridge_install(ui::Layout &lay) {
   auto &u = ui_;
-  for (bool preview : {false, true}) {
-    u.push_id(preview ? "bridge-preview" : "bridge-install");
-    u.label(lay.row(), preview ? "Preview Bridge Changes" : "Install a Bridge", u.theme.text_bright);
-    const std::string verb = preview ? "preview" : "install";
+  for (const std::string verb : {"install", "preview", "restore"}) {
+    const bool preview = verb == "preview", restore = verb == "restore";
+    u.push_id(restore ? "bridge-restore" : preview ? "bridge-preview" : "bridge-install");
+    u.label(lay.row(), restore ? "Restore Previous Bridge" : preview ? "Preview Bridge Changes" : "Install a Bridge", u.theme.text_bright);
     static const char *const kNames[] = {"Blender", "Unity Project...", "Godot Project...", "Unreal Project..."};
     static const char *const kIds[] = {"blender", "unity", "godot", "unreal"};
     static const char *const kTips[] = {"Install the Blender add-on into the Blender found on this computer and enable it.",
@@ -179,25 +197,23 @@ void Editor::draw_bridge_install(ui::Layout &lay) {
       const Recti b{r.x + (i % cols) * (w + u.px(6)), r.y, w, r.h};
       if (u.record_buttons) u.button_rects["livelink:" + verb + " " + kIds[i]] = b;
       const bool hit = u.button(b, kNames[i]);
-      u.tooltip(preview ? "Show engine and bridge versions and file changes without installing." : kTips[i]);
+      u.tooltip(restore ? "Restore the most recent version. Choose an older backup in Hub > Live Link." :
+                preview ? "Show engine and bridge versions and file changes without installing." :
+                          std::string(kTips[i]) + " Reinstalls replace edits after backup. Keeps five copies.");
       if (!hit) continue;
       if (i == 0) {
-        if (preview)
-          livelink_install_command({"livelink", "install", "preview", "blender"});
-        else
-          livelink_install_command({"livelink", "install", "blender"});
+        if (preview || restore) livelink_install_command({"livelink", "install", verb, "blender"});
+        else livelink_install_command({"livelink", "install", "blender"});
         continue;
       }
       const std::string id = kIds[i],
                         title = std::string("Choose the ") + (kNames[i] + std::string()).substr(0, std::string(kNames[i]).find("...")) + " Folder";
-      defer([this, id, title, preview] {
+      defer([this, id, title, verb] {
         std::string folder;
         const PathPick res = pick_folder(title, project_root_, folder);
         if (res == PathPick::Chosen) {
-          if (preview)
-            livelink_install_command({"livelink", "install", "preview", id, folder});
-          else
-            livelink_install_command({"livelink", "install", id, folder});
+          if (verb == "install") livelink_install_command({"livelink", "install", id, folder});
+          else livelink_install_command({"livelink", "install", verb, id, folder});
         }
         if (res == PathPick::Unavailable) picker_unavailable(title);
       });

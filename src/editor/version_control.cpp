@@ -1,6 +1,11 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "editor.h"
 #include "version_control.h"
+#include "git_change_panel.h"
+#include "../core/git_stage.h"
+#include "git_workflow.h"
+#include "../scene/git_partial.h"
+#include "../core/git_author.h"
 #include "artist126/interface/a126_interface_access.h"
 #include "artist126/accounts/a126_accounts_auth.h"
 #include "editor_collaboration.h"
@@ -215,6 +220,77 @@ std::string display(std::string_view value) {
   return shown;
 }
 
+void draw_dependencies(ui::Context &u, git_change_panel::Panel &view, const std::function<Recti()> &row,
+                       const git_workflow::Controls &controls) {
+  const auto &review = *view.review;
+  if (!review.error.empty()) { controls.label(display(review.error)); u.tooltip(display(review.error)); }
+  const auto start = view.dependency_page * 5;
+  const auto stop = std::min(start + 5, review.required.size());
+  for (size_t i = start; i < stop; ++i) {
+    const auto &dependency = review.required[i];
+    const auto reason = "Requires " + display(git_change_panel::describe(dependency.change)) +
+                        " - " + display(dependency.reason);
+    const auto title = "Include " + display(git_change_panel::describe(dependency.change));
+    const auto id = "git.dependency." + std::to_string(i);
+    if (artist126::ui126::draw_accessible_control(u, row(), {id, title, reason, false, true})) {
+      const auto &changes = view.scene->changes;
+      const auto it = std::find_if(changes.begin(), changes.end(), [&](const auto &change) {
+        return change.object_id == dependency.change.object_id && change.component == dependency.change.component &&
+               change.kind == dependency.change.kind && change.before_name == dependency.change.before_name &&
+               change.after_name == dependency.change.after_name;
+      });
+      if (it != changes.end()) {
+        const auto index = static_cast<size_t>(it - changes.begin());
+        if (!view.tree.checked[index]) view.toggle({{}, index, index + 1});
+      }
+      return;
+    }
+    controls.label(display(dependency.reason));
+    u.tooltip(reason);
+  }
+  if (start && controls.button("Previous dependencies", true, "")) --view.dependency_page;
+  if (stop < review.required.size() && controls.button("More dependencies", true, "")) ++view.dependency_page;
+}
+
+bool draw_selection(State &s, ui::Context &u, const std::function<Recti()> &row,
+                    const git_workflow::Controls &controls) {
+  auto &view = s.changes_panel;
+  const auto button = [&](const char *title, bool enabled = true, const char *why = "") {
+    return controls.button(title, enabled, why);
+  };
+  auto &tree = view.tree;
+  if (button("Back to changed files")) {
+    view = {};
+    return false;
+  }
+  controls.label((view.scene ? display(view.scene->path) : "Project files") + "  /  " +
+                 std::to_string(tree.counts.back()) + " selected");
+  const auto first = tree.page * 12;
+  const auto end = std::min(first + 12, tree.rows.size());
+  for (size_t i = first; i < end; ++i) {
+    const auto &item = tree.rows[i];
+    const auto caption = display(tree.caption(item));
+    if (item.first == item.end) {
+      controls.label(caption);
+      u.tooltip(caption);
+      continue;
+    }
+    const auto id = "git.selection." + std::to_string(i);
+    if (artist126::ui126::draw_accessible_control(u, row(), {id, caption,
+          "Toggle this change and its children. Partial means some children are selected.", false, true}))
+      view.toggle(item);
+  }
+  if (first && button("Previous selection rows")) --tree.page;
+  if (end < tree.rows.size() && button("More selection rows")) ++tree.page;
+  if (view.scene && view.scene->changes.empty()) return false;
+  if (view.scene && button("Review dependencies", tree.counts.back() != 0, "Choose at least one saved change."))
+    git_change_panel::review_components(s);
+  if (view.review && !view.review->ready()) draw_dependencies(u, view, row, controls);
+  const bool ready = tree.counts.back() && !s.snapshot.empty() && (!view.scene || (view.review && view.review->ready()));
+  return button(view.action_title(), ready,
+                "Select changes and review any required components first.");
+}
+
 bool thumbnail_supported(std::string_view path) {
   const auto dot = path.find_last_of('.');
   if (dot == path.npos || path.size() - dot > 6) return false;
@@ -245,45 +321,30 @@ bool writes_tree(Op op) {
          op == Op::MergeBranch || workspace_action(op) || op == Op::Resolve;
 }
 
-void accept_status(State &s, Result result) {
+using StatusTicket = project_git::RepositoryState::Ticket;
+
+void accept_status(State &s, const StatusTicket &ticket, Result result) {
+  if (!s.current(ticket)) return;
+  const bool valid = result.ok && !result.stale && result.has_repository;
+  if (!valid || s.origin_url != result.origin_url) s.remote.reset();
+  s.changes_panel = {};
+  s.repository_author = valid ? result.repository_author : project_git::RepositoryAuthor{};
   s.visual = {};
   s.thumbnails.clear();
   s.preserve_as.clear();
-  if (result.ok && !s.branch.empty() && s.branch != result.branch) s.excluded.clear();
-  s.candidates = visual::changes(result, {}, s.commit_scope);
+  if (!valid || (!s.branch.empty() && s.branch != result.branch)) s.excluded.clear();
+  s.candidates = valid ? visual::changes(result, {}, s.commit_scope) : visual::Changes{};
   s.eligible = {s.candidates.paths.begin(), s.candidates.paths.end()};
-  if (result.ok && !s.excluded.empty()) {
+  if (valid && !s.excluded.empty()) {
     std::unordered_set<std::string> keep;
     for (const auto &entry : result.entries)
       if (s.excluded.count(entry.path)) keep.insert(entry.path);
     s.excluded = std::move(keep);
   }
-  s.inspected = true;
   s.delta_ticket = 0;
-  s.merge_pending = result.ok && result.merge_pending;
-  s.snapshot = result.ok ? std::move(result.snapshot) : "";
-  s.checkout_snapshot = result.ok ? std::move(result.checkout_snapshot) : "";
-  s.repository = result.ok && result.has_repository;
-  s.has_origin = result.has_origin || !result.origin_url.empty();
-  s.branches = std::move(result.branches);
+  s.accept_status(ticket, std::move(result));
   if (!s.repository) s.picker_open = false;
-  s.entries = std::move(result.entries);
-  // Rebuild once per status, even for a large worktree. MM belongs to both views.
-  s.staged.clear();
-  s.unstaged.clear();
-  s.conflicts.clear();
-  for (size_t i = 0; i < s.entries.size(); ++i) {
-    const auto &e = s.entries[i];
-    if (e.conflicted()) s.conflicts.push_back(i);
-    else {
-      if (e.index != ' ' && e.index != '?' && e.index != '!') s.staged.push_back(i);
-      if (e.working_tree != ' ' && e.working_tree != '!') s.unstaged.push_back(i);
-    }
-  }
-  s.branch = std::move(result.branch);
-  s.origin_url = std::move(result.origin_url);
-  s.head_oid = std::move(result.head_oid);
-  if (result.ok && !s.branch.empty() && !s.head_oid.empty())
+  if (!s.branch.empty() && !s.head_oid.empty())
     s.branch_picker.model.record_visit("refs/heads/" + s.branch);
   s.history_loaded = false;
   s.history.clear();
@@ -298,7 +359,7 @@ void accept_status(State &s, Result result) {
   if (selected == s.entries.end()) s.selected.clear();
   s.details.clear();
   s.detail_page = 0;
-  if (!result.ok) s.notice = result.error;
+  if (!s.status_error.empty()) s.notice = s.status_error;
 }
 
 std::vector<std::string> text_rows(std::string_view value) {
@@ -370,23 +431,51 @@ std::optional<std::string> saved_scene_bytes(const std::string &path) {
   return bytes;
 }
 
+// Whole-file staging carries explicit paths. Component staging uses the reviewed scene.
+bool stages_components(const Request &request) {
+  return request.operation == Op::Stage && request.paths.empty();
+}
+
 void run_git(State &s, Request request, std::string label, bool thumbnail_only = false) {
+  if (s.busy()) return;
   const Op op = request.operation;
+  const bool refresh = op == Op::Status || !reads_only(op);
+  const auto ticket = refresh ? s.begin_status(s.root) : StatusTicket{};
+  if (refresh && !s.current(ticket)) {
+    s.notice = s.status_error;
+    return;
+  }
   if (op == Op::ConflictVersions) {
     s.visual = {};
     s.details.clear();
     s.detail_page = 0;
   }
-  s.start(label, writes_tree(op) || op == Op::Stage || request.auto_stage, [run = s.git_execute, scene_path = writes_tree(op) ? s.review_path : std::string{},
-                                   request = std::move(request), op, label, thumbnail_only](const std::atomic<bool> *cancel) {
+  auto run = s.git_execute;
+  // Whole-file staging always carries explicit paths. A component request must
+  // never reach that backend, even if the review was invalidated.
+  if (stages_components(request)) {
+    const auto &view = s.changes_panel;
+    if (!view.confirming_scene || !view.scene || !view.review || !view.review->ready() ||
+        request.path != view.scene->path || request.snapshot != view.scene->snapshot ||
+        request.snapshot != s.snapshot) {
+      s.notice = "Scene review expired. Refresh status before staging.";
+      return;
+    }
+    run = [source = view.scene, chosen = view.selected_changes(), run](const Request &q, const std::atomic<bool> *cancel) {
+      if (q.operation == Op::Stage)
+        return git_partial::stage(q, source->index, source->saved, chosen, cancel);
+      return run(q, cancel);
+    };
+  }
+  if (!reads_only(op)) s.changes_panel = {};
+  s.start(label, writes_tree(op) || op == Op::Stage || request.auto_stage, [run = std::move(run), scene_path = writes_tree(op) ? s.review_path : std::string{},
+                                   request = std::move(request), op, label, thumbnail_only, ticket, refresh](const std::atomic<bool> *cancel) {
     auto before = saved_scene_bytes(scene_path);
     auto result = run(request, cancel);
     const bool same_scene = before && before == saved_scene_bytes(scene_path);
     std::optional<Result> fresh;
     if (!reads_only(op) && !cancel->load()) {
-      Request status;
-      status.root = request.root;
-      fresh = run(status, cancel);
+      fresh = run(ticket.request(), cancel);
     }
     std::vector<std::string> lines;
     if (result.ok && op == Op::Inventory) {
@@ -411,8 +500,9 @@ void run_git(State &s, Request request, std::string label, bool thumbnail_only =
       comparison.right = thumbnail(request.path, result.incoming, "Incoming");
     }
     result.base = result.local = result.incoming = {};
-    return [result = std::move(result), fresh = std::move(fresh), request, op, label, same_scene, thumbnail_only,
+    return [result = std::move(result), fresh = std::move(fresh), request, op, label, same_scene, thumbnail_only, ticket, refresh,
             comparison = std::move(comparison), lines = std::move(lines)](State &s) mutable {
+      if (refresh && !s.current(ticket)) return;
       if (op == Op::Diff && result.ok &&
           (result.snapshot != request.snapshot || request.snapshot != s.snapshot ||
            request.path != s.selected || s.cancelled.load())) {
@@ -435,10 +525,6 @@ void run_git(State &s, Request request, std::string label, bool thumbnail_only =
       if (op == Op::Diff || !reads_only(op)) s.visual = std::move(comparison);
       if (same_scene) s.review_path.clear();
       s.notice = result.ok ? label + " complete." : result.error;
-      if (op == Op::Push) {
-        s.failed_push = result.ok ? std::nullopt : std::optional<Request>{request};
-        if (!result.ok) s.notice = "Push not confirmed. Local commits retained. " + result.error;
-      }
       if (op == Op::ConflictVersions) {
         if (s.cancelled.load()) {
           s.notice = "Conflict comparison canceled. Compare again to review your choices.";
@@ -451,7 +537,14 @@ void run_git(State &s, Request request, std::string label, bool thumbnail_only =
         }
         s.visual = std::move(comparison);
       }
-      if (op == Op::Status) { accept_status(s, std::move(result)); return; }
+      if (op == Op::Status) {
+        if (s.cancelled.load()) {
+          result = {};
+          result.error = "Status canceled. Refresh before making changes.";
+        }
+        accept_status(s, ticket, std::move(result));
+        return;
+      }
       if (op == Op::PreviewSetup) {
         if (!result.ok) return;
         s.setup_preview = std::move(lines);
@@ -504,10 +597,17 @@ void run_git(State &s, Request request, std::string label, bool thumbnail_only =
         if (op == Op::Commit && result.ok) { s.message.clear(); s.excluded.clear(); }
         if (fresh) {
           const bool both_failed = !result.ok && !fresh->ok;
-          accept_status(s, std::move(*fresh));
+          accept_status(s, ticket, std::move(*fresh));
           if (both_failed) s.notice = result.error + "  Refresh failed. " + s.notice;
+        } else {
+          Result unknown;
+          unknown.error = "Operation interrupted. Refresh status before retrying.";
+          accept_status(s, ticket, std::move(unknown));
         }
       }
+      git_workflow::record_result(s, request, result);
+      if ((op == Op::Stage || op == Op::Unstage) && !result.ok)
+        s.notice = "Refresh status and review the index before retrying. " + s.notice;
       if (op == Op::ApplySetup && result.ok) { s.setup = false; s.setup_url.clear(); }
       s.details = std::move(lines);
       s.detail_page = 0;
@@ -612,7 +712,10 @@ void VersionControlState::poll(bool same_project) {
     auto apply = job.get();
     if (same_project && apply) apply(*this);
   } catch (const std::exception &) {
-    snapshot.clear();
+    clear_status();
+    changes_panel = {};
+    repository_author = {};
+    remote.reset();
     notice = "The operation stopped unexpectedly. Refresh before retrying.";
   }
 }
@@ -644,6 +747,16 @@ VersionControlState &Editor::version_control_state() {
                 !artist126::accounts::matches_preference(verified.active, preferred)) {
               Result refused;
               refused.error = "Check GitHub and switch to the preferred repository account first.";
+              return refused;
+            }
+          }
+          if (q.operation == Op::Push) {
+            const auto query = [cancel](const auto &args) { return artist126::accounts::Cli().run(args, cancel); };
+            if (!q.verified_account || status.origin_url != q.origin_url ||
+                project_git::check_push_access(status.origin_url, q.verified_account->login, query) !=
+                    project_git::PushAccess::Allowed) {
+              Result refused;
+              refused.error = "Check the signed-in account and repository write access, then refresh.";
               return refused;
             }
           }
@@ -783,6 +896,11 @@ void Editor::draw_version_control(const Recti &r) {
   u.label(row(tabs + 1), display(s.notice), u.theme.text_bright);
   u.tooltip(s.notice);
   if (s.busy()) {
+    if (s.label == "GitHub browser sign-in") {
+      u.label(row(tabs + 3), "Wait for a new XXXX-XXXX code. Paste it only on github.com/login/device.");
+      if (u.button(row(tabs + 4), "Reopen GitHub Device Page") && !headless_)
+        fs::open_external(project_github::device_login_url);
+    }
     if (u.button(row(tabs + 2), "Cancel Operation")) s.cancel();
     u.tooltip("Request cancellation of the current command. Check its result before retrying.");
     return;
@@ -904,7 +1022,7 @@ void Editor::draw_version_control_git(const Recti &r) {
   const auto commit_details = s.history_tab ? history_details(s) : std::vector<std::string>{};
   const bool reviewed_conflict = s.visual.reviewed_conflict(s.selected, s.snapshot);
   int rows = 6;
-  if (s.repository) rows += s.branches_tab ? 17 : 27 + static_cast<int>(std::min<size_t>(12, s.entries.size()));
+  if (s.repository) rows += s.branches_tab ? 21 : 41 + static_cast<int>(std::min<size_t>(12, s.entries.size()));
   rows += static_cast<int>(std::min<size_t>(12, s.details.size())) + 2;
   if (!s.visual.path.empty()) rows += 5;
   if (reviewed_conflict) rows += 2;
@@ -913,15 +1031,17 @@ void Editor::draw_version_control_git(const Recti &r) {
     const auto drawn = std::min(history_page_size, s.history.size() - std::min(s.history.size(), s.history_page * history_page_size));
     rows = 8 + static_cast<int>(drawn + commit_details.size());
   }
+  if (!s.changes_panel.tree.rows.empty() && !s.branches_tab && !s.history_tab && !s.setup) rows = 42;
   if (s.pending) {
     rows = s.pending->operation == Op::ApplySetup ? 5 + static_cast<int>(s.setup_preview.size()) : 5;
     if (branch_action(s.pending->operation)) rows += 16;
     if (!s.commit_scope.project_prefix.empty()) ++rows;
+    if (s.pending->operation == Op::Stage || s.pending->operation == Op::Unstage) rows += 14;
     if (s.pending->operation == Op::Commit) rows += 2 + static_cast<int>(s.merge_pending) + static_cast<int>(std::min<size_t>(12, s.commit_files.size()));
   }
   if (branch_ticket_ && branch_review_.root == s.root) rows += 40;
   const int offset = u.begin_scroll(u.id(s.pending ? "vcs_confirm" : s.setup ? "vcs_setup" : s.history_tab ? "vcs_history" :
-                                        s.branches_tab ? "vcs_sync" : "vcs_files"), r, rows*h);
+                                        s.branches_tab ? "vcs_sync" : !s.changes_panel.tree.rows.empty() ? "vcs_selection" : "vcs_files"), r, rows*h);
   int y = r.y - offset;
   auto row = [&] {
     Recti cell{r.x + u.px(4), y, std::max(1, r.w - u.px(20)), h - u.px(3)};
@@ -1027,44 +1147,22 @@ void Editor::draw_version_control_git(const Recti &r) {
     u.end_scroll();
     return;
   }
+  auto &view = s.changes_panel;
+  const auto author = project_git::resolve_author(s.repository_author, s.verified_account);
+  const git_workflow::Identity identity{author.name, author.email,
+      s.verified_account ? s.verified_account->login : "", {}};
   const auto queue = [&](Request req, const char *what) {
+    view.confirming_scene = false;
+    if (req.operation == Op::Stage || req.operation == Op::Unstage) {
+      s.commit_files.clear();
+      s.commit_page = 0;
+      for (const auto &path : req.paths) s.commit_files.push_back(display(path));
+    }
     if (reads_only(req.operation)) return run_git(s, std::move(req), what);
     s.confirmation = what;
     if (!req.path.empty() && (req.operation == Op::Stage || req.operation == Op::Unstage || req.operation == Op::Resolve))
       s.confirmation += " - " + display(req.path);
-    if (req.operation == Op::Commit) {
-      s.confirmation += " - " + display(req.message);
-      s.commit_files.clear();
-      s.commit_page = 0;
-      const bool finish_merge = s.merge_pending;
-      if (finish_merge && !s.conflicts.empty()) {
-        s.notice = "Resolve every conflict before finishing the merge.";
-        return;
-      }
-      const bool manual = finish_merge || !s.staged.empty();
-      req.auto_stage = !manual;
-      req.branch = s.branch;
-      req.origin_url = s.origin_url;
-      for (const auto &entry : s.entries) {
-        if (!finish_merge && s.excluded.count(entry.path)) continue;
-        if (!finish_merge && s.conflicts.empty() && !s.eligible.count(entry.path)) continue;
-        if (manual && (entry.conflicted() || entry.index == ' ' || entry.index == '?' || entry.index == '!')) continue;
-        req.paths.push_back(entry.path);
-        s.commit_files.push_back(std::string(1, manual ? entry.index : entry.working_tree) + "  " + display(entry.path) +
-                                 (entry.original_path.empty() ? "" : " (from " + display(entry.original_path) + ")"));
-      }
-      if (req.paths.empty() && !finish_merge) { s.notice = "No changes selected."; return; }
-      // A merge requires the entire index. Partial selections must never imply all.
-      if (finish_merge || (manual && req.paths.size() == s.staged.size())) req.paths.clear();
-    }
     if (branch_action(req.operation)) s.confirmation += " - " + display(req.branch);
-    if (req.operation == Op::Push) {
-      req.branch = s.branch;
-      req.expected_head = s.head_oid;
-      req.origin_url = s.origin_url;
-      s.confirmation += " - " + display(s.branch) + " to " + display(s.origin_url) +
-                        "  " + display(s.head_oid.substr(0, 12));
-    }
     if (workspace_action(req.operation)) {
       req.branch = s.branch;
       s.confirmation += " - " + display(s.branch) + " (stops Live Link and changes project files)";
@@ -1080,6 +1178,16 @@ void Editor::draw_version_control_git(const Recti &r) {
     label(s.confirmation);
     if (branch_action(s.pending->operation)) show_delta(s.branch_preview.delta);
     u.tooltip(s.confirmation);
+    if ((s.pending->operation == Op::Stage || s.pending->operation == Op::Unstage) && !s.commit_files.empty()) {
+      const auto first = std::min(s.commit_page * 12, s.commit_files.size());
+      const auto end = std::min(first + 12, s.commit_files.size());
+      for (size_t i = first; i < end; ++i) {
+        label(s.commit_files[i]);
+        u.tooltip(s.commit_files[i]);
+      }
+      if (first && button("Previous changes")) --s.commit_page;
+      if (end < s.commit_files.size() && button("More changes")) ++s.commit_page;
+    }
     if (s.pending->operation == Op::Commit) {
       if (s.merge_pending) {
         label("Full index. Includes all staged files, regardless of scope or exclusions.");
@@ -1114,6 +1222,8 @@ void Editor::draw_version_control_git(const Recti &r) {
       const bool changes = writes_tree(request.operation);
       const bool holds_files = changes || request.operation == Op::Stage || request.auto_stage;
       if (!bound_project(s)) s.notice = "Project directory changed. Reopen Version Control.";
+      else if (auto error = git_workflow::confirmation_error(s, request, identity); !error.empty())
+        s.notice = error;
       else if (request.operation == Op::Resolve &&
                (request.path != s.selected || request.snapshot != s.snapshot || !reviewed_conflict))
         s.notice = "Conflict comparison is out of date. Refresh status and compare again.";
@@ -1126,7 +1236,8 @@ void Editor::draw_version_control_git(const Recti &r) {
         s.notice = "Review the paused branch before another checkout.";
       else if (holds_files && (!version_control_documents_ready() || file_jobs_running() || blend_job_ || dialog_ == Dialog::SaveAs || collab_follow_ || collab_dirty_ || collab_capture_serial_))
         s.notice = "Finish pending saves and collaboration work before changing repository files.";
-      else if (changes && (scene_dirty_ || pending_change_ || playing_ || !s.review_path.empty()))
+      else if ((changes || stages_components(request)) &&
+               (scene_dirty_ || pending_change_ || playing_ || !s.review_path.empty()))
         s.notice = "Save the scene, finish pending jobs and leave collaboration before changing project files.";
       else {
         if (holds_files && collaboration_) {
@@ -1137,6 +1248,8 @@ void Editor::draw_version_control_git(const Recti &r) {
           }
           collaboration_paused_for_git_ = true;
         }
+        if (request.operation == Op::Push || request.operation == Op::Commit)
+          request.verified_account = s.verified_account;
         request.confirmed = true;
         request.editor_ready = true;
         const bool workspace = workspace_action(request.operation);
@@ -1220,7 +1333,11 @@ void Editor::draw_version_control_git(const Recti &r) {
     u.end_scroll();
     return;
   }
-  if (button("Refresh status")) run_git(s, make(Op::Status), "Refresh status");
+  if (button("Refresh status")) {
+    run_git(s, make(Op::Status), "Refresh status");
+    u.end_scroll();
+    return;
+  }
   if (!s.repository) {
     if (!s.containing_repository.empty()) {
       label("Containing Git repository  " + display(s.containing_repository));
@@ -1231,6 +1348,13 @@ void Editor::draw_version_control_git(const Recti &r) {
         if (root.empty() || root.u8string() != s.containing_repository) {
           s.notice = "Repository changed. Reopen Version Control.";
         } else {
+          s.clear_status();
+          s.remote.reset();
+          s.failed_push.reset();
+          s.excluded.clear();
+          s.selected.clear();
+          s.repository_author = {};
+          s.changes_panel = {};
           s.root = root.u8string();
           s.commit_scope.project_prefix = project.lexically_relative(root).generic_u8string();
           s.commit_scope.scope = scopes::scope_from_setting(artist_local_.get(
@@ -1273,6 +1397,23 @@ void Editor::draw_version_control_git(const Recti &r) {
     u.end_scroll();
     return;
   }
+  if (!s.branches_tab) {
+    const bool manual = !s.author_name.empty() || !s.author_email.empty();
+    const auto &name = manual ? s.author_name : identity.name;
+    const auto &email = manual ? s.author_email : identity.email;
+    const auto by = name.empty() || email.empty() ? std::string("Author  Enter name and email below") :
+                    "Author  " + display(name) + " <" + display(email) + ">";
+    const auto summary = [&](const std::string &text) {
+      const auto line = row();
+      u.label(line, text, u.theme.text);
+      u.tooltip(text);
+      if (u.record_buttons) u.button_rects["vcs:summary:" + text] = line;
+    };
+    summary(by);
+    summary(identity.account.empty() ? "Push account  Sign in on GitHub" : "Push account  " + display(identity.account));
+    summary(std::to_string(s.entries.size()) + " changes  /  " + std::to_string(s.staged.size()) +
+            " staged  /  " + std::to_string(s.unstaged.size()) + " unstaged");
+  }
   if (button(s.branches_tab ? "Changed files" : "Branches and sync")) {
     s.branches_tab = !s.branches_tab;
     s.details.clear();
@@ -1295,20 +1436,31 @@ void Editor::draw_version_control_git(const Recti &r) {
       else action("Save work with branch", Op::SaveWorkspace, s.conflicts.empty(),
                   "Resolve conflicts before saving branch work.");
     }
-    const bool failed = s.failed_push && s.failed_push->branch == s.branch &&
-                        s.failed_push->origin_url == s.origin_url;
-    if (failed) {
-      label("Push not confirmed. Fetch and review upstream before retrying.");
-      u.tooltip("Keep local commits. Resolve divergence before pushing again. No force push is used.");
-    }
     action("Fetch", Op::Fetch, linked, why);
     action("Pull fast-forward", Op::PullFastForward, linked, why);
     action("Merge upstream", Op::PullMerge, linked, why);
-    action(failed && s.failed_push->expected_head == s.head_oid ? "Retry push" : "Push branch",
-           Op::Push, linked && !s.branch.empty() && !s.snapshot.empty(),
-           "Refresh and select a named branch with a GitHub origin.");
+    git_workflow::draw_push(s, identity, {button, field, label});
   } else {
     using Files = State::Files;
+    if (!view.tree.rows.empty()) {
+      if (draw_selection(s, u, row, {button, field, label})) {
+        auto request = make(view.operation);
+        request.path = view.scene ? view.scene->path : "";
+        request.paths = view.selected_files();
+        queue(std::move(request), view.action_title());
+        view.confirming_scene = bool(view.scene);
+        for (const auto &change : view.selected_changes())
+          s.commit_files.push_back(display(git_change_panel::describe(change)));
+      }
+      u.end_scroll();
+      return;
+    }
+    if (button("Select project files", !s.unstaged.empty() && !s.snapshot.empty() && !s.merge_pending,
+               "Refresh status and finish any merge before choosing unstaged files."))
+      git_change_panel::open_files(s, Op::Stage);
+    if (button("Select staged files", !s.staged.empty() && !s.snapshot.empty() && !s.merge_pending,
+               "Refresh status and finish any merge before choosing staged files."))
+      git_change_panel::open_files(s, Op::Unstage);
     action("Inspect ignored files", Op::Inventory);
     const auto mode = s.commit_scope.scope;
     const std::string mode_label = "Commit scope  " + std::string(scopes::scope_setting(mode));
@@ -1439,7 +1591,11 @@ void Editor::draw_version_control_git(const Recti &r) {
         }
       } else {
         const auto selected_action = [&](const char *what, Op op, bool staged) {
-          if (!button(what)) return;
+          const auto &prefix = s.commit_scope.project_prefix;
+          const bool in_project = prefix.empty() || s.selected.rfind(prefix + "/", 0) == 0;
+          const bool available = op == Op::Diff || (in_project && it != s.entries.end() &&
+              !s.snapshot.empty() && project_git::stage_eligible(*it, op, s.ignored_paths));
+          if (!button(what, available, "Choose a changed, non-ignored project file on this side of the index.")) return;
           auto req = make(op);
           req.staged = staged;
           req.paths = {s.selected};
@@ -1451,25 +1607,18 @@ void Editor::draw_version_control_git(const Recti &r) {
           if (excluded) s.excluded.erase(s.selected);
           else s.excluded.insert(s.selected);
         }
+        if (it != s.entries.end() && !s.merge_pending &&
+            (it->working_tree == 'M' || (it->index == 'M' && it->working_tree == ' ')) &&
+            std::filesystem::u8path(it->path).extension() == ".scene" && button("Choose scene components"))
+          git_change_panel::open_components(s, make(Op::Diff));
         selected_action("Working diff", Op::Diff, false);
         selected_action("Staged diff", Op::Diff, true);
         selected_action("Stage selected", Op::Stage, false);
         selected_action("Unstage selected", Op::Unstage, true);
       }
     }
-    field("vcs_author", s.author_name, "Commit author name (optional)");
-    field("vcs_email", s.author_email, "Commit author email (optional)");
-    field("vcs_commit", s.message, "Commit message");
-    const bool manual = !s.staged.empty();
-    const bool any = s.eligible.size() > omitted_count;
-    if (s.merge_pending) {
-      action("Finish merge", Op::Commit, !s.message.empty() && s.conflicts.empty(),
-             "Resolve every conflict and enter a commit message.");
-    } else {
-      action(manual ? "Commit staged" : "Review commit", Op::Commit,
-             !s.message.empty() && (any || (manual && !s.conflicts.empty())),
-             "Enter a commit message and include at least one eligible file.");
-    }
+    git_workflow::draw_commit(s, identity, {button, field, label});
+    git_workflow::draw_push(s, identity, {button, field, label});
   }
   if (button("History")) {
     s.history_tab = true;

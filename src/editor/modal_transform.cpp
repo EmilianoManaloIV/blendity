@@ -7,6 +7,7 @@
 // Enter confirms, Esc or a right-click puts everything back. Navigation stays
 // Unity's: these keys only act while the mouse is over the Scene view.
 #include "editor.h"
+#include "blockout_snap.h"
 
 #include "../core/core.h"
 #include "../core/edit_epoch.h"
@@ -95,6 +96,13 @@ bool Editor::transform_begin(int mode) {
   return true;
 }
 
+static blockout_snap::MoveSnap modal_move_snap(const Scene &scene, const std::vector<uint64_t> &selection,
+                                              const artist126::settings::Store &settings, bool edit, bool magnet, bool ctrl) {
+  if (edit || !blockout_snap::selected(scene, selection))
+    return ctrl ? blockout_snap::MoveSnap::Grid : blockout_snap::MoveSnap::Architectural;
+  return blockout_snap::movement(blockout_snap::mode(settings), magnet, ctrl);
+}
+
 /* The world-space change the drag (or typed value) describes so far. */
 Mat4 Editor::transform_delta(const Recti &view) {
   ModalTransform &t = xf_;
@@ -114,13 +122,14 @@ Mat4 Editor::transform_delta(const Recti &view) {
       move = axis_dir(t.axis >= 0 ? t.axis : 0) * (float)typed;
     }
     else {
+      const auto policy = modal_move_snap(*scene_, selection_, artist_project_, t.edit, snap_, in.ctrl());
       const Ray r0 = scene_r3d_.screen_ray((float)(t.start_mx - view.x), (float)(t.start_my - view.y));
       const Ray r1 = scene_r3d_.screen_ray((float)(in.mx - view.x), (float)(in.my - view.y));
       if (t.axis >= 0 && !t.plane) {
         const Vec3 a = axis_dir(t.axis);
         move = a * ((closest_on_line_to_ray(t.pivot, a, r1) - closest_on_line_to_ray(t.pivot, a, r0)) * fine);
         float along = dot(move, a);  // (round 501: moved Blockouts land on other Blockouts' faces and corners; Ctrl is the grid's below)
-        if (!in.ctrl() && !t.edit && blockout_modal_snap(a, along)) move = a * along;
+        if (!t.edit && policy == blockout_snap::MoveSnap::Architectural && blockout_modal_snap(a, along)) move = a * along;
       }
       else {
         /* On the view plane through the pivot, or the plane without the locked axis. */
@@ -131,7 +140,9 @@ Mat4 Editor::transform_delta(const Recti &view) {
         else if (ray_plane({r0.origin, r0.dir * -1.0f}, t.pivot, n, s0) && ray_plane({r1.origin, r1.dir * -1.0f}, t.pivot, n, s1))
           move = ((r1.origin - r1.dir * s1) - (r0.origin - r0.dir * s0)) * fine;
       }
-      if (in.ctrl() && !modal_origin_snap(view, t.axis >= 0 ? axis_dir(t.axis) : Vec3(0.0f), move))  // (round 535: an origin under the mouse first, else the grid)
+      // Only an explicit Ctrl drag can pick an origin before the grid.
+      if (policy == blockout_snap::MoveSnap::Grid && finite_bits(snap_move_) && snap_move_ > 0.0f &&
+          !(in.ctrl() && modal_origin_snap(view, t.axis >= 0 ? axis_dir(t.axis) : Vec3(0.0f), move)))
         for (int k = 0; k < 3; k++) move[k] = std::round(move[k] / snap_move_) * snap_move_;
     }
     t.current = move;
@@ -269,6 +280,7 @@ Editor::ModalTransform::Applied Editor::transform_inputs(const Recti &view) cons
   a.typed = t.typed;
   a.cam[0] = cam_.pivot.x, a.cam[1] = cam_.pivot.y, a.cam[2] = cam_.pivot.z, a.cam[3] = cam_.yaw, a.cam[4] = cam_.pitch, a.cam[5] = cam_.distance, a.cam[6] = cam_.fov;
   a.snaps[0] = snap_move_, a.snaps[1] = snap_rot_, a.snaps[2] = snap_scale_;
+  if (t.mode == 0) a.move_snap = (int)modal_move_snap(*scene_, selection_, artist_project_, t.edit, snap_, in.ctrl());
   a.transforms = edit_epoch::transforms(), a.structure = edit_epoch::structure();
   return a;
 }

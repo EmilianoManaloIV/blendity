@@ -1,0 +1,13 @@
+; Verification-only scratch project. No editor plugin or discovery.
+config_version=5
+[application]
+config/name="Blendity C5 probe"
+run/main_scene="res://room.tscn"
+[display]
+window/size/viewport_width=960
+window/size/viewport_height=540
+window/size/resizable=false
+[rendering]
+renderer/rendering_method="gl_compatibility"
+[debug]
+file_logging/enable_file_logging=false

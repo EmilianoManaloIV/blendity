@@ -1,0 +1,10 @@
+# 1637–1640 Blendity decals
+- **Status:** in review
+- Authorization: owner approved the 32 decal tasks, local installation after verification, no PR. See 0251.
+- C 1637 owns src/scene/decal_projection.{h,cpp}, tests/test_decal_geometry.cpp. Evaluate one decal against all target meshes. Clip triangles in projector local coordinates with interpolated host UVs, material indices and world normals. Finite, stable, no host changes. Projector origin is surface patch center for planar/conform, shape center for cylinder/sphere. +Z outward, XY width/height, origin at middle of depth. Cover seam and first-hit cases, mirrored and degenerate geometry. Expose callable void run_decal_geometry_tests().
+- D/E 1638 owns src/image/decal_bake.{h,cpp}, tests/test_decal_material.cpp. Check uv layout and generate optional unique UV on derived mesh. Rasterize mapped decal triangles to UV maps, or produce standalone portable map for wrapped mode. Straight alpha color, data maps, normal with height detail, AO fallback, emission, padding. Tests void run_decal_material_tests().
+- B/F/G 1639 hub owns state, material setup, scene/registry, commands, Inspector, help, save integration, tests/test_decal_editor.cpp and test_main. Keep editable source, live preview, freeze, exclusion, non destructive layering, automatic fallback, commands and gestures.
+- H-K/L 1640 native test lane owns tools/verification/decal127 and scratch native work. Test generated meshes and image assets in Unity, Godot, Blender and Unreal, disabled channels, saves, deletion, placement, alpha. No production project or uploads. Record verified versus blocked clearly.
+- Each row has own numbered spec and fragment. Separate build slots through hub, one Linux compiler, independent review before install. Verify real UI and CLI and stress. Use scratch only.
+
+GCC syntax checks passed for src/scene/decal_projection.cpp and tests/test_decal_geometry.cpp. The hub owns native and stress execution. Surface conforming uses a tangent arc approximation. Angular projection estimates radius from the median of target vertex radii. The projection origin and local axes define the seam.

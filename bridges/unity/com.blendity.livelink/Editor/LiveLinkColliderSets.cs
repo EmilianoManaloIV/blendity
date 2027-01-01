@@ -129,7 +129,8 @@ namespace Blendity.LiveLink
                         ids[index++] = p.GetString("part");
                     }
                 }
-                RetireColliders(owner, id);
+                var retained = packed ? null : MatchTriggers(owner, stage.transform);
+                RetireColliders(owner, id, retained == null ? null : new HashSet<BlendityPart>(retained.Values));
                 Transform group;
                 if (packed)
                 {
@@ -154,8 +155,16 @@ namespace Blendity.LiveLink
                     for (int i = 0; i < parts.Count; ++i)
                     {
                         var child = stage.transform.GetChild(0);
-                        child.SetParent(group, false);
+                        var staged = child.GetComponent<BlendityPart>();
+                        if (retained.TryGetValue(staged.ColliderId, out var existing))
+                        {
+                            UpdateTrigger(existing, staged);
+                            Object.DestroyImmediate(child.gameObject);
+                            child = existing.transform;
+                        }
+                        else child.SetParent(group, false);
                         RequireSet(child.parent == group, "cannot attach part");
+                        child.SetSiblingIndex(i);
                     }
                 }
                 var counts = CheckInstalledSet(owner);
@@ -179,6 +188,81 @@ namespace Blendity.LiveLink
                     Object.DestroyImmediate(stage);
                 }
             }
+        }
+
+        // Match only the saved owner's direct children. Names alone cannot identify
+        // a generated collider, and a holder may also have a manual collider.
+        static Dictionary<string, BlendityPart> MatchTriggers(GameObject owner, Transform stage)
+        {
+            var result = new Dictionary<string, BlendityPart>();
+            var group = ColliderGroup(owner.transform);
+            if (!group || group.parent != owner.transform || !group.gameObject.activeSelf ||
+                group.localPosition != Vector3.zero || group.localRotation != Quaternion.identity ||
+                group.localScale != Vector3.one || group.GetComponents<Component>().Length != 1)
+                return result;
+
+            var incoming = new Dictionary<string, Collider>();
+            foreach (Transform child in stage)
+            {
+                var part = child.GetComponent<BlendityPart>();
+                var collider = part.GeneratedCollider;
+                if (collider.isTrigger && !(collider is MeshCollider))
+                    incoming.Add(part.ColliderId, collider);
+            }
+            var seen = new HashSet<string>();
+            foreach (Transform child in group)
+            {
+                var part = child.GetComponent<BlendityPart>();
+                if (!part || part.Role != BlendityPart.ColliderRole || string.IsNullOrEmpty(part.ColliderId) ||
+                    !incoming.TryGetValue(part.ColliderId, out var next)) continue;
+                if (!seen.Add(part.ColliderId))
+                {
+                    result.Remove(part.ColliderId);
+                    continue;
+                }
+                var current = part.GeneratedCollider;
+                if (!current || current.gameObject != child.gameObject || !current.isTrigger ||
+                    current.attachedRigidbody || current.attachedArticulationBody ||
+                    current.GetType() != next.GetType() || child.GetComponent<BlendityLink>() ||
+                    !child.gameObject.activeSelf || child.localScale != Vector3.one) continue;
+                result.Add(part.ColliderId, part);
+            }
+            return result;
+        }
+
+        static void UpdateTrigger(BlendityPart existing, BlendityPart staged)
+        {
+            var current = existing.GeneratedCollider;
+            var next = staged.GeneratedCollider;
+            var holder = existing.transform;
+            if (!holder.localPosition.Equals(staged.transform.localPosition))
+                holder.localPosition = staged.transform.localPosition;
+            if (!holder.localRotation.Equals(staged.transform.localRotation))
+                holder.localRotation = staged.transform.localRotation;
+            if (holder.gameObject.layer != staged.gameObject.layer) holder.gameObject.layer = staged.gameObject.layer;
+            if (current.excludeLayers.value != next.excludeLayers.value) current.excludeLayers = next.excludeLayers;
+            if (current.sharedMaterial != next.sharedMaterial) current.sharedMaterial = next.sharedMaterial;
+            if (!current.enabled) current.enabled = true;
+            if (current is BoxCollider box && next is BoxCollider updatedBox)
+            {
+                if (!box.center.Equals(updatedBox.center)) box.center = updatedBox.center;
+                if (!box.size.Equals(updatedBox.size)) box.size = updatedBox.size;
+            }
+            else if (current is SphereCollider sphere && next is SphereCollider updatedSphere)
+            {
+                if (!sphere.center.Equals(updatedSphere.center)) sphere.center = updatedSphere.center;
+                if (sphere.radius != updatedSphere.radius) sphere.radius = updatedSphere.radius;
+            }
+            else if (current is CapsuleCollider capsule && next is CapsuleCollider updatedCapsule)
+            {
+                if (!capsule.center.Equals(updatedCapsule.center)) capsule.center = updatedCapsule.center;
+                if (capsule.radius != updatedCapsule.radius) capsule.radius = updatedCapsule.radius;
+                if (capsule.height != updatedCapsule.height) capsule.height = updatedCapsule.height;
+                if (capsule.direction != updatedCapsule.direction) capsule.direction = updatedCapsule.direction;
+            }
+            PrefabUtility.RecordPrefabInstancePropertyModifications(holder);
+            PrefabUtility.RecordPrefabInstancePropertyModifications(holder.gameObject);
+            PrefabUtility.RecordPrefabInstancePropertyModifications(current);
         }
 
         static void CheckPartMatrix(Matrix4x4 world, bool round)

@@ -143,7 +143,6 @@ const char *const kToolNames[] = {"View", "Move", "Rotate", "Scale", "Transform"
 /* The mode the Scene view is in, as the breadcrumb and the hints name it. */
 std::string Editor::mode_name() const {
   if (sculpt_) return "Sculpt";  // (task 0236)
-  if (sketch_.active && sketch_in_world()) return "Sketch";
   if (weight_paint_) return "Weight Paint";
   if (edit_mode_) return "Edit";
   return "Object";
@@ -177,7 +176,6 @@ int Editor::draw_breadcrumb(int x, int y, int h, int limit) {
   u.popup(ids[1], u.px(160), [this] {
     const std::string m = mode_name();
     if (ui_.menu_item("Object", nullptr, m == "Object")) {
-      if (!sketch_pad_only_) run_console_command("sketch off");
       run_console_command("weightpaint off");
       run_console_command("sculpt off");
       run_console_command("edit off");

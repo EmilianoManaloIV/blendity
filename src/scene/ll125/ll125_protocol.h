@@ -4,7 +4,11 @@
 #include <map>
 #include <string>
 
+namespace bl { struct Json; }
 namespace bl::ll125 {
+
+// Strict document validation shared by bounded reference packets and hello parsing.
+bool parse_document(const std::string &line, Json &j);
 
 struct Offer {
   bool extended = false, ready = false;

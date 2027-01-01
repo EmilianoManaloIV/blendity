@@ -1,0 +1,13 @@
+# 1669 Retain visible decal while switching projection
+- **Status:** in review
+- **Authorization:** Owner requests decal stress, accessibility and fixes as encountered.
+## Reproduction
+Installed Full 1AC3F380. GalleryMouse1653 > UVFloor1660. Select the wrapped dome decal and change Surface Conforming to Spherical. The projector moves to center. The old 43-face patch disappears into the dome until the 38-face patch replaces it, especially with the other layer using 2048 UV output.
+## Acceptance
+Keep the already visible generated wrap at its previous world position during the deferred Inspector projection rebuild. Preserve normals, UVs and winding. Use copy on write. Avoid changing the target, stored undo history or serialized decal format. Do not force blocking refresh or reprocess textures. Handle singular transforms safely. No changes to user transforms outside the existing projection switch. Test real mouse switch and world positions before the preview clock advances, final refresh, undo, both directions and both moved targets from 1668. Preserve 1668 ambiguity protections.
+## Ownership
+Implementer owns src/editor/decal_ui.cpp, tests/test_decal_access.cpp, changelog.d/1669-preview.md. Hub owns builds, installed UI and this spec. No other writers on these files.
+
+## Results
+A55BC5D2 and FC22DE02 approved independently after correcting coverage for approved UV fallback overlays. Before the fix those could move inside the dome until the artist approved the next projection. Moving and frozen decals keep their world positions and normals throughout preview, and receive a fresh evaluated mesh afterward. Surface ambiguity and singular transforms are exercised separately. Both configurations passed 646 checks for 1668 and 563 checks for 1669. The earlier zero-scale fixture incorrectly expected the Planar dropdown on a sphere. It now establishes Surface Conforming first. Windows combined seven-group decal results in local-build/verification/audit1650 passed 16,877 Full and 16,916 Lite. The coverage inventory reports 402 entries with zero empty, and all 222 widgets exercised by label. This is test coverage only. Native Windows screen reader navigation of custom widgets is unverified.
+Installed mouse verification retained the graphic across both projection changes and Undo. Linux passed 16,800 decal checks. Both final Windows stress runs passed all 13 rows with zero repeat failures or changed outputs and zero reported problems. See full-stress1670.md (21.8 s) and lite-stress1670.md (24.0 s). Full took 7.07 seconds to first save the stacked 4096 case and 4.89 ms to repeat it.

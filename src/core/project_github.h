@@ -16,10 +16,11 @@ struct Repo {
   std::string url() const;
 };
 std::optional<Repo> parse_repo(const std::string &https_url);
-// Show this fixed command in a user-controlled terminal, then refresh Account.
+// Legacy terminal instructions. BrowserLogin opens the device page itself.
+inline constexpr char device_login_url[] = "https://github.com/login/device";
 inline constexpr char browser_login[] = "gh auth login --hostname github.com --git-protocol https --web";
 
-enum class Op { Account, Clone, PreparePublish, CreatePrivate, List, View, Draft };
+enum class Op { Account, Clone, PreparePublish, CreatePrivate, List, View, Draft, BrowserLogin };
 enum class State { Ok, Invalid, MissingTool, SignIn, Denied, Failed, Cancelled, VerifyRemote, PushRequired };
 struct Request {
   Op op = Op::Account;
@@ -48,11 +49,16 @@ struct Result {
   std::vector<std::string> files; // Complete tracked paths at the reviewed HEAD for PreparePublish.
 };
 using Env = std::map<std::string, std::optional<std::string>>;
-struct Output { int code; std::string out; bool truncated = false; };
+// Use the same default CLI account store for sign-in, checks and Git transport.
+void configure_cli_environment(Env &env);
+struct Output { int code; std::string out; bool truncated = false, offline = false; };
 struct Commands {
   std::function<std::string(const std::string &)> find;
   std::function<Output(const std::vector<std::string> &, const Env &, const std::atomic<bool> *)> run;
+  std::function<void(const std::string &)> open_browser = {};
 };
+// BrowserLogin requires an explicit user action. Disclose that GitHub CLI replaces the
+// clipboard with a one-time code before dispatch, and offer cancellation.
 // Synchronous worker entry. The caller owns operation ID, root association and UI dispatch.
 Result execute(const Request &, const std::atomic<bool> *cancel = nullptr, const Commands *commands = nullptr);
 

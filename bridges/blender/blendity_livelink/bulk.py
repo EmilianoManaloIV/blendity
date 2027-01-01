@@ -300,10 +300,33 @@ def _atlas_object(stack, obj, uv, preview):
     return item, mesh, mat, image
 
 
+def bake_content(pages, bindings, corners, clears, lights):
+    # The page key already covers the complete BAP1 record.
+    digest = 14695981039346656037
+
+    def feed(data):
+        nonlocal digest
+        for byte in data:
+            digest = ((digest ^ byte) * 1099511628211) & _MAX
+
+    for records in (pages, bindings, corners):
+        feed(struct.pack("<Q", len(records)))
+        for key, data in sorted(records.items()):
+            feed(struct.pack("<QQ", key, len(data)))
+            if records is not pages:
+                feed(data)
+    for ids in (clears, lights):
+        feed(struct.pack("<Q", len(ids)))
+        for key in ids:
+            feed(struct.pack("<Q", key))
+    return str(digest)
+
+
 def atlas(a, msg, att):
     bpy.context.view_layer.update()
     revision = number(msg["revision"])
-    check(revision > getattr(a, "atlas_revision", 0), "Stale atlas generation")
+    latest = getattr(a, "atlas_revision", 0)
+    check(revision >= latest, "Stale atlas generation")
     body = msg["body"]
     offset = 0
 
@@ -327,12 +350,28 @@ def atlas(a, msg, att):
           "Unresolved direct light")
     check(offset == len(att) and corners.keys() <= bindings.keys() and not set(clears) & bindings.keys()
           and len(set(clears)) == len(clears) and len(set(lights)) == len(lights), "Invalid atlas manifest")
-    cache = getattr(a, "atlas_pages", {}).copy()
+    complete = "bake127" in body
+    if hasattr(a, "atlas_owner"):
+        check(complete, "Paired atlas requires a complete revision")
+    if complete:
+        check((bindings or (clears and not lights)) and corners.keys() == bindings.keys() and
+              body["bake127"] == bake_content(pages, bindings, corners, clears, lights),
+              "Invalid bake revision")
+        for oid in bindings:
+            if hasattr(a, "atlas_owner"):
+                check(a.atlas_owner(oid) is not None, "Missing paired owner")
+    if revision == latest:
+        check(complete and body["bake127"] == getattr(a, "atlas_content", None)
+              and pages == a.atlas_pages, "Conflicting atlas replay")
+        return True
+    cache = {} if complete else getattr(a, "atlas_pages", {}).copy()
     for key, page in pages.items():
         check(cache.get(key, page) == page, "Atlas page identity reused")
         cache[key] = page
     active = getattr(a, "atlas_items", {}).copy()
     retired = [active.pop(oid) for oid in clears if oid in active]
+    if complete:
+        check(active.keys() <= bindings.keys(), "Missing renderer or clear")
     staged = {}
     lighting_epoch = getattr(a, "lighting_epoch", 0)
     previous = getattr(a, "atlas_lighting", None)
@@ -378,6 +417,7 @@ def atlas(a, msg, att):
     if bindings or not active:
         a.atlas_epoch = lighting_epoch
     a.atlas_items, a.atlas_revision = active, revision
+    a.atlas_content = body.get("bake127")
     a.atlas_pages = {i: cache[i] for i in used}
     a.status125 = "Atlas preview updated"
     for row in retired:
@@ -418,6 +458,7 @@ def reset125(a):
     for kind, _, resource in getattr(a, "assets", {}).values():
         if resource is not None:
             _remove(bpy.data.meshes if kind == "geometry" else bpy.data.images, resource)
+    a.atlas_content = None
     a.atlas_lighting = None
     for name in ("assets", "instances", "asset_materials", "atlas_items", "atlas_pages"):
         setattr(a, name, {})

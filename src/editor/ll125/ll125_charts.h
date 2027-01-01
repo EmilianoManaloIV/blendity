@@ -28,4 +28,8 @@ struct ChartResult {
 ChartResult prepare_charts(const std::vector<ChartCorner> &triangles,
                            const std::vector<Vec2> &custom_uv2, uint32_t width,
                            uint32_t height, uint32_t padding);
+// Only for the exact, hash-verified UVs used by an existing Blendity bake.
+ChartResult verify_baked_charts(const std::vector<ChartCorner> &triangles,
+                               const std::vector<Vec2> &uv, uint32_t width,
+                               uint32_t height, uint32_t padding);
 } // namespace bl::ll125

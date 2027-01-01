@@ -52,6 +52,8 @@ public:
 	int32 BakeVolumes();
 	void ClearVolumePreviews();
 
+	bool ImportingSnapshot() const { return bInitialSnapshot && (Seen || (ExpectedBases >= 0 && AttemptedBases.Num() < ExpectedBases)); }
+	FString MeshProgress() const;
 	int32 ObjectCount() const { return Objects.Num(); }
 	bool IsPlaying() const { return bPlaying; }
 	AActor* FindByName(const FString& Name) const;
@@ -72,6 +74,7 @@ private:
 	friend class FBlendityLinkClient;
 #if WITH_DEV_AUTOMATION_TESTS
 	friend class FBlenditySavedPairTest;
+	friend class FBlendityManagedSnapshotTest;
 #endif
 	friend struct FBlendityProjectSync;
 	TSharedPtr<struct FBlendityProjectSync> ProjectSync;
@@ -140,6 +143,21 @@ private:
 	TMap<int64, TArray<int32>> Slots;
 	// The exact body installed by this session. A name or copied actor tag cannot establish ownership.
 	TMap<int64, TWeakObjectPtr<UStaticMesh>> AppliedBodies;
+	// Display identity may survive a reconnect. It never authorizes a saved refresh.
+	struct FPreviewBinding
+	{
+		TWeakObjectPtr<UStaticMesh> Mesh;
+		std::string Scene;
+		int64 Source;
+	};
+	TMap<int64, FPreviewBinding> Displayed;
+	TMap<TWeakObjectPtr<UStaticMesh>, int64> Replaced;
+	TMap<int64, int64> Followers;
+	TSet<int64> ChangedSources, Held;
+	bool FollowPreview(int64 Id, int64 Source, const blendity_link::GlbMesh* Incoming);
+	bool AcceptGeometry(const blendity_link::Json& J, int64 Id) const;
+	void TrackPreview(int64 Id, UStaticMesh* Before, UStaticMesh* After);
+	void FlushSharedPreviews();
 	TMap<int64, blendity_link::GlbMesh> Meshes;
 	// Only a successful mesh frame in the current sync can authorize a saved refresh.
 	TMap<int64, TWeakObjectPtr<UStaticMesh>> RefreshMeshes;
@@ -161,6 +179,9 @@ private:
 	TMap<int64, TWeakObjectPtr<AActor>> Parts;  // (a light's or a camera's own actor, attached to its object)
 	TSet<int64>* Seen = nullptr;
 	TSet<int64> SeenStorage;
+	TSet<int64> AppliedBases, AttemptedBases;
+	bool bInitialSnapshot = false;
+	int32 ExpectedBases = -1;
 	bool bPlaying = false;
 	TWeakObjectPtr<AActor> Sky, Fog, Post;
 	double ExposureStops = 0, GradeStops = 0;

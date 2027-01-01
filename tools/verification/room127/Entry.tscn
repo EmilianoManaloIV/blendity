@@ -1,0 +1,8 @@
+[gd_scene load_steps=2 format=3]
+
+[ext_resource type="PackedScene" path="res://Bell.tscn" id="1_bell"]
+
+[node name="Entry" type="Node3D"]
+position = Vector3(0, 2.6, -3.25)
+
+[node name="Bell" parent="." instance=ExtResource("1_bell")]

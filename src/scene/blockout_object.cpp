@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // The Blockout object (ADR 0129, task 0453): the two components' fields and the snapshot the kernel is given.
+#include "blockout_sections.h"
 #include "blockout_object.h"
+#include "blockout_partition.h"
+#include "blockout_sphere.h"
 #include "blockout_transitions.h"
 #include "blockout_piece_stack.h"  // (round 514: a piece's modifier stack)
 
@@ -463,6 +466,7 @@ void remap_outline_sides(BlockoutPiece &p, const std::vector<Vec2> &before) {
 }  // namespace
 
 void BlockoutPiece::reflect(Reflector &r) {
+  if (r.all_fields()) r.text("Cut Sections", cut_sections);
   const bool all = r.all_fields();
   const int k = std::min(7, std::max(0, shape));
   const bool is_opening = opening != 0, is_room = this->is_room();
@@ -506,7 +510,8 @@ void BlockoutPiece::reflect(Reflector &r) {
     r.help("Merge with neighbours: every room's air clears this room's walls, so rooms that overlap are one space. Keep walls: only this "
            "room's own air clears its walls - it keeps all of them inside another room.");
     r.field("Open Top", open_top);
-    r.help("No ceiling: the walls end flat at the air's top.");
+    r.help(k == 2 ? "Open the top of the sphere. On an inverted hemisphere this removes the ceiling slab."
+                  : "No ceiling: the walls end flat at the air's top.");
   }
   if (all || (!is_room && !pre)) {
     r.enumeration("Opening", opening, kBlockoutOpeningNames, 3);
@@ -553,7 +558,19 @@ void BlockoutPiece::reflect(Reflector &r) {
   }
   if (shaped && (all || k == 2)) {
     r.field("Rings", rings, 2, 128);
-    r.help("Rings from pole to pole.");
+    r.help("Rings along the sphere's curved surface.");
+    r.field("Sphere Height", sphere_height, 0.01f, 0.0f, 10000.0f);
+    r.help("Height of the retained section in metres. Zero keeps the natural curvature for the radius and cut.");
+    r.field("Cut Angle", sphere_cut, 0.5f, 1.0f, 180.0f);
+    r.help("Degrees from the pole to the rim. Use 90 for a hemisphere or 180 for a full sphere.");
+    r.field("Inverted", sphere_inverted);
+    r.help("Point the pole down to make a bowl. Rotate the piece to aim it in another direction.");
+    if (all || is_room) {
+      r.field("Open Rim", sphere_open_rim);
+      r.help("Omit the flat slab at the cut. Otherwise Floor sets its thickness, or Ceiling when inverted.");
+      r.field("Pole Opening", sphere_opening, 0.5f, 0.0f, 179.0f);
+      r.help("Degrees to remove at the pole. The opening stops one degree before the cut.");
+    }
   }
   if (shaped && (all || (!pre && k == 4) || preset_is({kPresetStairsL, kPresetStairsU, kPresetSpiral}))) {
     r.field("Steps", steps, 1, 256);
@@ -670,6 +687,14 @@ const GameObject *resolve_mesh_piece(const BlockoutPiece &bp, std::string *why) 
     if (why) *why = text;
     return nullptr;
   };
+  if (bp.mesh_object == "<Linked cutter>" && bp.owner && bp.owner->parent) {
+    const auto *parent = bp.owner->parent;
+    const auto *filter = parent->mesh_filter();
+    if (parent->get<Blockout>() || !filter || !filter->mesh ||
+        !filter->mesh->face_count() || !parent->evaluated_mesh_shared(0))
+      return refuse("linked cutter mesh is missing or empty");
+    return parent;
+  }
   if (bp.mesh_object.empty()) return refuse("no Mesh Object is chosen");
   const GameObject *bo = bp.owner ? blockout_of_piece(*bp.owner) : nullptr;
   const GameObject *t = named_object(bp);
@@ -741,7 +766,7 @@ void blockout_piece_bounds(const BlockoutPiece &p, Vec3 &lo, Vec3 &hi) {
     lo = Vec3(-std::fabs(s.x), -std::fabs(s.y), -std::fabs(s.z)), hi = Vec3(std::fabs(s.x), std::fabs(s.y), std::fabs(s.z));
   }
   else if (k == 1) lo = Vec3(-r, -h, -r), hi = Vec3(r, h, r);
-  else if (k == 2) lo = Vec3(-r, -r, -r), hi = Vec3(r, r, r);
+  else if (k == 2) blockout_sphere_bounds(p, lo, hi);
   else if (k == 5) lo = Vec3(-r, -r, -h), hi = Vec3(r, r, h);  // (the arch's circle: its rim reaches no further than the radius)
   else if (k == 6) {
     float x0 = 0.0f, x1 = 0.0f, z0 = 0.0f, z1 = 0.0f;
@@ -841,6 +866,7 @@ blockout::Piece BlockoutPiece::to_piece(uint64_t id, const Mat4 &to_blockout, st
   p.wall = safe_thickness(wall), p.floor = safe_thickness(floor), p.ceiling = safe_thickness(ceiling);
   p.keep_walls = walls == 1;
   p.open_top = open_top;
+  if (p.shape == blockout::Shape::Sphere) blockout_sphere_geometry(*this, p, mesh_why);
   return p;
 }
 
@@ -860,7 +886,7 @@ bool blockout_room_growth(const blockout::Piece &p, RoomGrowth &out) {
   const double tx = det / lbc, ty = det / lca, tz = det / lab;  // (the distance between a pair of the piece's opposite sides, per unit)
   const double wall = p.wall, floor = p.floor, ceiling = p.open_top ? 0.0 : p.ceiling;
   if (p.shape == blockout::Shape::Sphere) {
-    out = {wall / tx, wall / tz, wall / ty, wall / ty};
+    out = {wall / tx, wall / tz, wall / ty, wall / ty, 1.0 / ty, 1.0 / ty};
     return true;
   }
   const double facet = p.shape == blockout::Shape::Cylinder ? std::cos(3.141592653589793 / (double)std::max(3, std::min(256, p.segments))) : 1.0;
@@ -1260,23 +1286,43 @@ bool styled_too_large(const BlockoutPiece &bp) {
 
 /* Depth first, in the hierarchy's order. `to_here` is the product of the local matrices from the Blockout down to `g`'s
  * parent. A Blockout below is not entered: it is not this one's piece. */
-void collect(const GameObject &g, const Mat4 &to_here, std::vector<blockout::Piece> &pieces, BlockoutSnapshotNotes *notes, float grid_cell) {
+bool has_sections(const GameObject &g) {
+  for (auto *child : g.children)
+    if ((child->active || blockout_partition_group(*child)) && !child->get<Blockout>() && (child->get<BlockoutSection>() || has_sections(*child))) return true;
+  return false;
+}
+
+void collect(const GameObject &g, const Mat4 &to_here, std::vector<blockout::Piece> &pieces, BlockoutSnapshotNotes *notes, float grid_cell,
+             bool joined, const std::shared_ptr<const blockout::Section> &inherited = {}) {
   for (const GameObject *c : g.children) {
-    if (!c->active || c->get<Blockout>()) continue;
+    if ((!c->active && !blockout_partition_group(*c)) || c->get<Blockout>()) continue;
     const Mat4 m = to_here * c->local_matrix();
+    auto section = inherited;
+    float cell = grid_cell;
+    if (auto *marker = c->get<BlockoutSection>()) {
+      const auto st = marker->settings();
+      section = blockout::section_snapshot(*c, *marker, m);
+      const bool field = st.path == blockout::Path::Field || (st.path == blockout::Path::Auto && !blockout::crisp_available());
+      cell = field ? st.cell : 0.f;
+    }
+    const size_t start = pieces.size();
+    auto descend = [&] {
+      if (joined) blockout::assign_section(*c, section, pieces, start);
+      collect(*c, m, pieces, notes, cell, joined, section);
+    };
     const BlockoutPiece *bp = c->get<BlockoutPiece>();
     if (bp && bp->enabled && bp->is_styled_door() && styled_too_large(*bp)) {  // (a window's huge numbers keep round 498's way)
       if (notes) notes->refused.push_back({c->id, "its size is over 100 m: a styled door that large is left out"});
-      collect(*c, m, pieces, notes, grid_cell);
+      descend();
       continue;
     }
     if (bp && bp->enabled && bp->is_preset()) {  // (round 500: one piece, several kernel pieces; a preset that cannot be made is left out and named, never a plain box)
-      collect_preset(*c, *bp, m, pieces, notes, grid_cell);
-      collect(*c, m, pieces, notes, grid_cell);
+      collect_preset(*c, *bp, m, pieces, notes, cell);
+      descend();
       continue;
     }
     const size_t first = pieces.size();  // (round 546: an opening's pieces from here on are copied for each of its placements)
-    if (bp && bp->enabled && bp->is_styled_opening() && collect_window(*bp, c->id, pieces, notes, grid_cell)) {
+    if (bp && bp->enabled && bp->is_styled_opening() && collect_window(*bp, c->id, pieces, notes, cell)) {
       for (size_t i = first; i < pieces.size(); i++) {
         const Mat4 cutter = pieces[i].to_blockout;
         pieces[i].to_blockout = m * cutter;
@@ -1285,7 +1331,7 @@ void collect(const GameObject &g, const Mat4 &to_here, std::vector<blockout::Pie
           blockout_piece_stack_note(*c, pieces[i], i, notes->surface, nullptr, &cutter);
       }
       blockout_opening_copies(*c, m, first, pieces, notes ? &notes->surface : nullptr);
-      collect(*c, m, pieces, notes, grid_cell);
+      descend();
       continue;
     }
     if (bp && bp->enabled) {
@@ -1310,7 +1356,7 @@ void collect(const GameObject &g, const Mat4 &to_here, std::vector<blockout::Pie
         if (bp->opening != 0) blockout_opening_copies(*c, m, first, pieces, notes ? &notes->surface : nullptr);  // (round 546)
       }
     }
-    collect(*c, m, pieces, notes, grid_cell);
+    descend();
   }
 }
 
@@ -1339,7 +1385,7 @@ void blockout_snapshot(const GameObject &blockout, std::vector<blockout::Piece> 
   /* A styled window meshed on the grid is made as the grid can show it (fit_to_grid). Whether it is: the Method says Field, or Auto in a build with no exact
    * path. (A cluster that Auto sends to the grid for a blend or an open mesh is not known here: its window is made for the exact path.) */
   const bool grid = settings.path == blockout::Path::Field || (settings.path == blockout::Path::Auto && !blockout::crisp_available());
-  collect(blockout, Mat4::identity(), pieces, notes, grid && finite_bits(settings.cell) && settings.cell > 0.0f ? settings.cell : 0.0f);
+  collect(blockout, Mat4::identity(), pieces, notes, grid && finite_bits(settings.cell) && settings.cell > 0.0f ? settings.cell : 0.0f, has_sections(blockout));
   if (notes && notes->surface.pieces.size() == pieces.size()) {
     // A lone cutter already owns every reveal. Changing just its Cut slot must
     // not split a coplanar threshold from the floor or renumber existing faces.
@@ -1388,6 +1434,15 @@ uint64_t blockout_snapshot_hash(const std::vector<blockout::Piece> &pieces, cons
   }
   for (const blockout::Piece &p : pieces) {
     h = hash_mix(h, p.id);
+    if (p.section) {
+      const auto &section = *p.section;
+      h = hash_mix(h, fnv1a(section.key.data(), section.key.size()));
+      h = mix_bytes(h, section.frame.m, sizeof(section.frame.m));
+      h = hash_mix(h, section.modifiers_hash);
+      h = mix_float(h, section.settings.cell);
+      h = hash_mix(h, (uint64_t)section.settings.path | ((uint64_t)section.settings.blend_detail << 8));
+    }
+    if (!p.cut_sections.empty()) h = hash_mix(h, fnv1a(p.cut_sections.data(), p.cut_sections.size()));
     h = hash_mix(h, (uint64_t)p.shape | (uint64_t)p.op << 8 | (uint64_t)(uint32_t)p.segments << 16 | (uint64_t)(uint32_t)p.rings << 40);
     for (int a = 0; a < 3; a++) h = mix_float(h, p.size[a]);
     h = mix_float(h, p.radius);
@@ -1921,6 +1976,101 @@ int blockout_face_class(const blockout::Piece &piece, uint32_t side) {
 
 namespace {
 
+struct TextureTransform {
+  const BlockoutSurface::Piece *piece;
+  double cs, sn;
+
+  explicit TextureTransform(const BlockoutSurface::Piece *p) : piece(p) {
+    const double rad = p ? (double)p->rotation * 3.14159265358979323846 / 180.0 : 0.0;
+    cs = std::cos(rad);
+    sn = std::sin(rad);
+  }
+
+  Vec2 apply(double u, double v) const {
+    if (piece && piece->rotation != 0.0f) {
+      const double ru = u * cs - v * sn, rv = u * sn + v * cs;
+      u = ru, v = rv;
+    }
+    if (piece) u += piece->offset_u, v += piece->offset_v;
+    return Vec2((float)u, (float)v);
+  }
+};
+
+// A hemisphere has one polar chart on each curved skin. The input ring at
+// the equator fixes its origin even if the dome has a hole or a custom height.
+struct DomeProjection {
+  Mat4 local;
+  double rim, direction, height, radius, x_scale, z_scale;
+  bool enabled = false;
+
+  void init(const blockout::Piece &p, const BlockoutSurface::Piece *sp, bool stacked) {
+    if (stacked || blockout_id_generated(p.id) || !(p.radius > 0.0f)) return;
+    const Mesh *profile = nullptr;
+    if (p.shape == blockout::Shape::Sphere && p.room_stack && !p.room_stack->parts.empty()) {
+      profile = p.room_stack->parts.front().mesh.get();
+    } else if (p.shape == blockout::Shape::Mesh && sp && !sp->mesh_reference) {
+      // A cut solid becomes a mesh operand. Check the generator's pole,
+      // bands and end cap before interpreting its vertices as a profile.
+      profile = p.mesh.get();
+      if (!profile || profile->face_count() != (size_t)p.segments * p.rings + 1 ||
+          profile->vert_count() != (size_t)p.segments * p.rings + 1 ||
+          profile->positions.front().x != 0 || profile->positions.front().z != 0) return;
+    }
+    if (!profile || profile->positions.empty()) return;
+    const Vec3 top = profile->positions.front(), bottom = profile->positions.back();
+    radius = p.radius;
+    if (std::fabs(std::hypot((double)bottom.x, bottom.z) - radius) > radius * 1e-5) return;
+    rim = bottom.y;
+    direction = top.y > rim ? 1.0 : -1.0;
+    const double opening = std::hypot((double)top.x, top.z) / radius;
+    if (!(opening < 1.0)) return;
+    height = std::fabs(top.y - rim) / std::sqrt(1.0 - opening * opening);
+    x_scale = length(p.to_blockout.dir({1,0,0}));
+    z_scale = length(p.to_blockout.dir({0,0,1}));
+    if (!(height > 0 && x_scale > 0 && z_scale > 0)) return;
+    local = p.to_blockout.inverse();
+    enabled = true;
+  }
+
+  bool project(Mesh &mesh, size_t face, uint32_t side, double scale, const BlockoutSurface::Piece *sp,
+               const Mat4 *section_inverse, bool &smooth) const {
+    if (!enabled || side == blockout::kSideBlend) return false;
+    const bool outside = side == blockout::kSideRoomClass + (uint32_t)blockout::SideClass::Outside;
+    if (side >= blockout::kSideRoomClass && !outside &&
+        side != blockout::kSideRoomClass + (uint32_t)blockout::SideClass::Wall) return false;
+    const auto point = [&](uint32_t c) {
+      const Vec3 p = mesh.positions[mesh.corner_verts[c]];
+      return local.point(section_inverse ? section_inverse->point(p) : p);
+    };
+    const uint32_t first = mesh.face_offsets[face], last = mesh.face_offsets[face + 1];
+    double low = std::numeric_limits<double>::max(), high = -low;
+    for (uint32_t c = first; c < last; ++c) {
+      const double y = direction * (point(c).y - rim);
+      low = std::min(low, y);
+      high = std::max(high, y);
+    }
+    // Keep the floor, aperture lip and vertical edge of the slab planar.
+    const double tolerance = height * 1e-5;
+    if (high <= tolerance || high - low <= tolerance) {
+      smooth = false;
+      return false;
+    }
+    const TextureTransform texture(sp);
+    for (uint32_t c = first; c < last; ++c) {
+      const Vec3 p = point(c);
+      // The field mesh can assign adjacent faces to different skins near
+      // a lip. Derive the local radius at the shared point, so both faces
+      // agree even when their source labels differ.
+      const double radial = std::hypot((double)p.x, p.z);
+      const double vertical = std::max(0.0, direction * (p.y - rim) * radius / height);
+      const double factor = radial > 1e-8 ? std::atan2(radial, vertical) * std::hypot(radial, vertical) / radial : 1.0;
+      mesh.uvs[c] = texture.apply(-p.x * x_scale * factor / scale, -direction * p.z * z_scale * factor / scale);
+    }
+    smooth = true;
+    return true;
+  }
+};
+
 /* The texture coordinates of a face's corners, on the face's own plane: the basis comes from the face's unit normal alone, so metres over the
  * scale are the coordinates on any flat face - square to the axes or turned, a ramp's slope too - and the faces on opposite sides of a wall
  * each read the way the Cube's faces do. It is a pure function of the face's own corners, its piece's offset and the scale, so a face that kept
@@ -1929,15 +2079,22 @@ namespace {
  * degrees of horizontal (|n.y| > 0.999) takes the top / bottom basis: on a nearly flat ramp the texture turns there, a seam at that angle. A
  * face of a blended join is not flat: it is projected on its own average plane, and where it meets a neighbour of another plane the texture has
  * a seam - accepted. */
-void project_face(Mesh &mesh, size_t f, double scale, const BlockoutSurface::Piece *piece) {
+void project_face(Mesh &mesh, size_t f, double scale, const BlockoutSurface::Piece *piece,
+                  const Mat4 *section_inverse = nullptr, bool mirrored = false) {
+  auto point = [&](uint32_t corner) {
+    const Vec3 p = mesh.positions[mesh.corner_verts[corner]];
+    return section_inverse ? section_inverse->point(p) : p;
+  };
   const uint32_t first = mesh.face_offsets[f], last = mesh.face_offsets[f + 1];
   double n[3] = {0, 0, 0};  // Newell's normal: right for n-gons with many corners
   for (uint32_t c = first; c < last; c++) {
-    const Vec3 p = mesh.positions[mesh.corner_verts[c]], q = mesh.positions[mesh.corner_verts[c + 1 < last ? c + 1 : first]];
+    const Vec3 p = point(c), q = point(c + 1 < last ? c + 1 : first);
     n[0] += ((double)p.y - q.y) * ((double)p.z + q.z);
     n[1] += ((double)p.z - q.z) * ((double)p.x + q.x);
     n[2] += ((double)p.x - q.x) * ((double)p.y + q.y);
   }
+  // append_mesh reverses winding under a mirror. Restore the original projection axes.
+  if (mirrored) for (auto &v : n) v = -v;
   const double len = std::sqrt(n[0] * n[0] + n[1] * n[1] + n[2] * n[2]);
   if (!(len > 0.0) || !std::isfinite(len)) n[0] = 0, n[1] = 1, n[2] = 0;  // (a face of no area: any plane)
   else n[0] /= len, n[1] /= len, n[2] /= len;
@@ -1965,19 +2122,12 @@ void project_face(Mesh &mesh, size_t f, double scale, const BlockoutSurface::Pie
   else {  // (V = normal x U: up)
     v_axis[0] = n[1] * u_axis[2] - n[2] * u_axis[1], v_axis[1] = n[2] * u_axis[0] - n[0] * u_axis[2], v_axis[2] = n[0] * u_axis[1] - n[1] * u_axis[0];
   }
-  const bool turned = piece && piece->rotation != 0.0f;
-  const double rad = turned ? (double)piece->rotation * 3.14159265358979323846 / 180.0 : 0.0;
-  const double cs = std::cos(rad), sn = std::sin(rad);
+  const TextureTransform texture(piece);
   for (uint32_t c = first; c < last; c++) {
-    const Vec3 p = mesh.positions[mesh.corner_verts[c]];
+    const Vec3 p = point(c);
     double u = ((double)p.x * u_axis[0] + (double)p.y * u_axis[1] + (double)p.z * u_axis[2]) / scale;
     double v = ((double)p.x * v_axis[0] + (double)p.y * v_axis[1] + (double)p.z * v_axis[2]) / scale;
-    if (turned) {
-      const double ru = u * cs - v * sn, rv = u * sn + v * cs;
-      u = ru, v = rv;
-    }
-    if (piece) u += piece->offset_u, v += piece->offset_v;
-    mesh.uvs[c] = Vec2((float)u, (float)v);
+    mesh.uvs[c] = texture.apply(u, v);
   }
 }
 
@@ -2210,6 +2360,14 @@ std::vector<std::string> blockout_finish_mesh(Mesh &mesh, const blockout::Faces 
   std::vector<uint32_t> face_candidate(count, (uint32_t)kClassOutside);
   mesh.uvs.assign(mesh.corner_verts.size(), Vec2(0.0f, 0.0f));
   const double scale = surface.scale > 0.0f ? (double)surface.scale : 1.0;
+  // Section transforms are carriers, not edits to the original wall's texture coordinates.
+  const blockout::Section *previous = nullptr;
+  Mat4 inverse;
+  bool mirrored = false;
+  std::vector<DomeProjection> domes(pieces.size());
+  for (size_t i = 0; i < pieces.size(); ++i)
+    domes[i].init(pieces[i], own ? &surface.pieces[i] : nullptr, blockout_piece_stacked(surface, i, pieces[i]));
+  std::vector<int8_t> dome_shading(count, -1);
   for (size_t f = 0; f < count; f++) {
     const auto at = named ? index.find(faces.piece[f]) : index.end();
     const BlockoutSurface::Piece *sp = own && at != index.end() ? &surface.pieces[at->second] : nullptr;
@@ -2227,7 +2385,22 @@ std::vector<std::string> blockout_finish_mesh(Mesh &mesh, const blockout::Faces 
       if (!(tile_scale > 0)) tile_scale = surface.class_scale[cls];
     }
     used[face_candidate[f]] = 1;
-    project_face(mesh, f, tile_scale > 0 ? tile_scale : scale, sp);
+    const auto *section = at == index.end() ? nullptr : pieces[at->second].section.get();
+    if (section && section != previous) {
+      const Mat4 &frame = section->frame;
+      inverse = frame.inverse();
+      mirrored = dot(frame.dir({1,0,0}), cross(frame.dir({0,1,0}), frame.dir({0,0,1}))) < 0;
+      previous = section;
+    }
+    const double effective_scale = tile_scale > 0 ? tile_scale : scale;
+    if (at != index.end() && domes[at->second].enabled) {
+      bool smooth = false;
+      const bool projected = domes[at->second].project(mesh, f, faces.side[f], effective_scale, sp,
+                                                       section ? &inverse : nullptr, smooth);
+      dome_shading[f] = smooth;
+      if (projected) continue;
+    }
+    project_face(mesh, f, effective_scale, sp, section ? &inverse : nullptr, section && mirrored);
   }
   if (named) transfer_field_boxes(mesh, faces, pieces, surface);
   auto path_of = [&](size_t cand) -> const std::string & {
@@ -2253,6 +2426,10 @@ std::vector<std::string> blockout_finish_mesh(Mesh &mesh, const blockout::Faces 
   mesh.face_smooth.assign(count, 0);
   for (size_t f = 0; f < count && named; f++) {
     const auto at = index.find(faces.piece[f]);
+    if (dome_shading[f] >= 0) {
+      mesh.face_smooth[f] = (uint8_t)dome_shading[f];
+      continue;
+    }
     const bool flat = f < faces.flat.size() ? faces.flat[f] != 0 : true;
     mesh.face_smooth[f] = !flat || faces.side[f] == blockout::kSideBlend || (at != index.end() && curved_side(pieces[at->second], faces.side[f])) ||
                           (at != index.end() && blockout_piece_stacked(surface, at->second, pieces[at->second]));  // (round 514: a stacked piece shades by angle - not one whose stack was refused)
@@ -2796,6 +2973,7 @@ bool blockout_piece_scale(BlockoutPiece &p, Vec3 f) {
       break;
     case blockout::Shape::Sphere:
       grow(p.radius, round_k(round_k(f.x, f.y), f.z));
+      if (p.sphere_height > 0) grow(p.sphere_height, round_k(round_k(f.x, f.y), f.z));
       break;
     case blockout::Shape::Arch: {
       const float k = round_k(f.x, f.y);  // (the ring lies in the piece's XY plane)

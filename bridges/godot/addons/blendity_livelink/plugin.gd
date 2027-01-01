@@ -48,12 +48,14 @@ func _enter_tree() -> void:
 	add_control_to_dock(DOCK_SLOT_RIGHT_UL, dock)
 	get_tree().node_removed.connect(_removed)
 	scene_changed.connect(_on_scene_changed)
+	scene_saved.connect(_saved_references)
 	_on_scene_changed(EditorInterface.get_edited_scene_root())
 	set_process(true)
 
 
 func _exit_tree() -> void:
 	set_process(false)
+	scene_saved.disconnect(_saved_references)
 	get_tree().node_removed.disconnect(_removed)
 	_bake.cancel()
 	_bake_revision = ""
@@ -154,6 +156,12 @@ func _build_bake_controls() -> void:
 	dock.add_child(bake_status)
 
 
+func _saved_references(path: String) -> void:
+	var scene: Node = client.scene_parent
+	if is_instance_valid(scene) and scene == EditorInterface.get_edited_scene_root() and path == scene.scene_file_path:
+		client.scene_saved(scene)
+
+
 func _on_scene_changed(root: Node) -> void:
 	if client.scene_parent == root:
 		return
@@ -185,6 +193,11 @@ func _on_button() -> void:
 		client.connect_to(40100)
 
 
+func _input(event: InputEvent) -> void:
+	if event is InputEventKey or event is InputEventMouseButton or event is InputEventMouseMotion:
+		client.note_editor_input()
+
+
 func _process(_delta: float) -> void:
 	_on_scene_changed(EditorInterface.get_edited_scene_root())
 	if not _bake_revision.is_empty() and (_bake_scene_revision() != _bake_revision or not _bake_disconnected()):
@@ -206,8 +219,10 @@ func _process(_delta: float) -> void:
 	var link_root: Node = client.scene_parent.get_node_or_null(Applier.ROOT_NAME) if is_instance_valid(client.scene_parent) else null
 	var bake := Applier.local_probe_bake_status(link_root)
 	var detail: String = client.status + "\n" + client.profile_status + "\n" + client.edit_status()
+	if not client.project.display.import_status.is_empty():
+		detail += "\n" + client.project.display.import_status
 	status_label.text = detail if bake.is_empty() else detail + "\n" + bake
-	counts_label.text = "" if a == null else "%d messages, %d objects%s" % [client.messages, a.objects.size(), " - Blendity is in Play mode" if a.playing else ""]
+	counts_label.text = "" if a == null else "%s  ·  %d messages, %d objects%s" % [client.import_progress(), client.messages, a.objects.size(), " - Blendity is in Play mode" if a.playing else ""]
 
 
 func _bake_disconnected() -> bool:

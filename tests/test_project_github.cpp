@@ -360,4 +360,103 @@ void run_project_github_tests() {
     CHECK(result.state == State::Ok && result.pulls.size() == 1 && result.pulls[0].draft);
     CHECK(!result.pulls.empty() && result.pulls[0].url == q.repo_url + "/pull/8");
   });
+
+  test("GitHub browser sign-in verifies the new account without sending project data", [] {
+    GithubFixture f("browser");
+    auto q = f.request(Op::BrowserLogin);
+    q.repo_url = "https://example.invalid/untrusted";
+    std::vector<std::string> pages;
+    f.cli.open_browser = [&](const std::string &url) { pages.push_back(url); };
+    f.installed = false;
+    CHECK(f.run(q).state == State::MissingTool);
+    CHECK(pages.empty() && f.calls.empty());
+    f.installed = true;
+    f.respond = [](const Args &) -> Output { return {0, "FAKE_PRIVATE_DIAGNOSTIC"}; };
+    f.actor = "new-artist";
+    const auto result = f.run(q);
+    CHECK(result.state == State::Ok && result.account == "new-artist" && result.repo_url.empty());
+    CHECK(result.message.find("FAKE_PRIVATE_DIAGNOSTIC") == std::string::npos);
+    CHECK(pages.size() == 1 && pages.front() == "https://github.com/login/device");
+    CHECK(f.calls.size() == 2);
+    if (f.calls.size() != 2) return;
+    const auto gh = (f.root / "gh").u8string();
+    const Args login{gh, "auth", "login", "--hostname", "github.com", "--git-protocol", "https",
+                     "--web", "--clipboard"};
+    const Args verify{gh, "api", "--hostname", "github.com", "user", "--jq", ".login"};
+    CHECK(f.calls[0] == login && f.calls[1] == verify);
+    for (const auto &env : f.environments) {
+      for (const auto *key : {"GH_TOKEN", "GITHUB_TOKEN", "GH_DEBUG", "GH_BROWSER", "GH_CONFIG_DIR", "SSLKEYLOGFILE"})
+        CHECK(env.count(key) && !env.at(key));
+      CHECK(env.count("GH_PROMPT_DISABLED") && env.at("GH_PROMPT_DISABLED") == "1");
+    }
+    CHECK(disk::is_empty(f.root));
+    q.op = Op::List;
+    q.repo_url = "https://github.com/artist/scene";
+    CHECK(f.run(q).state == State::Invalid);
+    CHECK(f.count("list") == 0 && pages.size() == 1);
+  });
+
+  test("GitHub browser cancellation never falls through to a previously active account", [] {
+    GithubFixture f("browser-cancel");
+    Request q;
+    q.op = Op::BrowserLogin;
+    int pages = 0;
+    f.cli.open_browser = [&](const std::string &) { ++pages; };
+    std::atomic<bool> cancel{true};
+    CHECK(execute(q, &cancel, &f.cli).state == State::Cancelled);
+    CHECK(pages == 0 && f.calls.empty());
+    cancel = false;
+    f.respond = [&](const Args &) -> Output { cancel = true; return {0, {}}; };
+    const auto result = execute(q, &cancel, &f.cli);
+    CHECK(result.state == State::Cancelled && result.account.empty());
+    CHECK(pages == 1 && f.count("user") == 0);
+    f.respond = [](const Args &) -> Output { return {2, "FAKE_PRIVATE_DIAGNOSTIC"}; };
+    CHECK(f.run(q).state == State::Cancelled && f.count("user") == 0);
+    f.respond = [](const Args &) -> Output { return {1, "FAKE_PRIVATE_DIAGNOSTIC"}; };
+    CHECK(f.run(q).state == State::Failed && f.count("user") == 0);
+  });
+
+  test("GitHub browser cancellation during the account lookup discards a successful reply", [] {
+    GithubFixture f("browser-late-cancel");
+    auto q = f.request(Op::BrowserLogin);
+    q.account = "previous";
+    std::atomic<bool> cancel{false};
+    f.cli.open_browser = [](const std::string &) {};
+    f.cli.run = [&](const Args &args, const Env &, const std::atomic<bool> *) -> Output {
+      if (has(args, "user")) {
+        cancel = true;
+        return {0, "replacement"};
+      }
+      return {0, {}};
+    };
+    const auto result = execute(q, &cancel, &f.cli);
+    CHECK(cancel.load() && result.state == State::Cancelled && result.account.empty());
+  });
+
+  test("GitHub browser verification distinguishes offline, revoked and denied access privately", [] {
+    GithubFixture f("browser-access");
+    Request q;
+    q.op = Op::BrowserLogin;
+    f.cli.open_browser = [](const std::string &) {};
+    Output reply{1, "FAKE_PRIVATE_DIAGNOSTIC", false, true};
+    f.cli.run = [&](const Args &args, const Env &, const std::atomic<bool> *) -> Output {
+      return has(args, "login") ? Output{0, {}} : reply;
+    };
+    auto check = [&](State expected) {
+      const auto result = f.run(q);
+      CHECK(result.state == expected && result.account.empty());
+      CHECK(result.message.find("FAKE_PRIVATE_DIAGNOSTIC") == std::string::npos);
+    };
+    check(State::Failed);
+    reply = {401, "FAKE_PRIVATE_DIAGNOSTIC"};
+    check(State::SignIn);
+    reply.code = 403;
+    check(State::Denied);
+    reply = {0, "old-artist", true};
+    check(State::SignIn);
+    reply = {0, "old-artist\nnew-artist"};
+    check(State::SignIn);
+    reply = {0, "new-artist\r\n"};
+    CHECK(f.run(q).account == "new-artist");
+  });
 }

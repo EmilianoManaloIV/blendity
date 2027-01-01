@@ -1992,6 +1992,38 @@ static void preset_wire_row(Report &rep, const Options &o) {
 
 }  // namespace bkstress
 
+static void sphere_cap_sweep(Report &rep, bool crisp) {
+  using namespace bkstress;
+  rep.table({"Sphere caps (1513)", "built", "refused", "skipped", "problems", "small overlaps", "no area", "unchecked"});
+  for (auto path : {bl::blockout::Path::Crisp, bl::blockout::Path::Field}) {
+    if (!crisp && path == bl::blockout::Path::Crisp) continue;
+    bl::blockout::Settings settings;
+    settings.path = path;
+    const char *name = path == bl::blockout::Path::Crisp ? "exact caps" : "field caps";
+    Tally tally;
+    for (unsigned seed = 0; seed < 24; ++seed) {
+      bl::BlockoutPiece s;
+      s.shape = (int)bl::blockout::Shape::Sphere;
+      s.sphere_cut = seed % 3 == 0 ? 45 : seed % 3 == 1 ? 90 : 155;
+      s.radius = 1.5f;
+      s.segments = 17;
+      s.rings = 7;
+      s.sphere_inverted = (seed / 3) % 2 != 0;
+      s.room = seed >= 6;
+      s.wall = 0.3f;
+      s.floor = s.ceiling = 0.25f;
+      s.sphere_open_rim = seed >= 12;
+      s.sphere_opening = seed >= 18 ? 20 : 0;
+      const auto r = on_worker({s.to_piece(1513, Mat4::identity())}, settings);
+      if (r.ok) judge(seed, name, r.mesh, r.faces, r.rep, tally);
+      else ++tally.refused;
+    }
+    rep.row({name, std::to_string(tally.built), std::to_string(tally.refused), std::to_string(tally.skipped),
+             std::to_string(tally.problems), std::to_string(tally.overlaps), std::to_string(tally.no_area), std::to_string(tally.unchecked)});
+    if (!tally.first.empty()) rep.note(std::string(name) + " " + tally.first);
+  }
+}
+
 static void test_blockout(Report &rep, const Options &o) {
   using namespace bkstress;
   const bool crisp = bl::blockout::crisp_available();
@@ -2211,4 +2243,5 @@ static void test_blockout(Report &rep, const Options &o) {
   preset_hostile_row(rep, o, crisp);
   preset_bench_row(rep, o);
   preset_wire_row(rep, o);
+  sphere_cap_sweep(rep, crisp);
 }

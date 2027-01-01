@@ -11,6 +11,7 @@
 //     separating-axis test gives and the log says "did not touch" exactly where they did not; counts in a table.
 // Times here are rows of a table, not measurements to assert on (ADR 0056): a timed window is arranged separately.
 #include "../src/core/edit_epoch.h"
+#include "../src/scene/blockout_intersections.h"
 
 namespace bjstress {
 
@@ -296,7 +297,9 @@ static void sweep(Report &rep, const Options &o) {
           t.touch_wrong = expected != says;
           ed.select_for_test(a->id, false);
           const size_t mark = log_mark();
-          ed.command("blockout join Beta");
+          // This sweep exercises the original destructive merge. Editable
+          // joins replace the scene and preserve distinct section surfaces.
+          ed.command("blockout join --merge Beta");
           ed.command("blockout wait");
           for (int i = 0; i < 2; i++) ed.step_frame_headless();
           const std::string said = log_since(mark);
@@ -342,4 +345,28 @@ static void test_blockout_join(Report &rep, const Options &o) {
             "Blockouts of 100 pieces and the Inspector's touch check (live rows, verdict against 16.7 ms); then an untimed sweep of joins of two interiors at many offsets and turns.");
   bjstress::live_rows(rep, o);
   bjstress::sweep(rep, o);
+  rep.table({"Smart Combine rotated rooms (untimed)", "room count", "rows", "verdict"});
+  for (int count : {2, 16, 24, 200, 512}) {
+    Scene scene;
+    std::vector<uint64_t> ids;
+    for (int i = 0; i < count; ++i) {
+      auto *root = scene.create("Room");
+      root->add<Blockout>();
+      root->set_local_euler({0, 30, 0});
+      root->set_local_position({12.f * i, 0, 0});
+      scene.create("Shell", root)->add<BlockoutPiece>()->room = true;
+      ids.push_back(root->id);
+    }
+    BlockoutJoinPreview plan;
+    std::string error;
+    const bool separate = !blockout_preview_intersections(scene, ids, plan, error) &&
+                          plan.walls.empty() && error.find("No shared") != std::string::npos;
+    rep.row({"separated", std::to_string(count), std::to_string(plan.walls.size()), separate ? "ok" : "PROBLEM"});
+    for (auto id : ids) scene.find(id)->set_local_position({});
+    const bool built = blockout_preview_intersections(scene, ids, plan, error);
+    const int pairs = count * (count - 1) / 2;
+    const bool dense = pairs <= 256 ? built && int(plan.walls.size()) == pairs :
+                       !built && plan.walls.empty() && error.find("256") != std::string::npos;
+    rep.row({"coincident", std::to_string(count), std::to_string(plan.walls.size()), dense ? "ok" : "PROBLEM"});
+  }
 }

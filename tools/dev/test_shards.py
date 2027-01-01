@@ -37,6 +37,44 @@ SHARDS = [
     ["assets", "livelink", "input", "sculpt", "hci", "vr", "runner", "blockout_modifiers", "blockout_join", "blockout_piece_modifiers", "splats", "splats_raster", "blockout_opening_modifiers", "collaboration"],  # 8.9 (runner: new in round 492, seconds; blockout_modifiers: round 502; blockout_join: round 501; blockout_piece_modifiers: round 514; splats: round 530, seconds; splats_raster: round 532, seconds)
 ]
 
+# Keep these explicit and independent of kTestGroups so a new suite needs a
+# deliberate assignment. Leave lighting alone and avoid adding to the shard
+# already carrying the earlier passes' generated suites.
+SHARDS[1].extend([
+    "p127_common_controls", "p127_hub_editors", "p127_hub_github", "p127_hub_install",
+    "p127_hub_live", "p127_hub_newproject", "p127_hub_open", "p127_hub_projects",
+    "p127_hub_projects_page", "p127_hub_recovery", "p127_hub_recovery_page",
+    "p127_hub_settings", "p127_hub_shell", "p127_hub_templates", "p127_hub_versions",
+    "p127_project_settings", "p127_startup_route", "crash_monitor", "report_integration",
+    "decal_access", "controls_1633",
+])
+SHARDS[2].extend([
+    "p127_artist_flow127", "p127_blockout_compound", "p127_blockout_dome",
+    "p127_blockout_extract", "p127_blockout_intersections", "p127_blockout_pair",
+    "p127_blockout_reapply", "p127_blockout_review", "p127_blockout_sections",
+    "p127_blockout_selection", "p127_blockout_snap", "p127_blockout_sphere",
+    "p127_blockout_transfer", "p127_blockout_union", "p127_connected_room127",
+    "decal_architecture",
+])
+SHARDS[3].extend([
+    "p127_bake_revision", "p127_export_preferences", "p127_export_presets",
+    "p127_export_results", "p127_export_session", "p127_export_support",
+    "p127_import_overrides", "p127_lightmap_export", "p127_texture_export",
+    "p127_reference_apply", "p127_reference_apply_session", "p127_reference_exclusion",
+    "p127_reference_filters", "p127_reference_geometry", "p127_reference_identity",
+    "p127_reference_inventory", "p127_reference_recovery",
+    "decal_material", "decal_workflows",
+])
+SHARDS[4].extend([
+    "p127_git_author", "p127_git_change_panel", "p127_git_dependencies",
+    "p127_git_partial", "p127_git_stage", "p127_git_workflow", "p127_repository_state",
+    "p127_scene_git_diff", "p127_history_budget", "p127_history_failure",
+    "p127_history_restore", "p127_revision_journal", "p127_link_capabilities",
+    "p127_link_duplicates", "p127_link_history", "p127_link_history_session",
+    "p127_link_identity", "p127_link_instances", "p127_link_update",
+    "decal_geometry", "decal_attachment", "decal_editor",
+])
+
 # These suites arrive on separate branches of the Workshop pass. A source is
 # registered as soon as its test file is present in the current checkout.
 WORKSHOP_GROUPS = ("source_content", "source1_model", "source1_map", "source2_model", "source2_map", "source_workshop")

@@ -661,15 +661,28 @@ namespace Blendity.LiveLink.Tests
         [Test]
         public void UnavailableVolumePackageLeavesTheObjectAlone()
         {
-            if (LiveLinkApplier.FindType(LiveLinkApplier.LightVolumeType) != null)
-                Assert.Ignore("Run on a scratch project without VRC Light Volumes.");
+            // The disposable project lacks the package. In a world project the
+            // same incomplete frame must leave the native components alone too.
+            var volume = LiveLinkApplier.FindType(LiveLinkApplier.LightVolumeType);
             var a = new LiveLinkApplier();
             MakeObject(a, 17, "Hall");
             var owner = a.Objects[17];
             var before = owner.GetComponents<Component>();
             Apply(a, "{\"t\":\"lightvolume\",\"id\":17}");
             CollectionAssert.AreEqual(before, owner.GetComponents<Component>());
-            StringAssert.Contains("3.0.1", a.LightingNotice);
+            if (volume == null)
+            {
+                StringAssert.Contains("3.0.1", a.LightingNotice);
+                StringAssert.Contains("is missing", a.LightingNotice);
+            }
+            else
+            {
+                var package = UnityEditor.PackageManager.PackageInfo.FindForAssembly(volume.Assembly);
+                if (package != null && package.name == "red.sim.lightvolumes" && package.version == "3.0.1")
+                    Assert.AreEqual("Invalid Light Volume settings. Kept the current volume.", a.LightingNotice);
+                else
+                    StringAssert.Contains("custom bake API are required", a.LightingNotice);
+            }
         }
 
         [Test]
@@ -749,6 +762,72 @@ namespace Blendity.LiveLink.Tests
             }
         }
 
+        static bool CanReceiveReflection1675(LiveLinkApplier applier, GameObject owner)
+        {
+            var method = typeof(LiveLinkApplier).GetMethod("CurrentReflectionOwner",
+                System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
+            Assert.NotNull(method);
+            return (bool)method.Invoke(applier, new object[] { owner, null });
+        }
+
+        [Test]
+        public void HiddenRenderer1675KeepsItsProbeThroughDelayedMeshAndSceneReload()
+        {
+            const string hidden = "{'t':'object','id':42,'kind':'mesh','active':true," +
+                "'renderMesh':false,'hasRenderer':true}";
+            const string shown = "{'t':'object','id':42,'kind':'mesh','active':true,'renderMesh':true}";
+            var a = new LiveLinkApplier();
+            Apply(a, hidden.Replace((char)39, '"'));
+            var owner = a.Objects[42];
+            Assert.IsTrue(owner.activeInHierarchy);
+            Assert.IsFalse(owner.GetComponent<MeshRenderer>().enabled);
+            Assert.IsTrue(CanReceiveReflection1675(a, owner));
+            Apply(a, "{\"t\":\"reflectionprobe\",\"id\":42,\"mode\":\"baked\",\"size\":[10,10,10]}");
+            var probe = owner.GetComponent<ReflectionProbe>();
+            Assert.IsTrue(probe && probe.enabled, a.LightingNotice);
+
+            // The mesh can arrive after Unity has rebuilt the receiver's components.
+            Object.DestroyImmediate(owner.GetComponent<MeshRenderer>());
+            ApplyMesh(a, 42);
+            Assert.IsFalse(owner.GetComponent<MeshRenderer>().enabled);
+            Assert.IsTrue(CanReceiveReflection1675(a, owner));
+            SaveAndReopen();
+
+            a = new LiveLinkApplier();
+            owner = a.Objects[42];
+            var renderer = owner.GetComponent<MeshRenderer>();
+            Assert.IsFalse(renderer.enabled);
+            Assert.IsTrue(owner.GetComponent<ReflectionProbe>().enabled);
+            Assert.IsTrue(CanReceiveReflection1675(a, owner));
+            Apply(a, shown.Replace((char)39, '"'));
+            Assert.IsTrue(renderer.enabled);
+
+            // A second show message must respect an independent Unity-side edit.
+            renderer.enabled = false;
+            Apply(a, shown.Replace((char)39, '"'));
+            Assert.IsFalse(renderer.enabled);
+            Assert.IsTrue(CanReceiveReflection1675(a, owner));
+        }
+
+        [TestCase("")]
+        [TestCase(",\"hasRenderer\":false")]
+        public void HiddenRenderer1675ExcludesFittingMeshesFromReflectionOwnership(string rendererFlag)
+        {
+            var a = new LiveLinkApplier();
+            Apply(a, "{\"t\":\"object\",\"id\":43,\"kind\":\"mesh\",\"active\":true," +
+                "\"renderMesh\":false,\"hasCollider\":true" + rendererFlag + "}");
+            ApplyMesh(a, 43);
+            var owner = a.Objects[43];
+            Assert.IsFalse(owner.GetComponent<MeshRenderer>().enabled);
+            Assert.IsFalse(CanReceiveReflection1675(a, owner));
+            SaveAndReopen();
+
+            a = new LiveLinkApplier();
+            owner = a.Objects[43];
+            Assert.IsFalse(owner.GetComponent<MeshRenderer>().enabled);
+            Assert.IsFalse(CanReceiveReflection1675(a, owner));
+        }
+
         [Test]
         public void BlockoutTriggerHelperRemainsInvisibleAfterRemovalAndResync()
         {
@@ -769,6 +848,213 @@ namespace Blendity.LiveLink.Tests
             Assert.IsFalse(renderer.enabled);
             Apply(next, "{\"t\":\"object\",\"id\":868,\"name\":\"Trigger Box\",\"kind\":\"mesh\",\"renderMesh\":true,\"materials\":[1]}");
             Assert.IsTrue(renderer.enabled);
+        }
+
+        [TestCase("unchanged")]
+        [TestCase("two-key")]
+        [TestCase("sampler-hit")]
+        [TestCase("pixel-hit")]
+        [TestCase("property-hit")]
+        [TestCase("toon")]
+        [TestCase("toon-property")]
+        [TestCase("pixels")]
+        [TestCase("normal")]
+        [TestCase("sampler")]
+        [TestCase("property")]
+        [TestCase("token")]
+        [TestCase("foreign")]
+        [TestCase("local")]
+        public void PairedSurfaceReplayKeepsSavedReferencesAfterReload(string change)
+        {
+            bool toon = change == "toon" || change == "toon-property";
+            if (toon) Assume.That(Shader.Find("lilToon"), Is.Not.Null, "Requires the installed lilToon shader.");
+            var type = typeof(LiveLinkApplier);
+            const System.Reflection.BindingFlags method =
+                System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic;
+            const System.Reflection.BindingFlags field =
+                System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic;
+            scenePath = AssetDatabase.GenerateUniqueAssetPath("Assets/SharedSurface.unity");
+            Assert.IsTrue(EditorSceneManager.SaveScene(testScene, scenePath));
+            string key = (string)type.GetMethod("SceneKey", field).Invoke(null, null);
+            string project = System.Guid.NewGuid().ToString("N");
+            string pair = project + "/b/s";
+            string hash = Hash128.Compute(pair).ToString();
+            string journal = key + "." + hash + ".";
+            LiveLinkApplier a = null;
+            void Send(string text, byte[] bytes = null) => Apply(a, text.Replace('\'', '"'), bytes);
+            void Connect()
+            {
+                a = new LiveLinkApplier();
+                Assume.That(a.Pipeline, Is.EqualTo("builtin").Or.EqualTo("urp"));
+                type.GetMethod("Hello", method).Invoke(a, null);
+                string peer = "'peer':'" + a.Peer + "','session':'ss','scene':'s'";
+                Send("{'t':'ll125','v':1,'ready':true," + peer + "}");
+                Send("{'t':'sync126','project':'" + project + "','branch':'b','mode':'protect'," + peer + "}");
+                Send("{'t':'sync','objects':2}");
+            }
+            void Surface(bool changed)
+            {
+                string scale = changed ? "[2,1]" : "[1,1]";
+                string gltf = toon ? "{'extensions':{'BLENDITY_toon':{'lilToon':true,'Lil Light Min Limit':" +
+                    (changed ? "0.75" : "0.25") + "}}}" : "{}";
+                Send("{'t':'material','key':1,'material126':'tile','name':'Tiles','gltf':" + gltf + ",'scale':" +
+                    (toon ? "[1,1]" : scale) + ",'maps':{'Base Map':{'texture':3},'Normal Map':{'texture':4,'non_color':true}," +
+                    "'Metallic Map':{'texture':5,'non_color':true}}}");
+                foreach (int id in new[] { 71, 72 })
+                    Send("{'t':'object','id':" + id + ",'kind':'mesh','materials':[1]}");
+                Send("{'t':'sync_end'}");
+            }
+            void Maps(bool replaying)
+            {
+                var image = new Texture2D(2, 2, TextureFormat.RGBA32, false);
+                try
+                {
+                    foreach (int id in new[] { 3, 4, 5 })
+                    {
+                        bool different = replaying && (change == "pixels" && id == 3 || change == "normal" && id == 4);
+                        image.SetPixels(new[] { different ? Color.black : Color.red,
+                            Color.green, Color.blue, Color.white });
+                        image.Apply();
+                        var bytes = image.EncodeToPNG();
+                        Send("{'t':'texture','key':" + id + ",'name':'Tile" + id + "','non_color':" +
+                            (id == 3 ? "false" : "true") + ",'bin':" + bytes.Length + "}", bytes);
+                    }
+                }
+                finally { Object.DestroyImmediate(image); }
+            }
+            Material unrelated = null;
+            try
+            {
+                EditorPrefs.SetString(key, pair);
+                Connect();
+                Surface(false);
+                Maps(false);
+                var first = a.Objects[71].GetComponent<MeshRenderer>().sharedMaterial;
+                Assert.AreSame(first, a.Objects[72].GetComponent<MeshRenderer>().sharedMaterial);
+                var external = new GameObject("Local reference", typeof(MeshRenderer)).GetComponent<MeshRenderer>();
+                external.sharedMaterial = first;
+                type.GetMethod("CloseReceiver", method).Invoke(a, null);
+                a = null;
+                Assert.IsTrue(EditorSceneManager.SaveScene(testScene, scenePath));
+                Assert.IsTrue(EditorSceneManager.CloseScene(testScene, true));
+                testScene = EditorSceneManager.OpenScene(scenePath, OpenSceneMode.Additive);
+                SceneManager.SetActiveScene(testScene);
+                external = GameObject.Find("Local reference").GetComponent<MeshRenderer>();
+                var saved = external.sharedMaterial;
+                var slots = saved.GetTexturePropertyNameIDs().Where(id => saved.GetTexture(id)).ToArray();
+                var maps = slots.Select(id => saved.GetTexture(id)).ToArray();
+                if (toon)
+                {
+                    Assert.That(saved.shader.name, Does.Contain("lilToon"));
+                    Assert.AreEqual(0.25f, saved.GetFloat("_LightMinLimit"));
+                    Assert.IsNotNull(saved.mainTexture);
+                }
+                else Assert.AreEqual(3, maps.Length);
+                unrelated = new Material(saved) { name = saved.name };
+                var other = new GameObject("Unrelated reference", typeof(MeshRenderer)).GetComponent<MeshRenderer>();
+                other.sharedMaterial = unrelated;
+                // A scene reopen can leave managed wrappers alive. Drop the weak
+                // token explicitly to exercise the same loss as a domain reload.
+                var tokens = (System.Runtime.CompilerServices.ConditionalWeakTable<Material, string>)
+                    type.GetField("materialTokens", field).GetValue(null);
+                tokens.Remove(saved);
+                if (change == "token") tokens.Add(saved, "different");
+                if (change == "sampler") saved.mainTexture.filterMode = FilterMode.Point;
+                Connect();
+                if (change == "local") saved.mainTextureOffset = Vector2.one;
+                var renderer = a.Objects[71].GetComponent<MeshRenderer>();
+                Assert.AreSame(saved, renderer.sharedMaterial);
+                if (change == "foreign")
+                    renderer.sharedMaterial = new Material(saved) { name = saved.name };
+                if (change == "foreign" || change == "local")
+                {
+                    var local = renderer.sharedMaterial;
+                    Assert.Throws<System.FormatException>(() => Surface(false));
+                    Assert.AreSame(local, renderer.sharedMaterial);
+                    Assert.AreSame(saved, external.sharedMaterial);
+                    return;
+                }
+                Surface(change == "property" || change == "toon-property");
+                Maps(true);
+                var result = renderer.sharedMaterial;
+                Assert.AreSame(result, a.Objects[72].GetComponent<MeshRenderer>().sharedMaterial);
+                Assert.AreSame(saved, external.sharedMaterial);
+                Assert.AreSame(unrelated, other.sharedMaterial);
+                Assert.AreEqual(Color.red, ((Texture2D)saved.mainTexture).GetPixel(0, 0));
+                foreach (int id in slots)
+                {
+                    Assert.AreSame(saved.GetTexture(id), unrelated.GetTexture(id));
+                    if (change == "unchanged" || change == "toon")
+                        Assert.AreSame(saved.GetTexture(id), result.GetTexture(id));
+                }
+                CollectionAssert.AreEqual(maps, slots.Select(id => saved.GetTexture(id)));
+                if (change == "two-key" || change == "sampler-hit" || change == "pixel-hit" || change == "property-hit")
+                {
+                    Assert.AreSame(saved, result);
+                    if (change == "two-key")
+                        Send("{'t':'material','key':2,'material126':'other','name':'Tiles','gltf':{},'scale':[1,1]," +
+                            "'maps':{'Base Map':{'texture':3},'Normal Map':{'texture':4,'non_color':true}," +
+                            "'Metallic Map':{'texture':5,'non_color':true}}}");
+                    if (change == "sampler-hit") saved.mainTexture.filterMode = FilterMode.Point;
+                    if (change == "pixel-hit")
+                    {
+                        var painted = (Texture2D)saved.mainTexture;
+                        painted.SetPixel(0, 0, Color.black);
+                        painted.Apply();
+                    }
+                    if (change == "property-hit") saved.mainTextureOffset = Vector2.one;
+                    // A fresh renderer exercises the cache even when the existing
+                    // renderers would reject a local property edit before lookup.
+                    int id = change == "property-hit" ? 73 : 72;
+                    Send("{'t':'object','id':" + id + ",'kind':'mesh','materials':[" + (change == "two-key" ? "2" : "1") + "]}");
+                    var second = a.Objects[id].GetComponent<MeshRenderer>().sharedMaterial;
+                    Assert.AreNotSame(saved, second);
+                    Assert.AreNotSame(saved.mainTexture, second.mainTexture);
+                    Assert.AreSame(saved, external.sharedMaterial);
+                    Assert.IsTrue(tokens.TryGetValue(saved, out string savedToken));
+                    Assert.IsTrue(tokens.TryGetValue(second, out string secondToken));
+                    Assert.AreEqual("tile", savedToken);
+                    Assert.AreEqual(change == "two-key" ? "other" : "tile", secondToken);
+                    if (change == "sampler-hit") Assert.AreEqual(FilterMode.Point, saved.mainTexture.filterMode);
+                    if (change == "pixel-hit")
+                    {
+                        Assert.AreEqual(Color.black, ((Texture2D)saved.mainTexture).GetPixel(0, 0));
+                        Assert.AreEqual(Color.red, ((Texture2D)second.mainTexture).GetPixel(0, 0));
+                    }
+                    if (change == "property-hit")
+                    {
+                        Assert.AreEqual(Vector2.one, saved.mainTextureOffset);
+                        Assert.AreEqual(Vector2.zero, second.mainTextureOffset);
+                        Assert.AreSame(saved, renderer.sharedMaterial);
+                    }
+                }
+                else if (change == "unchanged" || change == "toon")
+                    Assert.AreSame(saved, result);
+                else if (change == "toon-property")
+                {
+                    Assert.AreNotSame(saved, result);
+                    Assert.AreEqual(0.75f, result.GetFloat("_LightMinLimit"));
+                    Assert.AreEqual(0.25f, saved.GetFloat("_LightMinLimit"));
+                }
+                else
+                {
+                    Assert.AreNotSame(saved, result);
+                    Assert.AreEqual(change == "property" ? new Vector2(2, 1) : Vector2.one, result.mainTextureScale);
+                    Assert.AreEqual(change == "pixels" ? Color.black : Color.red, ((Texture2D)result.mainTexture).GetPixel(0, 0));
+                    Assert.AreEqual(change == "normal" ? Color.black : Color.red,
+                        ((Texture2D)result.GetTexture("_BumpMap")).GetPixel(0, 0));
+                    Assert.AreEqual(Color.red, ((Texture2D)saved.GetTexture("_BumpMap")).GetPixel(0, 0));
+                    if (change == "sampler") Assert.AreEqual(FilterMode.Point, saved.mainTexture.filterMode);
+                }
+            }
+            finally
+            {
+                if (unrelated) Object.DestroyImmediate(unrelated);
+                if (a != null) type.GetMethod("CloseReceiver", method).Invoke(a, null);
+                foreach (string item in new[] { key, "Blendity.PairOwner." + hash, journal + "71.created",
+                    journal + "72.created", journal + "73.created", journal + "inventory" })
+                    EditorPrefs.DeleteKey(item);
+            }
         }
 
         [Test]
@@ -922,6 +1208,212 @@ namespace Blendity.LiveLink.Tests
                 Object.DestroyImmediate(edited);
                 Object.DestroyImmediate(image);
             }
+        }
+
+        [Test]
+        public void InitialSyncEndsAfterRejectedAndHeldOwnersWithoutClaimingTheirMeshes()
+        {
+            const System.Reflection.BindingFlags flags = System.Reflection.BindingFlags.Instance |
+                System.Reflection.BindingFlags.NonPublic;
+            var a = new LiveLinkApplier();
+            Apply(a, "{\"t\":\"sync\",\"objects\":3}");
+            MakeObject(a, 71, "Frame");
+            MakeObject(a, 72, "Door");
+            MakeObject(a, 73, "Held");
+            Apply(a, "{\"t\":\"sync_end\",\"baseMeshes\":3}");
+            Apply(a, "{\"t\":\"mesh\",\"id\":71,\"bin\":3}", new byte[3]);
+            Apply(a, "{\"t\":\"mesh\",\"id\":71,\"bin\":3}", new byte[3]);
+            ApplyMesh(a, 72);
+            Assert.IsNull(a.Objects[71].GetComponent<MeshFilter>().sharedMesh);
+            typeof(LiveLinkApplier).GetMethod("SkipBase", flags).Invoke(a, new object[] { 99L });
+            StringAssert.Contains("Applying meshes 1 / 3 (1 skipped)", a.ImportProgress);
+            typeof(LiveLinkApplier).GetMethod("SkipBase", flags).Invoke(a, new object[] { 73L });
+            a.FlushMeshAssets();
+            typeof(LiveLinkApplier).GetMethod("SettleInitial", flags).Invoke(a,
+                new object[] { new System.Func<bool>(() => true) });
+            Assert.IsFalse((bool)typeof(LiveLinkApplier).GetProperty("InitialImport", flags).GetValue(a));
+            Assert.AreEqual("Meshes applied 1 / 3 (2 skipped)", a.ImportProgress);
+            ApplyMesh(a, 71);
+            Assert.AreEqual("Meshes applied 2 / 3 (1 skipped)", a.ImportProgress);
+        }
+
+        [TestCase(false)]
+        [TestCase(true)]
+        public void InitialSyncPartialBatchOnlyRemovesItsUnboundAsset(bool claimed)
+        {
+            const System.Reflection.BindingFlags flags = System.Reflection.BindingFlags.Instance |
+                System.Reflection.BindingFlags.NonPublic;
+            var a = new LiveLinkApplier();
+            string prefix = "Partial" + System.Guid.NewGuid().ToString("N");
+            Apply(a, "{\"t\":\"sync\",\"objects\":3}");
+            foreach (int id in new[] { 71, 72, 73 }) MakeObject(a, id, prefix + id);
+            Apply(a, "{\"t\":\"sync_end\",\"baseMeshes\":3}");
+            ApplyMesh(a, 71);
+            var original = a.Objects[71].GetComponent<MeshFilter>().sharedMesh;
+            string guid = MeshGuid(original);
+            var frames = new List<LiveLinkMessage>();
+            foreach (int id in new[] { 72, 73 })
+                frames.Add(new LiveLinkMessage { Json = new Dictionary<string, object> {
+                    ["t"] = "mesh", ["id"] = (double)id, ["verts"] = 6.0 }, Bin = TwoSubmeshes() });
+            string path = MeshFolder + prefix + "72.asset";
+            string second = MeshFolder + prefix + "73.asset";
+            Assert.IsFalse(File.Exists(path) || File.Exists(second));
+            var external = new GameObject("Local mesh reference", typeof(MeshFilter)).GetComponent<MeshFilter>();
+            System.Action<int, Mesh> interrupt = (count, mesh) =>
+            {
+                Assert.AreEqual(1, count);
+                if (claimed)
+                    external.sharedMesh = mesh;
+                throw new IOException("Interrupted after first mesh");
+            };
+            var method = typeof(LiveLinkApplier).GetMethod("CreateInitialBatch", flags);
+            var error = Assert.Throws<System.Reflection.TargetInvocationException>(() =>
+                method.Invoke(a, new object[] { frames, interrupt }));
+            Assert.IsInstanceOf<IOException>(error.InnerException);
+            Assert.AreEqual("Interrupted after first mesh", error.InnerException.Message);
+            Assert.AreEqual(claimed, File.Exists(path));
+            Assert.AreEqual(claimed, File.Exists(path + ".meta"));
+            if (claimed) Assert.AreSame(external.sharedMesh, AssetDatabase.LoadMainAssetAtPath(path));
+            Assert.IsFalse(File.Exists(second) || File.Exists(second + ".meta"));
+            Assert.AreEqual(guid, MeshGuid(original));
+            Assert.AreSame(original, a.Objects[71].GetComponent<MeshFilter>().sharedMesh);
+            Assert.IsNull(a.Objects[72].GetComponent<MeshFilter>().sharedMesh);
+            Assert.IsNull(a.Objects[73].GetComponent<MeshFilter>().sharedMesh);
+            Assert.AreEqual("Applying meshes 1 / 3", a.ImportProgress);
+            // A retry must be able to import immediately with the original name.
+            if (!claimed)
+            {
+                ApplyMesh(a, 72);
+                Assert.AreEqual(path, AssetDatabase.GetAssetPath(a.Objects[72].GetComponent<MeshFilter>().sharedMesh));
+            }
+        }
+
+        [Test]
+        public void InitialSyncBatchVerifiesAndReusesEachAssetGuid()
+        {
+            const System.Reflection.BindingFlags flags = System.Reflection.BindingFlags.Instance |
+                System.Reflection.BindingFlags.NonPublic;
+            var a = new LiveLinkApplier();
+            string prefix = "Test" + System.Guid.NewGuid().ToString("N");
+            Apply(a, "{\"t\":\"sync\",\"objects\":3}");
+            foreach (int id in new[] { 71, 72, 73 }) MakeObject(a, id, prefix + id);
+            Apply(a, "{\"t\":\"sync_end\",\"baseMeshes\":3}");
+            ApplyMesh(a, 71); // Creates the folder through the ordinary path.
+            var frames = new List<LiveLinkMessage>();
+            foreach (int id in new[] { 72, 73 })
+                frames.Add(new LiveLinkMessage { Json = new Dictionary<string, object> {
+                    ["t"] = "mesh", ["id"] = (double)id, ["verts"] = 6.0 }, Bin = TwoSubmeshes() });
+            var type = typeof(LiveLinkApplier);
+            foreach (var frame in frames)
+                Assert.IsTrue((bool)type.GetMethod("CanBatchBase", flags).Invoke(a, new object[] { frame }));
+            type.GetMethod("ApplyInitialBatch", flags).Invoke(a, new object[] { frames });
+            a.FlushMeshAssets();
+            Assert.AreEqual("Meshes applied 3 / 3", a.ImportProgress);
+            var guids = new List<string>();
+            foreach (int id in new[] { 72, 73 })
+            {
+                var mesh = a.Objects[id].GetComponent<MeshFilter>().sharedMesh;
+                var guid = MeshGuid(mesh);
+                Assert.IsNotEmpty(guid);
+                Assert.AreSame(mesh, AssetDatabase.LoadMainAssetAtPath(AssetDatabase.GUIDToAssetPath(guid)));
+                Assert.AreEqual(prefix + id, mesh.name);
+                guids.Add(guid);
+                ApplyMesh(a, id);
+                Assert.AreEqual(guid, MeshGuid(a.Objects[id].GetComponent<MeshFilter>().sharedMesh));
+            }
+            Assert.AreNotEqual(guids[0], guids[1]);
+        }
+
+        [Test]
+        public void InitialSyncCountsAppliedMeshesOnceAcrossSnapshotBoundaries()
+        {
+            var a = new LiveLinkApplier();
+            Assert.AreEqual("", a.ImportProgress);
+            Apply(a, "{\"t\":\"sync\",\"objects\":3}");
+            MakeObject(a, 71, "Frame");
+            MakeObject(a, 72, "Door");
+            Apply(a, "{\"t\":\"object\",\"id\":73,\"kind\":\"empty\"}");
+            Assert.AreEqual("Registering objects 3 / 3", a.ImportProgress);
+            ApplyMesh(a, 71);
+            Apply(a, "{\"t\":\"sync_end\",\"baseMeshes\":2}");
+            Assert.AreEqual("Applying meshes 1 / 2", a.ImportProgress);
+            ApplyMesh(a, 71);
+            ApplyMesh(a, 71, 1);
+            ApplyMesh(a, 99);
+            Assert.AreEqual("Applying meshes 1 / 2", a.ImportProgress);
+            ApplyMesh(a, 72);
+            StringAssert.StartsWith("Meshes applied 2 / 2", a.ImportProgress);
+            a.FlushMeshAssets();
+            Assert.AreEqual("Meshes applied 2 / 2", a.ImportProgress);
+
+            // A new snapshot must count fresh deliveries, even with the same owners.
+            var old = a.Objects[71].GetComponent<MeshFilter>().sharedMesh;
+            Apply(a, "{\"t\":\"sync\",\"objects\":1}");
+            MakeObject(a, 71, "Frame");
+            Apply(a, "{\"t\":\"sync_end\",\"baseMeshes\":1}");
+            Assert.AreEqual("Applying meshes 0 / 1", a.ImportProgress);
+            ApplyMesh(a, 72);
+            Assert.AreEqual("Applying meshes 0 / 1", a.ImportProgress);
+            ApplyMesh(a, 71);
+            Assert.AreSame(old, a.Objects[71].GetComponent<MeshFilter>().sharedMesh);
+            Apply(a, "{\"t\":\"delete\",\"id\":71}");
+            ApplyMesh(a, 71);
+            Assert.AreEqual("Meshes applied 0", a.ImportProgress);
+        }
+
+        [Test]
+        public void InitialSyncHandlesLegacyCountsAndRejectsImpossibleTotals()
+        {
+            var a = new LiveLinkApplier();
+            Apply(a, "{\"t\":\"sync\",\"objects\":1}");
+            MakeObject(a, 71, "Frame");
+            Apply(a, "{\"t\":\"sync_end\"}");
+            ApplyMesh(a, 71);
+            a.FlushMeshAssets();
+            Assert.AreEqual("Meshes applied 1", a.ImportProgress);
+            Apply(a, "{\"t\":\"sync\",\"objects\":1}");
+            MakeObject(a, 71, "Frame");
+            foreach (string invalid in new[] { "-1", "0.5", "2", "false" })
+                Assert.Throws<System.FormatException>(() =>
+                    Apply(a, "{\"t\":\"sync_end\",\"baseMeshes\":" + invalid + "}"));
+            Assert.AreEqual("Registering objects 1 / 1", a.ImportProgress);
+        }
+
+        [Test]
+        public void InitialSyncYieldsBetweenPendingWritesAndFlushesOnSave()
+        {
+            const System.Reflection.BindingFlags flags = System.Reflection.BindingFlags.Instance |
+                System.Reflection.BindingFlags.NonPublic;
+            var type = typeof(LiveLinkApplier);
+            var budget = typeof(LiveLinkClient).GetMethod("ImportBudget", System.Reflection.BindingFlags.Static |
+                System.Reflection.BindingFlags.NonPublic);
+            double Budget(bool editing, bool busy) => (double)budget.Invoke(null, new object[] { editing, busy });
+            Assert.Less(Budget(true, false), Budget(false, true));
+            Assert.Less(Budget(false, true), Budget(false, false));
+            var a = new LiveLinkApplier();
+            Apply(a, "{\"t\":\"sync\",\"objects\":2}");
+            MakeObject(a, 71, "Frame");
+            MakeObject(a, 72, "Door");
+            Apply(a, "{\"t\":\"sync_end\",\"baseMeshes\":2}");
+            ApplyMesh(a, 71);
+            ApplyMesh(a, 72);
+            a.FlushMeshAssets();
+            var pending = (Dictionary<Mesh, double>)type.GetField("meshStale", flags).GetValue(a);
+            foreach (var go in a.Objects.Values)
+                pending.Add(go.GetComponent<MeshFilter>().sharedMesh, -1);
+            var tick = type.GetMethod("SettleInitial", flags);
+            void Tick() => tick.Invoke(a, new object[] { new System.Func<bool>(() => true) });
+            StringAssert.Contains("Finishing colliders and assets", a.ImportProgress);
+            Tick();
+            Assert.AreEqual(1, pending.Count);
+            StringAssert.Contains("Finishing colliders and assets", a.ImportProgress);
+            a.FlushMeshAssets();
+            Assert.AreEqual(0, pending.Count);
+            Tick();
+            Assert.IsFalse((bool)type.GetProperty("InitialImport", flags).GetValue(a));
+            Assert.AreEqual("Meshes applied 2 / 2", a.ImportProgress);
+            Apply(a, "{\"t\":\"sync\",\"objects\":0}");
+            Assert.IsFalse((bool)type.GetProperty("InitialImport", flags).GetValue(a));
         }
 
         static void ApplyMesh(LiveLinkApplier applier, int id, int level = 0)
@@ -1645,6 +2137,18 @@ namespace Blendity.LiveLink.Tests
 
         static object Member(object o, string name) { return o.GetType().GetField(name).GetValue(o); }
 
+        static void CheckReplaySdk(System.Type avatar, System.Type world, System.Type bone, System.Type pipeline)
+        {
+            var args = System.Environment.GetCommandLineArgs();
+            int index = System.Array.IndexOf(args, "-blendityReplaySdk");
+            if (index < 0) return; // Manual and real SDK runs discover installed types.
+            string expected = args[index + 1];
+            Assert.AreEqual(expected == "avatar", avatar != null);
+            Assert.AreEqual(expected == "avatar", bone != null);
+            Assert.AreEqual(expected == "world", world != null);
+            Assert.AreEqual(expected != "none", pipeline != null);
+        }
+
         static void CheckAvatar(GameObject rigGo, System.Type descType)
         {
             Assert.NotNull(rigGo.transform.parent, "the rig under the avatar's root");
@@ -1668,16 +2172,103 @@ namespace Blendity.LiveLink.Tests
             Assert.AreEqual("LeftEye", ((Transform)Member(eyes, "leftEye")).name);
             Assert.AreEqual(face.sharedMesh.GetBlendShapeIndex("vrc.blink_left"), ((int[])Member(eyes, "eyelidsBlendshapes"))[0]);
             var pbType = LiveLinkApplier.FindType(LiveLinkApplier.PhysBoneType);
-            var holder = rigGo.transform.Find(LiveLinkApplier.PhysBonesName);
-            Assert.NotNull(holder);
-            var pb = holder.GetComponent(pbType);
+            // Explicit PhysBones belong to their selected object, with no generated holder.
+            Assert.AreEqual(1, rigGo.GetComponents(pbType).Length);
+            var pb = rigGo.GetComponent(pbType);
             Assert.AreEqual("Lower", ((Transform)Member(pb, "rootTransform")).name);
             Assert.That((float)Member(pb, "pull"), Is.EqualTo(0.4f).Within(1e-5f));
             Debug.Log("Blendity Live Link: VRChat's Avatar Descriptor and PhysBone set (the SDK's stand-ins)");
         }
 
+        static void AssertManualSdkSetup(LiveLinkApplier a, int id, System.Type descriptor, System.Type pipeline,
+                                         System.Type bone, float expectedPull)
+        {
+            var target = a.Objects[id];
+            if (descriptor != null)
+            {
+                Assert.AreEqual(1, target.GetComponents(descriptor).Length);
+                var manual = target.GetComponent(descriptor);
+                if (id == 8)
+                    Assert.AreEqual(Vector3.up, Member(manual, "ViewPosition"));
+                else
+                    Assert.AreEqual(a.Objects[11].transform, ((Transform[])Member(manual, "spawns"))[0]);
+            }
+            Assert.IsNull(target.GetComponent<Animator>());
+            if (pipeline != null)
+            {
+                Assert.AreEqual(1, target.GetComponents(pipeline).Length);
+                Assert.AreEqual("user-upload", Member(target.GetComponent(pipeline), "blueprintId"));
+            }
+            if (bone == null) return;
+            var bones = a.Objects[9].GetComponents(bone);
+            Assert.AreEqual(2, bones.Length);
+            var user = bones.Single(x => !((Behaviour)x).enabled);
+            var linked = bones.Single(x => ((Behaviour)x).enabled);
+            Assert.AreEqual(0.9f, Member(user, "pull"));
+            Assert.AreEqual(expectedPull, Member(linked, "pull"));
+            Assert.AreEqual(a.Objects[11].transform, Member(linked, "rootTransform"));
+        }
+
         [Test]
-        public void RecordedSessionLeavesTheScene()
+        public void ExplicitRequestsPreserveManualSdkComponentsOnTheSameObject()
+        {
+            var a = new LiveLinkApplier();
+            var world = LiveLinkApplier.FindType(LiveLinkApplier.SceneDescriptorType);
+            var descriptor = world ?? LiveLinkApplier.FindType(LiveLinkApplier.AvatarDescriptorType);
+            var pipeline = LiveLinkApplier.FindType(LiveLinkApplier.PipelineManagerType);
+            var bone = world == null ? LiveLinkApplier.FindType(LiveLinkApplier.PhysBoneType) : null;
+            int id = world == null ? 8 : 7;
+            MakeObject(a, id, "Manual SDK setup");
+            MakeObject(a, 9, "Rig");
+            MakeObject(a, 11, "Lower");
+            var target = a.Objects[id];
+            if (descriptor != null)
+            {
+                var manual = target.AddComponent(descriptor);
+                if (world == null)
+                    descriptor.GetField("ViewPosition").SetValue(manual, Vector3.up);
+                else
+                    descriptor.GetField("spawns").SetValue(manual, new[] { a.Objects[11].transform });
+            }
+            if (pipeline != null)
+            {
+                var manager = target.GetComponent(pipeline) ?? target.AddComponent(pipeline);
+                pipeline.GetField("blueprintId").SetValue(manager, "user-upload");
+            }
+            if (bone != null)
+            {
+                var manual = a.Objects[9].AddComponent(bone);
+                ((Behaviour)manual).enabled = false;
+                bone.GetField("pull").SetValue(manual, 0.9f);
+            }
+            var pkg = UnityEditor.PackageManager.PackageInfo.FindForAssembly(typeof(LiveLinkApplier).Assembly);
+            var path = Path.Combine(pkg.resolvedPath, "..", "SdkCheck", world == null ? "ExplicitAvatar.json" : "ExplicitWorld.json");
+            var frames = ((List<object>)MiniJson.Parse(File.ReadAllText(path))).Cast<Dictionary<string, object>>().ToArray();
+            var settings = frames[0].GetList("components").Cast<Dictionary<string, object>>();
+            settings.Single(x => x.GetString("kind") == "pipeline")["blueprintId"] = "requested-upload";
+            foreach (var frame in frames)
+            {
+                a.Apply(new LiveLinkMessage { Json = frame });
+                a.Apply(new LiveLinkMessage { Json = frame });
+            }
+            AssertManualSdkSetup(a, id, descriptor, pipeline, bone, 0.4f);
+            var before = a.Objects[9].GetComponents<Component>();
+            a = new LiveLinkApplier();
+            foreach (var frame in frames)
+                a.Apply(new LiveLinkMessage { Json = frame });
+            CollectionAssert.AreEqual(before, a.Objects[9].GetComponents<Component>());
+            AssertManualSdkSetup(a, id, descriptor, pipeline, bone, 0.4f);
+            SaveAndReopen();
+            a = new LiveLinkApplier();
+            if (bone != null)
+                ((Dictionary<string, object>)frames[1].GetList("components")[0])["pull"] = 0.6;
+            foreach (var frame in frames)
+                a.Apply(new LiveLinkMessage { Json = frame });
+            AssertManualSdkSetup(a, id, descriptor, pipeline, bone, 0.6f);
+        }
+
+        [UnityTest]
+        public IEnumerator RecordedSessionLeavesTheScene()
         {
             string path = FixturePath();
             if (!File.Exists(path))
@@ -1778,31 +2369,67 @@ namespace Blendity.LiveLink.Tests
             Assert.NotNull(crateBox);
             Assert.That(Vector3.Distance(crateBox.center, new Vector3(0.1f, 0, 0)), Is.LessThan(1e-5f));
             Assert.That(Vector3.Distance(crateBox.size, new Vector3(1, 2, 1)), Is.LessThan(1e-5f));
-            // Round 381: the Box static (Contribute GI); with VRChat's SDK here (the test project's stand-ins), the rig's
-            // Avatar Descriptor - the view between its eyes, lip sync on the Face's 15 visemes, eye look with the blink -
-            // and a PhysBone for Lower's chain; without it, none of VRChat's.
             Assert.IsTrue(GameObjectUtility.GetStaticEditorFlags(box).HasFlag(StaticEditorFlags.ContributeGI));
             var rigGo = GameObject.Find("Rig");
+            var avatar = rigGo.transform.parent.gameObject;
             var descType = LiveLinkApplier.FindType(LiveLinkApplier.AvatarDescriptorType);
-            if (descType == null)  // (round 396: a world project has VRChat's PhysBone too - worlds use them - so only the descriptor's absence is checked)
-            {
-                Assert.IsNull(rigGo.transform.parent.GetComponent<Animator>());
-                if (LiveLinkApplier.FindType(LiveLinkApplier.PhysBoneType) == null)
-                    Assert.IsNull(rigGo.transform.Find(LiveLinkApplier.PhysBonesName));
-                Debug.Log("Blendity Live Link: no VRChat avatar SDK in this project - no Avatar Descriptor set");
-            }
-            else
-                CheckAvatar(rigGo, descType);
             var sceneType = LiveLinkApplier.FindType(LiveLinkApplier.SceneDescriptorType);
-            if (sceneType != null)  // (a world project: one Scene Descriptor, however many syncs)
+            var boneType = LiveLinkApplier.FindType(LiveLinkApplier.PhysBoneType);
+            var pipeline = LiveLinkApplier.FindType(LiveLinkApplier.PipelineManagerType);
+            CheckReplaySdk(descType, sceneType, boneType, pipeline);
+            var linked = GameObject.Find(LiveLinkApplier.RootName);
+            Assert.IsNull(avatar.GetComponent<Animator>());
+            Assert.IsNull(rigGo.transform.Find(LiveLinkApplier.PhysBonesName));
+            foreach (var type in new[] { descType, sceneType, boneType, pipeline })
+                if (type != null)
+                    Assert.IsEmpty(linked.GetComponentsInChildren(type, true), "Ordinary sync created " + type);
+
+            // Replay explicit native components twice. A missing SDK must also tolerate these frames.
+            var pkg = UnityEditor.PackageManager.PackageInfo.FindForAssembly(typeof(LiveLinkApplier).Assembly);
+            string fixture = sceneType != null ? "ExplicitWorld.json" : "ExplicitAvatar.json";
+            var frames = (List<object>)MiniJson.Parse(File.ReadAllText(Path.Combine(pkg.resolvedPath, "..", "SdkCheck", fixture)));
+            var target = sceneType != null ? box : avatar;
+            // The SDK itself can add dependencies. In stand-in projects isolate what the bridge adds.
+            Component userPipeline = null;
+            if (System.Array.IndexOf(System.Environment.GetCommandLineArgs(), "-blendityReplaySdk") >= 0)
             {
-                var scenes = Object.FindObjectsByType(sceneType, FindObjectsInactive.Include, FindObjectsSortMode.None);
-                Assert.AreEqual(1, scenes.Length);
-                var pipeline = LiveLinkApplier.FindType(LiveLinkApplier.PipelineManagerType);
-                if (pipeline != null)  // (round 396: beside it, as the SDK's builder requires)
-                    Assert.NotNull(((Component)scenes[0]).GetComponent(pipeline));
-                Debug.Log("Blendity Live Link: VRChat's Scene Descriptor set (the world SDK's stand-in)");
+                var descriptor = new Dictionary<string, object>((Dictionary<string, object>)frames[0]);
+                descriptor["components"] = new List<object> { descriptor.GetList("components")[0] };
+                a.Apply(new LiveLinkMessage { Json = descriptor });
+                if (pipeline != null)
+                {
+                    Assert.IsNull(target.GetComponent(pipeline));
+                    userPipeline = target.AddComponent(pipeline);
+                    pipeline.GetField("blueprintId").SetValue(userPipeline, "user-upload");
+                }
             }
+            foreach (var item in frames)
+            {
+                var frame = new LiveLinkMessage { Json = (Dictionary<string, object>)item };
+                a.Apply(frame);
+                a.Apply(frame);
+            }
+            if (sceneType != null)
+            {
+                Assert.AreEqual(1, linked.GetComponentsInChildren(sceneType, true).Length);
+                Assert.AreEqual(box.transform, ((Transform[])Member(box.GetComponent(sceneType), "spawns"))[0]);
+            }
+            else if (descType != null)
+                CheckAvatar(rigGo, descType);
+            else
+                Assert.IsNull(avatar.GetComponent<Animator>());
+            if (pipeline != null)
+                Assert.AreEqual(1, target.GetComponents(pipeline).Length);
+            var selected = new[] { descType, sceneType, boneType, pipeline }.Where(t => t != null)
+                .SelectMany(t => linked.GetComponentsInChildren(t, true)).ToArray();
+            a.Apply(new LiveLinkMessage { Json = new Dictionary<string, object>
+                { { "t", "vrccomponents" }, { "id", ((Dictionary<string, object>)frames[0])["id"] }, { "none", true } } });
+            // Keep a separate engine-authored component and an artist edit across a full reconnect.
+            var manual = boneType != null ? box.AddComponent(boneType) : null;
+            if (manual != null)
+                ((Behaviour)manual).enabled = false;
+            if (descType != null && sceneType == null)
+                descType.GetField("ViewPosition").SetValue(avatar.GetComponent(descType), Vector3.up);
             // Round 379: the rig's "Wave" an AnimationClip asset; sampled at frame 30 it poses Upper as Blendity did last.
             var rig = GameObject.Find("Rig");
             var upper = GameObject.Find("Upper").transform;
@@ -1837,6 +2464,24 @@ namespace Blendity.LiveLink.Tests
                 again.Apply(m);
             }
             again.FlushMeshAssets();
+            foreach (var component in selected)
+                Assert.IsTrue(component != null, "A selected VRChat component was replaced on reconnect.");
+            if (pipeline != null)
+                Assert.AreEqual(1, linked.GetComponentsInChildren(pipeline, true).Length);
+            if (sceneType != null)
+                Assert.AreEqual(1, linked.GetComponentsInChildren(sceneType, true).Length);
+            if (!ReferenceEquals(userPipeline, null))
+            {
+                Assert.IsTrue(userPipeline != null);
+                Assert.AreEqual("user-upload", Member(userPipeline, "blueprintId"));
+            }
+            if (boneType != null)
+            {
+                Assert.IsTrue(manual != null);
+                Assert.IsFalse(((Behaviour)manual).enabled);
+            }
+            if (descType != null && sceneType == null)
+                Assert.AreEqual(Vector3.up, Member(avatar.GetComponent(descType), "ViewPosition"));
             Assert.AreEqual(boxGuid, MeshGuid(box.GetComponent<MeshFilter>().sharedMesh));
             Assert.AreEqual(armGuid, MeshGuid(arm.sharedMesh));
             CollectionAssert.AreEqual(crateGuids, LodMeshGuids(crate));
@@ -1865,7 +2510,11 @@ namespace Blendity.LiveLink.Tests
             Assert.That(color.postExposure.value, Is.EqualTo(0.5f).Within(1e-5f));
             Debug.Log("Blendity Live Link: the URP Volume checked (Bloom, exposure)");
 #endif
+            // UdonSharp defers setup of the backing behaviour until delayCall.
+            // Let it finish while its target still exists, including after reload.
+            yield return null;
             SaveAndReopen();
+            yield return null;
             var savedBox = GameObject.Find("Box").GetComponent<MeshFilter>().sharedMesh;
             Assert.AreEqual(boxGuid, MeshGuid(savedBox));
             CollectionAssert.AreEqual(boxVertices, savedBox.vertices);
@@ -1891,6 +2540,260 @@ namespace Blendity.LiveLink.Tests
             Assert.IsNull(armObject.GetComponent<MeshFilter>());
             Assert.AreEqual(armGuid, MeshGuid(armObject.GetComponent<SkinnedMeshRenderer>().sharedMesh));
             reopened.FlushMeshAssets();
+        }
+
+        [Test]
+        public void NewMeshRegistrationsReuseSlotsAndRecheckChangedCatalogRows()
+        {
+            const System.Reflection.BindingFlags flags =
+                System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic;
+            var a = new LiveLinkApplier();
+            var type = typeof(LiveLinkApplier);
+            var rowType = type.GetNestedType("NativeMesh", System.Reflection.BindingFlags.NonPublic);
+            var register = type.GetMethod("RegisterMesh", flags);
+            var lookup = type.GetField("registration", flags);
+            string journal = "Blendity.Test." + System.Guid.NewGuid().ToString("N") + ".";
+            string index = journal + "nativeMeshes";
+            string intentKey = journal + "meshReplacement";
+            type.GetField("journal", flags).SetValue(a, journal);
+            var assets = new List<string>();
+            var keys = new List<string>();
+            string Register(long owner, int level, bool reject = false, System.Action<string> observe = null)
+            {
+                string stem = System.Guid.NewGuid().ToString("N");
+                string path = MeshFolder + stem + ".asset";
+                AssetDatabase.CreateAsset(new Mesh { name = stem }, path);
+                assets.Add(path);
+                string guid = AssetDatabase.AssetPathToGUID(path);
+                string key = journal + "mesh." + guid;
+                keys.Add(key);
+                var row = System.Activator.CreateInstance(rowType, true);
+                rowType.GetField("owner").SetValue(row, owner);
+                rowType.GetField("level").SetValue(row, level);
+                rowType.GetField("scope").SetValue(row, journal);
+                rowType.GetField("token").SetValue(row, stem);
+                rowType.GetField("fileStem").SetValue(row, stem);
+                if (observe != null)
+                {
+                    var entry = type.GetMethod("RegisterMeshEntry", flags);
+                    var error = Assert.Throws<System.Reflection.TargetInvocationException>(
+                        () => entry.Invoke(a, new object[] { row, guid, observe }));
+                    Assert.IsInstanceOf<IOException>(error.InnerException);
+                    Assert.IsNull(lookup.GetValue(a));
+                    Assert.IsFalse(EditorPrefs.HasKey(key));
+                }
+                else if (!reject) register.Invoke(a, new object[] { row, guid });
+                else
+                {
+                    var error = Assert.Throws<System.Reflection.TargetInvocationException>(
+                        () => register.Invoke(a, new object[] { row, guid }));
+                    Assert.IsInstanceOf<IOException>(error.InnerException);
+                    Assert.IsNull(lookup.GetValue(a));
+                    Assert.IsFalse(EditorPrefs.HasKey(key));
+                }
+                return key;
+            }
+
+            try
+            {
+                var ensure = type.GetMethod("EnsureAssetFolder",
+                    System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic);
+                ensure.Invoke(null, new object[] { "Assets", "Blendity Live Link" });
+                ensure.Invoke(null, new object[] { "Assets/Blendity Live Link", "Meshes" });
+                string first = Register(1, 0);
+                var cached = lookup.GetValue(a);
+                Assert.NotNull(cached);
+                string other = Register(1, 1);
+                Assert.AreSame(cached, lookup.GetValue(a));
+                string untouched = EditorPrefs.GetString(other);
+                string original = EditorPrefs.GetString(first);
+                EditorPrefs.SetString(first, original.Replace("\"owner\":1", "\"owner\":2"));
+                Register(2, 0);
+                StringAssert.Contains("\"superseded\":true", EditorPrefs.GetString(first));
+                StringAssert.Contains("\"owner\":2", EditorPrefs.GetString(first));
+                Assert.AreEqual(untouched, EditorPrefs.GetString(other));
+                EditorPrefs.SetString(other, untouched.Replace("\"owner\":1", "\"owner\":2")
+                    .Replace("\"level\":1", "\"level\":0"));
+                Register(2, 0, true);
+                EditorPrefs.SetString(other, untouched);
+                Register(1, 0);
+                string valid = EditorPrefs.GetString(index);
+                EditorPrefs.SetString(index, valid.Split(',')[0]);
+                Register(3, 0, true);
+                EditorPrefs.SetString(index, valid + "," + valid.Split(',')[0]);
+                Register(3, 0, true);
+                EditorPrefs.SetString(index, valid);
+                Register(3, 0);
+                EditorPrefs.DeleteKey(other);
+                Register(1, 1, true);
+                EditorPrefs.SetString(other, untouched);
+                Register(4, 0);
+                Assert.AreEqual(untouched, EditorPrefs.GetString(other));
+                cached = lookup.GetValue(a);
+                type.GetMethod("InvalidateCatalog", flags).Invoke(a, null);
+                Assert.IsNull(lookup.GetValue(a));
+                Register(5, 0);
+                Assert.AreNotSame(cached, lookup.GetValue(a));
+
+                // A new socket or pairing must start with a fresh inventory even
+                // when the stored GUID list and the owner/level slots match.
+                var receiver = type.GetField("receiver", flags).GetValue(a);
+                cached = lookup.GetValue(a);
+                receiver.GetType().GetField("Session").SetValue(receiver, "next-session");
+                Register(6, 0);
+                Assert.AreNotSame(cached, lookup.GetValue(a));
+                cached = lookup.GetValue(a);
+                var scope = type.GetField("scope", flags);
+                scope.SetValue(a, System.Activator.CreateInstance(scope.FieldType, "project/branch/scene", receiver));
+                Register(7, 0);
+                Assert.AreNotSame(cached, lookup.GetValue(a));
+
+                // Simulate an interrupted append followed by a reconnect. The
+                // existing row must block a duplicate GUID before supersession.
+                valid = EditorPrefs.GetString(index);
+                string pending = Register(8, 0);
+                string pendingJson = EditorPrefs.GetString(pending);
+                var row = JsonUtility.FromJson(pendingJson, rowType);
+                string guid = (string)rowType.GetField("guid").GetValue(row);
+                EditorPrefs.SetString(index, valid);
+                type.GetMethod("InvalidateCatalog", flags).Invoke(a, null);
+                Register(9, 0);
+                string beforeRetry = EditorPrefs.GetString(index);
+                var failure = Assert.Throws<System.Reflection.TargetInvocationException>(
+                    () => register.Invoke(a, new object[] { row, guid }));
+                Assert.IsInstanceOf<IOException>(failure.InnerException);
+                Assert.IsNull(lookup.GetValue(a));
+                Assert.AreEqual(beforeRetry, EditorPrefs.GetString(index));
+                Assert.AreEqual(pendingJson, EditorPrefs.GetString(pending));
+                Assert.AreEqual(untouched, EditorPrefs.GetString(other));
+                Register(8, 0);
+                Assert.AreEqual(pendingJson, EditorPrefs.GetString(pending));
+
+                // An invalid digest in the target slot must block replacement
+                // even when the index is intact and the slot was just validated.
+                valid = EditorPrefs.GetString(index);
+                var target = type.GetMethod("ReadMesh", flags).Invoke(a, new object[] { valid.Split(',').Last() });
+                Assert.IsNull(lookup.GetValue(a), "A standalone ownership read ends the registration run.");
+                rowType.GetField("data").SetValue(target, "invalid");
+                string targetKey = journal + "mesh." + valid.Split(',').Last();
+                string savedTarget = EditorPrefs.GetString(targetKey);
+                string corrupt = JsonUtility.ToJson(target);
+                EditorPrefs.SetString(targetKey, corrupt);
+                Register(8, 0, true);
+                Assert.AreEqual(corrupt, EditorPrefs.GetString(targetKey));
+                Assert.AreEqual(valid, EditorPrefs.GetString(index));
+                EditorPrefs.SetString(targetKey, savedTarget);
+                EditorPrefs.SetString(index, valid + ",invalid");
+                Register(8, 0, true);
+                Assert.AreEqual(savedTarget, EditorPrefs.GetString(targetKey));
+                EditorPrefs.SetString(index, valid);
+                Register(8, 0);
+                StringAssert.Contains("\"superseded\":true", EditorPrefs.GetString(targetKey));
+                Assert.AreEqual(untouched, EditorPrefs.GetString(other));
+
+                // Fail after each persisted write, including publication of
+                // the index. A fresh receiver must still see the original slot.
+                valid = EditorPrefs.GetString(index);
+                string predecessor = keys.Last();
+                string before = EditorPrefs.GetString(predecessor) + " ";
+                EditorPrefs.SetString(predecessor, before);
+                IList Reopen()
+                {
+                    var reopened = new LiveLinkApplier();
+                    type.GetField("journal", flags).SetValue(reopened, journal);
+                    return (IList)type.GetMethod("NativeInventory", flags).Invoke(reopened, null);
+                }
+                string ActiveKey(IList inventory)
+                {
+                    var active = inventory.Cast<object>().Single(x =>
+                        (long)rowType.GetField("owner").GetValue(x) == 8 &&
+                        !(bool)rowType.GetField("superseded").GetValue(x));
+                    return journal + "mesh." + rowType.GetField("guid").GetValue(active);
+                }
+                for (int stage = 1; stage <= 3; ++stage)
+                {
+                    int writes = 0;
+                    string intent = null, savedOld = null, savedNew = null, savedIndex = null;
+                    Register(8, 0, observe: key =>
+                    {
+                        if (++writes != stage) return;
+                        intent = EditorPrefs.GetString(intentKey);
+                        savedOld = EditorPrefs.GetString(predecessor);
+                        savedNew = EditorPrefs.GetString(keys.Last());
+                        savedIndex = EditorPrefs.GetString(index);
+                        throw new IOException("Interrupted mesh registration.");
+                    });
+                    Assert.AreEqual(stage, writes);
+                    Assert.AreEqual(valid, EditorPrefs.GetString(index));
+                    Assert.AreEqual(before, EditorPrefs.GetString(predecessor));
+                    Assert.AreEqual(untouched, EditorPrefs.GetString(other));
+                    Assert.IsFalse(EditorPrefs.HasKey(intentKey));
+                    Assert.AreEqual(predecessor, ActiveKey(Reopen()));
+
+                    // Recreate the persisted state before catch ran. The index
+                    // is the publication point for a receiver after a restart.
+                    Assert.IsNotEmpty(intent);
+                    string successor = keys.Last();
+                    EditorPrefs.SetString(intentKey, intent);
+                    EditorPrefs.SetString(predecessor, savedOld);
+                    if (stage >= 2) EditorPrefs.SetString(successor, savedNew);
+                    EditorPrefs.SetString(index, savedIndex);
+                    if (stage == 2)
+                    {
+                        EditorPrefs.SetString(successor, savedNew + " ");
+                        Assert.Throws<System.Reflection.TargetInvocationException>(() => Reopen());
+                        Assert.AreEqual(savedNew + " ", EditorPrefs.GetString(successor));
+                        Assert.AreEqual(savedOld, EditorPrefs.GetString(predecessor));
+                        EditorPrefs.SetString(successor, savedNew);
+                        EditorPrefs.SetString(index, valid + ",foreign");
+                        Assert.Throws<System.Reflection.TargetInvocationException>(() => Reopen());
+                        Assert.AreEqual(valid + ",foreign", EditorPrefs.GetString(index));
+                        Assert.AreEqual(savedNew, EditorPrefs.GetString(successor));
+                        Assert.AreEqual(savedOld, EditorPrefs.GetString(predecessor));
+                        EditorPrefs.SetString(index, valid);
+                    }
+                    Assert.AreEqual(stage == 3 ? successor : predecessor, ActiveKey(Reopen()));
+                    Assert.IsFalse(EditorPrefs.HasKey(intentKey));
+                    Assert.AreEqual(stage == 3 ? savedIndex : valid, EditorPrefs.GetString(index));
+                    Assert.AreEqual(stage == 3 ? savedOld : before, EditorPrefs.GetString(predecessor));
+                    Assert.AreEqual(stage == 3, EditorPrefs.HasKey(successor));
+                    Assert.AreEqual(untouched, EditorPrefs.GetString(other));
+                    if (stage == 3)
+                    {
+                        Assert.AreEqual(savedNew, EditorPrefs.GetString(successor));
+                        EditorPrefs.SetString(index, valid);
+                        EditorPrefs.SetString(predecessor, before);
+                        EditorPrefs.DeleteKey(successor);
+                    }
+                }
+
+                // A concurrent edit to the predecessor must survive rollback.
+                string foreign = before.Replace("\"pinned\":false", "\"pinned\":true");
+                Assert.AreNotEqual(before, foreign);
+                Register(8, 0, observe: key =>
+                {
+                    if (key != predecessor) return;
+                    EditorPrefs.SetString(key, foreign);
+                    throw new IOException("Concurrent mesh edit.");
+                });
+                Assert.AreEqual(foreign, EditorPrefs.GetString(predecessor));
+                Assert.AreEqual(valid, EditorPrefs.GetString(index));
+                Assert.AreEqual(untouched, EditorPrefs.GetString(other));
+                string conflict = EditorPrefs.GetString(intentKey);
+                Assert.IsNotEmpty(conflict);
+                var blocked = Assert.Throws<System.Reflection.TargetInvocationException>(() => Reopen());
+                Assert.IsInstanceOf<IOException>(blocked.InnerException);
+                Assert.AreEqual(conflict, EditorPrefs.GetString(intentKey));
+                Assert.AreEqual(foreign, EditorPrefs.GetString(predecessor));
+                Assert.AreEqual(valid, EditorPrefs.GetString(index));
+            }
+            finally
+            {
+                EditorPrefs.DeleteKey(intentKey);
+                EditorPrefs.DeleteKey(index);
+                foreach (string key in keys) EditorPrefs.DeleteKey(key);
+                foreach (string path in assets) AssetDatabase.DeleteAsset(path);
+            }
         }
     }
 }

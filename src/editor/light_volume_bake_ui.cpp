@@ -334,18 +334,31 @@ void Editor::load_reflection_probe_bakes(const std::string &dir) {
   if (fs::exists(path) && !bl::load_reflection_probe_bakes(path, reflection_probe_bakes_, err))
     Log::warn("Reflection probe bakes not loaded: %s", err.c_str()), reflection_probe_bakes_.clear();
   reflection_probe_bakes_changed();
+  const auto proofs = fs::join(dir, "ReflectionLinks.bin");
+  if (!reflection_probe_bakes_.empty() && fs::exists(proofs)) {
+    const uint64_t persistent = lighting_key(true, true);
+    linked_reflections_ = artist126::probes::restore_reflection_proofs(
+        proofs, *scene_, reflection_probe_bakes_, lightmap_scene_key(true), persistent);
+  }
   reflection_probe_bakes_dirty_ = false;  // (as on disk)
 }
 
 void Editor::save_reflection_probe_bakes(const std::string &dir) {
   const std::string path = fs::join(dir, "ReflectionProbes.bin");
+  const auto proofs = fs::join(dir, "ReflectionLinks.bin");
   std::string err;
   if (reflection_probe_bakes_.empty()) {
+    if (fs::exists(proofs)) fs::remove_file(proofs);
     if (fs::exists(path)) std::remove(path.c_str());
     return;
   }
   fs::make_dirs(dir);
-  if (!bl::save_reflection_probe_bakes(path, reflection_probe_bakes_, err)) Log::error("Could not save the reflection probe bakes: %s", err.c_str());
+  if (!bl::save_reflection_probe_bakes(path, reflection_probe_bakes_, err)) {
+    Log::error("Could not save the reflection probe bakes: %s", err.c_str());
+    return;
+  }
+  if (!artist126::probes::save_reflection_proofs(proofs, linked_reflections_))
+    Log::warn("Reflection captures require a new bake for Live Link after reopening.");
 }
 
 void Editor::save_light_volume_bakes(const std::string &dir) {
@@ -369,7 +382,7 @@ const LightVolumeFrame *Editor::light_volume_frame() {
   if (lv_shared_gen_ != lv_bake_gen_) {
     lv_shared_.clear();
     for (const auto &[id, sh] : light_volume_bakes_)
-      lv_shared_[id] = std::make_shared<const LightVolumeSH>(sh.unity_axes ? light_volume_from_unity(sh) : sh);  // (Unity's own bake read back: its X mirrored)
+      lv_shared_[id] = std::make_shared<const LightVolumeSH>(sh.unity_axes ? light_volume_from_unity(sh) : sh);
     lv_shared_gen_ = lv_bake_gen_;
   }
   lv_frame_.volumes.clear();

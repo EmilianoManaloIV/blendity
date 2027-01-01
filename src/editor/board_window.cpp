@@ -15,6 +15,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstring>
+#include <filesystem>
 
 namespace bl {
 
@@ -209,34 +210,31 @@ void Editor::board_trim_pictures() {
 /* ---- papers on the board (task 0305) ---- */
 
 namespace {
-constexpr int kPaperThumbHeight = 720;     // (a paper's picture on the board: its strokes as wide as on a pad this tall)
-constexpr double kPaperThumbEvery = 0.25;  // (the open paper being drawn on: its picture at most this often)
+constexpr int kPaperThumbHeight = 720;
 }  // namespace
 
-/* A paper's drawing as a board picture: the open paper from memory (made again when it changes, at most four times a
- * second), another from its file (made again when it is saved). Null when the file can't be read. */
+/* Board and Sequencer share the saved paper's picture. Reading it never opens an editing document. */
 std::shared_ptr<BoardPicture> Editor::board_paper_picture(const std::string &path, float *aspect) {
   const std::string abs = fs::normalize(resolve_asset_path(path));
-  const bool open = !paper_name_.empty() && abs == fs::normalize(paper_path(paper_name_));
-  const uint64_t key = open ? (1ull << 63) | paper_version_ : paper_saves_[to_lower(abs)];
-  PaperThumb &t = paper_thumbs_[abs];
-  const bool stale = t.key != key && !(open && t.pic && clock_now() - t.made_at < kPaperThumbEvery);
-  if (open && t.key != key && !stale) {  // (made on a frame soon: woken for it, not every frame - review 326)
-    const double wake = ui_.time + (kPaperThumbEvery - (clock_now() - t.made_at)) + 0.01;
-    ui_.next_wakeup = ui_.next_wakeup > 0 ? std::min(ui_.next_wakeup, wake) : wake;
+  // External edits can arrive within one second. Check the filesystem's full timestamp and size.
+  const auto file = std::filesystem::u8path(abs);
+  std::error_code ec;
+  const auto modified = std::filesystem::last_write_time(file, ec);
+  const auto size = ec ? 0 : std::filesystem::file_size(file, ec);
+  if (ec) {
+    paper_thumbs_.erase(abs);
+    return nullptr;
   }
-  if (stale) {
+  const uint64_t key = (uint64_t)modified.time_since_epoch().count() ^ ((uint64_t)size * 0x9e3779b97f4a7c15ull);
+  PaperThumb &t = paper_thumbs_[abs];
+  if (t.key != key) {
     t.key = key;
-    t.made_at = clock_now();
     t.pic.reset();
-    if (open) board_render_paper(paper_, paper_aspect_, draw_paper_, t);
-    else {
-      std::string text;
-      Sketch sk;
-      float a = 1.41421356f;
-      uint32_t color = 0xFFFFFFFF;
-      if (fs::read_file(abs, text) && load_paper_text(text, sk, a, color)) board_render_paper(sk, a, color | 0xFF000000u, t);
-    }
+    std::string text;
+    Sketch sk;
+    float a = 0;  // The legacy reader leaves the aspect untouched when the page record is missing.
+    uint32_t color = 0xFFFFFFFF;
+    if (fs::read_file(abs, text) && load_paper_text(text, sk, a, color) && a > 0) board_render_paper(sk, a, color | 0xFF000000u, t);
   }
   if (aspect) *aspect = t.aspect;
   return t.pic;
@@ -276,16 +274,13 @@ void Editor::board_render_paper(const Sketch &sk, float aspect, uint32_t color, 
   out.aspect = aspect;
 }
 
-/* A paper's file onto the board at `at` (a file from outside the project's papers is copied in first). */
+/* Reference the existing file in place, including papers elsewhere in the project. */
 bool Editor::board_add_paper(const std::string &path_or_name, Vec2 at) {
-  std::string abs = fs::extension(path_or_name) == ".paper" ? resolve_asset_path(path_or_name) : paper_path(path_or_name);
+  const std::string abs = fs::extension(path_or_name) == ".paper" ? resolve_asset_path(path_or_name) : paper_path(path_or_name);
   if (!fs::exists(abs)) {
     Log::warn("Board: no paper %s", path_or_name.c_str());
     return false;
   }
-  abs = paper_take_in(abs);
-  if (abs.empty()) return false;
-  if (paper_dirty_) paper_save();  // (its picture from what is drawn now)
   board_begin_change();
   BoardItem it;
   it.kind = BoardItem::Paper, it.id = board_.next_id++, it.path = make_asset_relative(abs), it.pos = at;
@@ -294,29 +289,6 @@ bool Editor::board_add_paper(const std::string &path_or_name, Vec2 at) {
   board_sel_ = {it.id};
   board_changed();
   return true;
-}
-
-/* A new paper, put on the board in the middle of the view (the Draw tab keeps drawing on the paper it had). */
-void Editor::board_new_paper_here() {
-  fs::make_dirs(paper_dir());
-  const std::string made = paper_path(paper_free_name("Paper"));  // (written here: the paper being drawn on stays open, its history kept)
-  Sketch blank;
-  blank.follow_camera = false;
-  if (!fs::write_file(made, save_paper_text(blank, 1.41421356f, 0xFFFFFFFFu))) return Log::warn("Board: can't write %s", made.c_str());
-  project_listed_ = -100;
-  board_add_paper(made, board_from_screen(board_middle()));
-}
-
-/* A paper double-clicked on the board: drawn on in the Draw tab, its source Paper. */
-void Editor::board_open_paper_item(const BoardItem &it) {
-  const std::string abs = resolve_asset_path(it.path);
-  if (!fs::exists(abs)) {
-    Log::warn("Board: the paper %s is missing", it.path.c_str());
-    return;
-  }
-  run_console_command("draw source paper");
-  paper_open(abs);
-  dock_open(WindowKind::Draw);
 }
 
 void Editor::draw_board_paper_menu() {
@@ -368,6 +340,8 @@ bool Editor::board_render_area(Vec2 lo, Vec2 hi, int long_side, uint32_t backgro
  * threads at full size (review 326: an export from the 2048 px copies was blurry). The picture is drawn when they have
  * landed and written on a thread of its own, so the editor never waits (board_export_poll). */
 bool Editor::board_export_to(const std::string &path, const BoardExport &opt) {
+  if (fs::extension(path) == ".paper" || fs::extension(fs::normalize(path)) == ".paper")
+    return Log::warn("Board: choose an image or PDF destination, not a paper"), false;
   if (board_job_.phase) return Log::warn("Board: an export is under way"), false;
   if (!board_loading_.empty() || !board_queue_.empty()) return Log::warn("Board: %zu pictures are still loading - export once they show", board_loading_.size() + board_queue_.size()), false;
   Vec2 lo, hi;
@@ -432,14 +406,24 @@ void Editor::board_export_draw() {
   for (const BoardItem &it : board_.items) {
     if (it.kind != BoardItem::Paper) continue;
     const std::string abs = fs::normalize(resolve_asset_path(it.path));
-    const bool open = !paper_name_.empty() && abs == fs::normalize(paper_path(paper_name_));
     Sketch sk;
-    float aspect = paper_aspect_;
-    uint32_t color = draw_paper_;
+    float aspect = 0;
+    uint32_t color = 0xFFFFFFFF;
     std::string text;
-    if (!open && !(fs::read_file(abs, text) && load_paper_text(text, sk, aspect, color))) continue;
+    if (!fs::read_file(abs, text) || !load_paper_text(text, sk, aspect, color) || aspect <= 0) {
+      // A failed read must never fall back to an earlier thumbnail during export.
+      paper_thumbs_.erase(abs);
+      if (j.opt.what == 1 && !board_selected(it.id)) continue;
+      Vec2 lo, hi;
+      if (j.opt.what == 2 && board_.bounds({it.id}, lo, hi) &&
+          (hi.x <= j.lo.x || lo.x >= j.hi.x || hi.y <= j.lo.y || lo.y >= j.hi.y)) continue;
+      board_export_pics_.clear();
+      j.phase = 0;
+      ui_.redraw = true;
+      return Log::warn("Board: can't export unreadable paper %s", it.path.c_str());
+    }
     PaperThumb t;
-    board_render_paper(open ? paper_ : sk, open ? paper_aspect_ : aspect, (open ? draw_paper_ : color) | 0xFF000000u, t,
+    board_render_paper(sk, aspect, color | 0xFF000000u, t,
                        std::min(kExportMaxSide, (int)std::ceil(it.size().y * scale)));
     if (t.pic) board_export_pics_[abs] = t.pic;
   }
@@ -524,7 +508,7 @@ void Editor::board_export_pick() {
   BoardExport opt = board_export_;
   const std::string ext = to_lower(fs::extension(path));  // (a typed extension decides the format: review 326)
   if (ext == ".png" || ext == ".jpg" || ext == ".jpeg" || ext == ".pdf") opt.format = ext == ".png" ? 0 : ext == ".pdf" ? 2 : 1;
-  else path += kExt[opt.format];
+  else if (ext != ".paper") path += kExt[opt.format];
   board_export_to(path, opt);
 }
 
@@ -661,17 +645,11 @@ void Editor::board_layout_rows() {
 /* ---- changes, undo and the file ---- */
 
 bool Editor::version_control_documents_ready() const {
-  return !board_dirty_ && !paper_dirty_ && !board_drag_ && !board_job_.phase && board_rows_.empty() &&
-         !(sketch_on_paper() && (sketch_.stroking || sketch_.erasing || sketch_xf_.on ||
-                                 !sketch_pen_.empty() || !sketch_vec_drag_.empty()));
+  return !board_dirty_ && !board_drag_ && !board_job_.phase && board_rows_.empty();
 }
 
 void Editor::version_control_close_documents() {
   if (!board_file_.empty()) board_new("Board");
-  if (!paper_name_.empty()) {
-    if (sketch_on_paper()) draw_source_command("scene");
-    paper_reset({});
-  }
 }
 
 /* Before a change: the items as they were go on the undo stack. */
@@ -1187,11 +1165,6 @@ void Editor::board_input(bool hovered) {
 void Editor::board_press_item(Vec2 m) {
   auto &in = ui_.in;
   const uint64_t hit = board_.item_at(board_from_screen(m));
-  const BoardItem *hit_item = hit ? board_.find(hit) : nullptr;
-  if (hit_item && hit_item->kind == BoardItem::Paper && in.double_clicked[0] && !in.shift()) {  // (task 0305: draw on it)
-    board_open_paper_item(*hit_item);
-    return;
-  }
   if (!hit) {
     if (!in.shift()) board_sel_.clear();
     board_drag_begin(4, m);
@@ -1381,7 +1354,7 @@ void Editor::draw_board_toolbar(const Recti &bar) {
     const std::string action = board_sel_.empty() ? "Select" : std::to_string(board_sel_.size()) + " selected";
     const std::string detail = state + " | " + action + " | Board Undo";
     u.label(status, detail, u.theme.text);
-    u.tooltip(detail + "\nArrange references here. Use Draw for ink.");
+    u.tooltip(detail + "\nArrange images and paper references here.");
     if (u.record_buttons) u.button_rects["board:context:" + action] = status;
   }
   u.popup(u.id("board_menu"), u.px(220), [this] { draw_board_menu(); });
@@ -1401,10 +1374,8 @@ void Editor::draw_board_menu() {
   }
   u.tooltip("The board - or the selection, or the view - as a PNG, a JPEG or a PDF.");
   u.menu_separator();
-  if (u.menu_item("New Paper Here")) run_console_command("board newpaper");
-  u.tooltip("A new paper to draw on, put on the board: double-click it to draw on it in the Draw tab (task 0305).");
   u.submenu("Add Paper", u.px(200), [this] { draw_board_paper_menu(); });
-  u.tooltip("One of your papers (Assets/Papers) onto the board, its drawing shown and kept up to date.");
+  u.tooltip("Add a read-only reference to an existing paper in Assets/Papers.");
   u.menu_separator();
   if (u.menu_item("New Board")) run_console_command("board new");
   u.tooltip("An empty board (this one is saved first).");
@@ -1473,9 +1444,6 @@ bool Editor::board_command(const std::vector<std::string> &t) {
   else if (v == "undo") board_undo();
   else if (v == "redo") board_redo();
   else if (v == "addpaper" && t.size() > 2) board_add_paper(join_words(t, 2), board_from_screen(board_middle()));  // (task 0305)
-  else if (v == "newpaper") board_new_paper_here();
-  else if (v == "openpaper" && has_sel && board_.find(board_sel_.front()) && board_.find(board_sel_.front())->kind == BoardItem::Paper)
-    board_open_paper_item(*board_.find(board_sel_.front()));
   else if (v == "rename" && t.size() > 2) board_rename(join_words(t, 2));
   else if (v == "copy") board_copy();
   else if (v == "export" && t.size() > 2) {  // board export <path> [png|jpg|pdf] [size <px>] [selection|view] [bg board|white|none]
@@ -1496,7 +1464,7 @@ bool Editor::board_command(const std::vector<std::string> &t) {
     board_export_to(resolve_asset_path(path), opt);
   }
   else if (v == "trash") board_trash();
-  else Log::info("usage: board new [name]|open <name>|save|list|rename <name>|copy|trash|addpaper <name>|newpaper|openpaper|add <path> [x y]|paste|select <i>|all|none|move <dx> <dy>|scale <f>|turn <deg>|delete|duplicate|front|back|fit|frame|zoom <f>|in|out|undo|redo");
+  else Log::info("usage: board new [name]|open <name>|save|list|rename <name>|copy|trash|addpaper <name>|add <path> [x y]|paste|select <i>|all|none|move <dx> <dy>|scale <f>|turn <deg>|delete|duplicate|front|back|fit|frame|zoom <f>|in|out|undo|redo");
   ui_.redraw = true;
   return true;
 }

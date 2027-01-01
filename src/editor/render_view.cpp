@@ -5,6 +5,7 @@
 //   * Rendered viewport + final render: progressive path tracer (Blender: Cycles)
 //   * World environment: gradient / Hosek-Wilkie sky / HDRI / colour
 #include "editor.h"
+#include "../core/project_settings.h"
 #include "../core/net.h"
 #include <iomanip>
 #include <locale>
@@ -3529,6 +3530,21 @@ void Editor::save_render(const std::string &to, std::string *reference_digest) {
   char buf[64];
   std::strftime(buf, sizeof(buf), "render_%Y%m%d_%H%M%S", std::localtime(&t));
   int fmt = scene_->render.file_format;  // 0 PNG, 1 JPEG, 2 Radiance HDR, 3 OpenEXR
+  bool review_format = false;
+  project_settings::Store defaults;
+  if (to.empty() && artist_ready_[0] && defaults.load(artist_raw_[0])) {
+    const auto type = defaults.get("render_format");
+    if (type == "png") fmt = 0;
+    if (type == "jpeg") fmt = 1;
+    if (type == "hdr") fmt = 2;
+    if (type == "exr") fmt = 3;
+    if (!type.empty() && ((fmt == 3 && !exr_available()) || (fmt >= 2 && render_linear_.empty()) ||
+                          (render_transparent_ && (fmt == 1 || fmt == 2)))) {
+      review_format = true;
+      fmt = !render_linear_.empty() && exr_available() ? 3 : 0;
+      Log::warn("Project format unavailable or discards alpha. Choose the format for this render.");
+    }
+  }
   if (fmt == 3 && !exr_available()) {
     Log::warn("This build has no OpenEXR (needs Blender's libraries); saving Radiance HDR instead");
     fmt = 2;
@@ -3546,7 +3562,10 @@ void Editor::save_render(const std::string &to, std::string *reference_digest) {
   /* A path given (round 367: `saverender <path>`, project-relative or absolute): no question; the type by its name. */
   std::string chosen = to.empty() ? std::string() : typed_render_path(to, std::string(buf) + exts[fmt]);
   if (!to.empty() && chosen.empty()) return;  // (said why)
-  const PathPick pick = to.empty() ? pick_save_path("Save Render", path, filters, chosen, &filter) : PathPick::Chosen;
+  const char *title = review_format ? "Choose a compatible render format (PNG or EXR for alpha)" :
+                      render_transparent_ ? "Save Render (JPEG and HDR discard alpha)" : "Save Render";
+  const PathPick pick = to.empty() ? pick_save_path(title, path, filters, chosen, &filter) : PathPick::Chosen;
+  if (review_format && pick != PathPick::Chosen) return;
   if (!to.empty()) fs::make_dirs(fs::parent(chosen));
   switch (pick) {
     case PathPick::Cancelled: return;
@@ -3556,6 +3575,10 @@ void Editor::save_render(const std::string &to, std::string *reference_digest) {
       const std::string ext = fs::extension(path);
       int by_name = ext == ".png" ? 0 : (ext == ".jpg" || ext == ".jpeg") ? 1 : ext == ".hdr" ? 2 : ext == ".exr" && exr_available() ? 3 : -1;
       fmt = by_name >= 0 ? by_name : filter;
+      if (to.empty() && fmt >= 2 && render_linear_.empty()) {
+        Log::warn("Float formats need a path-traced render. Choose PNG or JPEG.");
+        return;
+      }
       if (fmt >= 2 && render_linear_.empty()) {
         Log::warn("Float formats need the path-traced engine (linear light); saving PNG instead");
         fmt = 0;

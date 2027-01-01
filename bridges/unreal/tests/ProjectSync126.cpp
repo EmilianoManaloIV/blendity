@@ -59,6 +59,25 @@ void requires_local_pair() {
   auto line = offer(receiver,"Unreal 5.8.0","unreal-a",{{"materials",1},{"transport",1}},local);
   CHECK(line.size() < 512 && json(line)["pair126"].str == local && json(line)["png126"].b);
   CHECK(json(line)["ll125"].str.find("geometry126=1,texture126=1,recovery126=1") != std::string::npos);
+  ReceiverSession full;
+  const auto all = offer(full, "Unreal 5.8.0", std::string(32, 'a'),
+      {{"materials",1},{"ack",1},{"assets",1},{"atlas",1},{"transport",1},
+       {"edits",1},{"environment",1},{"probes",1},{"lights",1}}, local);
+  CHECK(!all.empty() && all.size() < 512 && json(all)["ll125"].str.find(",managed127=1") != std::string::npos);
+  CHECK(json(all)["ll125"].str.find("auto127=1,enforce127=1") != std::string::npos);
+  const auto atomic = offer(full, "Unreal 5.8.0", std::string(22, 'a'),
+      {{"materials",1},{"ack",1},{"assets",1},{"atlas",1},{"transport",1},{"bake127",1},
+       {"edits",1},{"environment",1},{"probes",1},{"lights",1}}, local);
+  CHECK(!atomic.empty() && atomic.size() < 512 && json(atomic)["ll125"].str.find("bake127=1") != std::string::npos);
+  CHECK(json(atomic)["ll125"].str.find(",history127=1") != std::string::npos);
+  CHECK(json(atomic)["ll125"].str.find(",references127=1") != std::string::npos);
+  CHECK(json(atomic)["ll125"].str.find(",save1549=1") != std::string::npos);
+  CHECK(json(atomic)["ll125"].str.find("auto127=1,enforce127=1") != std::string::npos);
+  const auto compact = offer(full, "Unreal 5.8.0", std::string(22, 'a'),
+      {{"materials",1},{"ack",1},{"assets",1},{"atlas",1},{"transport",1},
+       {"edits",1},{"environment",1},{"probes",1},{"lights",1}}, local);
+  CHECK(!compact.empty() && compact.size() < 512 && json(compact)["ll125"].str.find("history127=1") != std::string::npos);
+  CHECK(json(full.offer("Unreal","legacy",{}))["ll125"].str.find("managed127") == std::string::npos);
   State s;
   receiver.bind(binding);
   CHECK(!s.bind(json(sync),receiver.current()));
@@ -118,6 +137,15 @@ void texture_needs_matching_material_and_unambiguous_channel() {
   std::string header = R"({"format":"png","width":1,"height":1,"non_color":false,"hash":"a094014f35a4929d"})";
   m.json = json(header);
   CHECK(png(m,c));
+  c.op = "final";
+  for (auto mode : {"automatic", "enforce", "export_only", "invalid"}) {
+    m.json = json("{\"import_mode\":\"" + std::string(mode) + "\"," + header.substr(1));
+    CHECK(png(m,c) == (std::string(mode) != "invalid"));
+  }
+  c.op = "preview";
+  m.json = json("{\"import_mode\":\"enforce\"," + header.substr(1));
+  CHECK(!png(m,c));
+  m.json = json(header);
   m.bin[0] = 0;
   CHECK(!png(m,c));
   m.bin[0] = 1;

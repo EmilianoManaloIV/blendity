@@ -2,6 +2,11 @@
 // blendity_tests: Live Link (task 0172, ADR 0055) - the server, the protocol, the editor's link - with a real client
 // on 127.0.0.1, as a bridge would connect.
 #include "test_common.h"
+#include "../src/editor/saved_link.h"
+#include "../src/editor/materialwire.h"
+#include "../src/editor/ll125/ll125_session.h"
+#include "../src/editor/ll125/ll125_installer.h"
+#include "../src/scene/blockout_object.h"
 #include "../src/editor/ll125/mansion_sender.h"
 #include "../src/scene/ac123/api.h"
 #include "../src/scene/ac123/save.h"
@@ -23,6 +28,14 @@
 #include "../bridges/unreal/BlendityLiveLink/Source/BlendityLiveLink/Private/BlendityLinkProtocol.cpp"
 
 namespace {
+
+// Low-level protocol fixtures inject edits directly to exercise coalescing,
+ // playback and cancellation independently of the production save boundary.
+bool start_transport(Editor &ed, int port) {
+  if (!ed.livelink_start(port)) return false;
+  ed.livelink_for_test()->immediate_transport_for_test();
+  return true;
+}
 
 struct Message {
   std::string line, bin;
@@ -194,7 +207,7 @@ Session record_session(const std::function<void(Editor &)> &at_end = {}) {  // (
     ed.command("bake start");
     for (int i = 0; i < 400 && ed.baking_for_test(); i++) ed.step_frame_headless();
   }
-  if (!box || !ed.livelink_start(0)) return s;
+  if (!box || !start_transport(ed, 0)) return s;
   Material &mat = *box->mesh_renderer()->materials[0];
   mat.name = "Cel";
   mat.shading_model = 1;
@@ -367,6 +380,7 @@ static void livelink_tests() {
     ed.init_headless(640, 400);
     make_cube(ed, "Box");
     ed.command("create Sphere");
+    ed.command("save " + fs::join(test_dir(), "Initial1549.scene"));
     ed.command("livelink start 0");
     livelink::Link *link = ed.livelink_for_test();
     CHECK(link && link->running() && link->port() > 0);
@@ -385,6 +399,9 @@ static void livelink_tests() {
       if (g.mesh_filter() && g.mesh_filter()->mesh) mesh_objects++;
     });
     CHECK(count_of(ms, "mesh") == mesh_objects && mesh_objects >= 2);
+    CHECK(count_of(ms, "sync_end") == 1);
+    for (const auto &message : ms)
+      if (message.type() == "sync_end") CHECK(message.j["baseMeshes"].integer() == mesh_objects);
     for (const Message &m : ms) {
       if (m.type() != "mesh") continue;
       GameObject *g = ed.scene().find((uint64_t)m.j["id"].number());
@@ -415,7 +432,7 @@ static void livelink_tests() {
     Editor ed;
     ed.init_headless(640, 400);
     GameObject *g = make_cube(ed, "Box");
-    CHECK(g && ed.livelink_start(0));
+    CHECK(g && start_transport(ed, 0));
     if (!g) return;
     livelink::Link *link = ed.livelink_for_test();
     link->set_interval_for_test(0);
@@ -455,7 +472,7 @@ static void livelink_tests() {
     Editor ed;
     ed.init_headless(640, 400);
     GameObject *g = make_cube(ed, "Box");
-    CHECK(g && ed.livelink_start(0));
+    CHECK(g && start_transport(ed, 0));
     if (!g) return;
     ed.livelink_for_test()->set_interval_for_test(0);
     net::LineClient c;
@@ -489,7 +506,7 @@ static void livelink_tests() {
     GameObject *b2 = ed.scene().create("Lower", b1);
     b2->add<Bone>();
     b2->set_local_position(Vec3(0, 1, 0));
-    CHECK(ed.livelink_start(0));
+    CHECK(start_transport(ed, 0));
     ed.livelink_for_test()->set_interval_for_test(0);
     net::LineClient c;
     CHECK(c.connect(ed.livelink_for_test()->port()));
@@ -513,7 +530,7 @@ static void livelink_tests() {
     Editor ed;
     ed.init_headless(640, 400);
     GameObject *g = make_cube(ed, "Box");
-    CHECK(g && ed.livelink_start(0));
+    CHECK(g && start_transport(ed, 0));
     if (!g) return;
     net::LineClient c;
     CHECK(c.connect(ed.livelink_for_test()->port()));
@@ -554,7 +571,7 @@ static void livelink_tests() {
     Editor ed;
     ed.init_headless(640, 400);
     GameObject *g = make_cube(ed, "Box");
-    CHECK(g && ed.livelink_start(0));
+    CHECK(g && start_transport(ed, 0));
     if (!g) return;
     livelink::Link *link = ed.livelink_for_test();
     link->set_interval_for_test(0);
@@ -641,7 +658,7 @@ static void livelink_fixture_tests() {
     auto *sun = ed.scene().find_by_name("Directional Light")->get<Light>();
     sun->intensity = 16;
     r35_sun_mode(ed, 2);
-    CHECK(ed.livelink_start(0));
+    CHECK(start_transport(ed, 0));
     if (!ed.livelink_for_test()) return;
     ed.livelink_for_test()->set_interval_for_test(0);
     net::LineClient legacy, unity;
@@ -747,6 +764,50 @@ static void livelink_fixture_tests() {
     ed.command("bake clear");
     cleared("clear");
   });
+  test("1556: converted Blockout receives UV2 and releases its atlas on the original placement", [] {
+    Editor ed;
+    r35_open(ed);
+    auto *source = ed.scene().create("Observatory");
+    source->add<Blockout>();
+    source->active = false;
+    auto *mesh = r35_add(ed, "Cube", "Editable", {0, 0, 0}, Vec3(1), Vec3(.8f));
+    source->blockout_peer = mesh->id;
+    mesh->blockout_peer = source->id;
+    r35_sun_mode(ed, 2);
+    r35_bake(ed);
+    const auto &ld = ed.lighting_data_for_test();
+    CHECK(ld.entries.count(mesh->id) && !ld.entries.count(source->id));
+    CHECK(start_transport(ed, 0));
+    auto *link = ed.livelink_for_test();
+    if (!link) return;
+    link->set_interval_for_test(0);
+    net::LineClient unity;
+    CHECK(unity.connect(link->port()));
+    CHECK(count_of(until(ed, unity, "sync_end"), "sync_end") == 1);
+    CHECK(unity.send(R"({"t":"client","app":"Unity","caps":["lightmaps"]})"));
+    auto messages = until(ed, unity, "lightmapbind");
+    auto rest = drain(ed, unity);
+    messages.insert(messages.end(), rest.begin(), rest.end());
+    std::string token, received;
+    for (const auto &m : messages) {
+      if (m.type() == "lightmapbind") {
+        CHECK(m.j["id"].number() == double(source->id));
+        token = m.j["binding"].str;
+      }
+      if (m.type() == "mesh" && !m.j["lightmap"].str.empty()) {
+        CHECK(m.j["id"].number() == double(source->id));
+        received = m.j["binding"].str;
+        CHECK(glb_json(m.bin)["meshes"][0]["primitives"][0]["attributes"]["TEXCOORD_1"].type == Json::Num);
+      }
+    }
+    CHECK(!token.empty() && token == received);
+    CHECK(count_of(drain(ed, unity), "lightmapbind") == 0);
+    ed.command("bake clear");
+    auto cleared = drain(ed, unity);
+    CHECK(count_of(cleared, "lightmapbind") == 1);
+    for (const auto &m : cleared) if (m.type() == "lightmapbind")
+      CHECK(m.j["id"].number() == double(source->id) && m.j["page"].str.empty());
+  });
   test("livelink: completed HDR bakes retire a shared page only after the last stale or cleared binding (1077)", [] {
     Editor ed;
     r35_open(ed);
@@ -759,7 +820,7 @@ static void livelink_fixture_tests() {
     if (!ld.entries.count(a->id) || !ld.entries.count(b->id)) return;
     CHECK(ld.entries.at(a->id).page == ld.entries.at(b->id).page);
     const auto key = std::to_string(ld.link_page(ld.entries.at(a->id).page));
-    CHECK(ed.livelink_start(0));
+    CHECK(start_transport(ed, 0));
     auto *link = ed.livelink_for_test();
     if (!link) return;
     link->set_interval_for_test(0);
@@ -893,7 +954,7 @@ static void tests_round294() {
       /* 40100 taken by another server: the next one. */
       net::Server blocker;
       const bool blocked = blocker.start(livelink::kDefaultPort);
-      CHECK(ed.livelink_start(livelink::kDefaultPort));
+      CHECK(start_transport(ed, livelink::kDefaultPort));
       const int port = ed.livelink_for_test()->port();
       CHECK(fs::read_file(path, text));
       JsonParser p{text.data(), text.data() + text.size()};
@@ -928,7 +989,7 @@ static void tests_round294() {
       std::printf("    after Stop: the file %d\n", (int)fs::exists(path));
       CHECK(!fs::exists(path));
       blocker.stop();
-      CHECK(ed.livelink_start(0));
+      CHECK(start_transport(ed, 0));
       CHECK(fs::exists(path));
     }
     std::printf("    after the editor's end: the file %d\n", (int)fs::exists(path));
@@ -941,7 +1002,7 @@ static void tests_round294() {
     Editor ed;
     ed.init_headless(800, 600);
     const std::string path = ed.livelink_discovery_path();
-    CHECK(ed.livelink_start(0));
+    CHECK(start_transport(ed, 0));
     const std::string other = "{\"protocol\":\"blendity-livelink/1\",\"port\":40107,\"pid\":1,\"app\":\"Blendity\"}\n";
     CHECK(fs::write_file(path, other));  // (another Blendity started since and wrote its own)
     ed.livelink_stop();
@@ -1037,7 +1098,7 @@ static void tests_round297() {
     CHECK(!ul::read_discovery(file, ep));
     const std::string h = ul::hello("Unreal 5.4 \"Editor\"");
     ul::Json hj;
-    CHECK(ul::parse_json(h.data(), h.size() - 1, hj) && hj["t"].string() == "client" && hj["app"].string() == "Unreal 5.4 \"Editor\"" && hj["bridge"].string() == "1.2.6" &&
+    CHECK(ul::parse_json(h.data(), h.size() - 1, hj) && hj["t"].string() == "client" && hj["app"].string() == "Unreal 5.4 \"Editor\"" && hj["bridge"].string() == "1.2.7" &&
           hj["vg"].number() == 1 && hj["ac"]["parts"].number() == 65535);
   });
   test("the Unreal plugin's protocol (round 317): a JSON array indexed by a literal, a negative number and any integer type - as the plugin's applier does (B[0] didn't compile in Unreal 5.8)", [] {
@@ -1265,7 +1326,7 @@ static void tests_round318() {
     lower->set_local_position(Vec3(0, 1, 0));
     ed.command("create Sphere");
     GameObject *dense = ed.active_object_for_test();
-    const bool started = box && dense && ed.livelink_start(0);
+    const bool started = box && dense && start_transport(ed, 0);
     CHECK(started && fs::exists(test_dir() + "/prefs318/livelink.json"));
     if (!started) return;
     dense->name = "Dense";
@@ -1396,7 +1457,7 @@ static void tests_round376() {
   test("Live Link's look (round 376): the world, the render's look and a camera's filters go at the sync; a fog switched on, an HDRI chosen, the exposure and view transform changed, Bloom added then the stack removed each go once - nothing while unchanged", [] {
     Editor ed;
     ed.init_headless(640, 400);
-    CHECK(ed.livelink_start(0));
+    CHECK(start_transport(ed, 0));
     ed.livelink_for_test()->set_interval_for_test(0);
     net::LineClient c;
     CHECK(c.connect(ed.livelink_for_test()->port()));
@@ -1490,7 +1551,7 @@ static void tests_round377() {
       ~Cleanup() { fs::remove_file(f); texture_cache_forget(f); }
     } cleanup{file};
     GameObject *box = make_cube(ed, "Painted");
-    CHECK(box && ed.livelink_start(0));
+    CHECK(box && start_transport(ed, 0));
     if (!box) return;
     MaterialPtr mat = box->mesh_renderer()->materials[0];
     mat->base_map = TextureRef{"Assets/Textures/r377_paint.png", false};
@@ -1609,7 +1670,7 @@ static void tests_round378() {
     smile.delta.assign(mm.vert_count(), Vec3(0.0f, 0.1f, 0.0f));
     mm.shape_keys.push_back(smile);
     mm.touch();
-    CHECK(ed.livelink_start(0));
+    CHECK(start_transport(ed, 0));
     ed.livelink_for_test()->set_interval_for_test(0);
     net::LineClient plain, skins;
     CHECK(plain.connect(ed.livelink_for_test()->port()) && skins.connect(ed.livelink_for_test()->port()));
@@ -1657,7 +1718,7 @@ static void tests_round378() {
     SkinModifier *sk = body->add<SkinModifier>();
     sk->object = arm->name;
     CHECK(skin_bind_automatic(*sk, *mesh_make_mutable(body->get<MeshFilter>()->mesh)));
-    CHECK(ed.livelink_start(0));
+    CHECK(start_transport(ed, 0));
     ed.livelink_for_test()->set_interval_for_test(0);
     net::LineClient c;
     CHECK(c.connect(ed.livelink_for_test()->port()));
@@ -1714,7 +1775,7 @@ static void tests_round379() {
     c->length = 20.0f;
     c->touch();
     rig->add<Animation>()->clip = "Assets/Animations/r379_clip.anim";
-    CHECK(ed.livelink_start(0));
+    CHECK(start_transport(ed, 0));
     ed.livelink_for_test()->set_interval_for_test(0);
     net::LineClient cl;
     CHECK(cl.connect(ed.livelink_for_test()->port()));
@@ -1775,7 +1836,7 @@ static void tests_round379() {
     }
     Animation *an = rig->add<Animation>();
     an->clip = "Assets/Animations/r379_one.anim";
-    CHECK(ed.livelink_start(0));
+    CHECK(start_transport(ed, 0));
     ed.livelink_for_test()->set_interval_for_test(0);
     net::LineClient cl;
     CHECK(cl.connect(ed.livelink_for_test()->port()));
@@ -1870,7 +1931,7 @@ static void tests_round380() {
     CHECK(fit.parts.size() == 3);
     if (fit.parts.size() != 3) return;
     CHECK(apply_compound(*g, fit, error));
-    CHECK(ed.livelink_start(0));
+    CHECK(start_transport(ed, 0));
     ed.livelink_for_test()->set_interval_for_test(0);
     net::LineClient client;
     auto sync = [&](net::LineClient &peer, size_t n) {
@@ -1940,7 +2001,7 @@ static void tests_round380() {
     LODGroupComponent *lod = crate->add<LODGroupComponent>();
     ColliderComponent *col = crate->add<ColliderComponent>();
     col->fit = false, col->shape = 2, col->center = Vec3(0.25f, 0, 0), col->radius = 0.4f, col->height = 1.5f;
-    CHECK(ed.livelink_start(0));
+    CHECK(start_transport(ed, 0));
     ed.livelink_for_test()->set_interval_for_test(0);
     net::LineClient c;
     CHECK(c.connect(ed.livelink_for_test()->port()));
@@ -2016,7 +2077,7 @@ static void tests_round380() {
     GameObject *wall = ed.scene().create("Wall");
     ColliderComponent *col = wall->add<ColliderComponent>();
     col->fit = false;
-    CHECK(ed.livelink_start(0));
+    CHECK(start_transport(ed, 0));
     ed.livelink_for_test()->set_interval_for_test(0);
     net::LineClient c;
     CHECK(c.connect(ed.livelink_for_test()->port()));
@@ -2057,7 +2118,7 @@ static void tests_round381() {
     ed.scene().set_parent(face, avatar, -1, false);
     GameObject *floor = make_cube(ed, "Floor");
     floor->mesh_renderer()->contribute_gi = true;
-    CHECK(ed.livelink_start(0));
+    CHECK(start_transport(ed, 0));
     ed.livelink_for_test()->set_interval_for_test(0);
     net::LineClient c;
     CHECK(c.connect(ed.livelink_for_test()->port()));
@@ -2142,7 +2203,7 @@ static void tests_round381() {
     GameObject *strand = ed.scene().create("Strand", hair);
     strand->add<Bone>();
     strand->add<SpringBone>();
-    CHECK(ed.livelink_start(0));
+    CHECK(start_transport(ed, 0));
     ed.livelink_for_test()->set_interval_for_test(0);
     net::LineClient c;
     CHECK(c.connect(ed.livelink_for_test()->port()));
@@ -2267,6 +2328,44 @@ static void tests_round396() {
 
 /* Round 397: VRC Light Volumes - the component, its grid, the Budget's rows, Live Link's message and the light's option. */
 static void tests_round397() {
+  test("1621 One editable aisle light sends its evaluated poses and retires disabled copies", [] {
+    Editor ed;
+    ed.init_headless(640, 400);
+    auto *lamp = ed.scene().create("Aisle");
+    lamp->add<Light>()->type = 1;
+    lamp->set_world_position({2, 3, 1});
+    auto *array = lamp->add<ArrayModifier>();
+    array->relative_offset = {0, 0, 4};
+    array->count = 4;
+    CHECK(start_transport(ed, 0));
+    ed.livelink_for_test()->set_interval_for_test(0);
+    net::LineClient client;
+    CHECK(client.connect(ed.livelink_for_test()->port()));
+    auto messages = until(ed, client, "sync_end");
+    for (const auto &m : drain(ed, client)) messages.push_back(m);
+    auto *packet = last_for(messages, "light", lamp->id);
+    CHECK(packet && packet->j["sourceEnabled"].b && packet->j["placements"].size() == 4);
+    if (!packet || packet->j["placements"].size() != 4) return;
+    for (int i = 0; i < 4; ++i) {
+      const auto &pose = packet->j["placements"][i];
+      CHECK(pose.size() == 9 && pose[0].number() == 2 && pose[1].number() == 3 &&
+            pose[2].number() == 1 + 4 * i && pose[5].number() == 1 && pose[6].number() == 1);
+    }
+    CHECK(count_of(drain(ed, client), "light") == 0);
+    array->count = 2;
+    messages = drain(ed, client);
+    packet = last_for(messages, "light", lamp->id);
+    CHECK(packet && packet->j["placements"].size() == 2);
+    // The viewport eye does not change the exported or baked stack.
+    array->enabled = false;
+    CHECK(count_of(drain(ed, client), "light") == 0);
+    array->show_in_render = false;
+    messages = drain(ed, client);
+    packet = last_for(messages, "light", lamp->id);
+    CHECK(packet && packet->j["placements"].type == Json::Null);
+    CHECK(lamp->children.empty());
+  });
+
   test("VRC Light Volumes (round 397): a Light Volume's grid from its box and Voxels Per Unit, rounded half to even as the package does, or its own; saved and read back; the Budget counts volumes and Light Volume lights against 32 and 128", [] {
     Scene s;
     GameObject *g = s.create("Hall Volume");
@@ -2320,7 +2419,7 @@ static void tests_round397() {
     GameObject *lamp = ed.scene().create("Lamp");
     lamp->add<Light>()->type = 2;
     lamp->light()->light_volume = true;
-    CHECK(ed.livelink_start(0));
+    CHECK(start_transport(ed, 0));
     ed.livelink_for_test()->set_interval_for_test(0);
     net::LineClient c;
     CHECK(c.connect(ed.livelink_for_test()->port()));
@@ -2351,22 +2450,29 @@ static void tests_round397() {
     v->adaptive_resolution = false, v->resolution[0] = 2, v->resolution[1] = v->resolution[2] = 1;  // (the bake's grid)
     LightVolumeSH sh;
     sh.res[0] = 2, sh.res[1] = 1, sh.res[2] = 1;
-    sh.l0 = {Vec3(1, 0, 0), Vec3(2, 0, 0)}, sh.l1r = {Vec3(0.5f, 0, 0), Vec3(0)}, sh.l1g = sh.l1b = {Vec3(0), Vec3(0)}, sh.validity = {1, 1};
+    sh.l0 = {Vec3(1, 0, 0), Vec3(2, 0, 0)};
+    sh.l1r = {Vec3(0.5f, 0, 0), Vec3(0)};
+    sh.l1g = {Vec3(0), Vec3(-0.25f, 1, 0)};
+    sh.l1b = {Vec3(1, -1, 2), Vec3(0)};
+    sh.validity = {0, 1};
+    sh.rotation = Quat(0.5f, 0.5f, -0.5f, 0.5f);
     ed.light_volume_bakes_for_test()[vol->id] = sh;
-    CHECK(ed.livelink_start(0));
+    CHECK(start_transport(ed, 0));
     ed.livelink_for_test()->set_interval_for_test(0);
     net::LineClient c;
     CHECK(c.connect(ed.livelink_for_test()->port()));
     std::vector<Message> s = until(ed, c, "sync_end");
     for (const Message &m : drain(ed, c)) s.push_back(m);
     const Message *b = last_for(s, "lightvolumebake", vol->id);
-    const std::string want = light_volume_to_unity(sh).bytes();
+    const std::string want = sh.bytes();
     std::printf("    at the sync: %s, %zu bytes, crc %s\n", b ? "sent" : "-", b ? b->bin.size() : 0, b && (uint32_t)b->j["crc"].number() == crc32(want) ? "its floats'" : "-");
     CHECK(b && b->bin == want && (uint32_t)b->j["crc"].number() == crc32(b->bin) && b->j["resolution"][0].number() == 2);
     if (!b) return;
-    float first;
-    std::memcpy(&first, b->bin.data(), 4);
-    CHECK(first == 2.0f);  // (Unity's voxel 0 is Blendity's last in x)
+    // Unity reads the voxels directly. Only the separate rotation goes through the glTF conversion.
+    const float native[] = {1, 0, 0, 2, 0, 0,  0.5f, 0, 0, 0, 0, 0,  0, 0, 0, -0.25f, 1, 0,  1, -1, 2, 0, 0, 0,  0, 1};
+    CHECK(b->bin.size() == sizeof(native) && std::memcmp(b->bin.data(), native, sizeof(native)) == 0);
+    CHECK(b->j["rotation"][0].number() == 0.5 && b->j["rotation"][1].number() == -0.5 &&
+          b->j["rotation"][2].number() == 0.5 && b->j["rotation"][3].number() == 0.5);
     CHECK(count_of(drain(ed, c), "lightvolumebake") == 0);
     ed.light_volume_bakes_changed_for_test();  // (a new bake)
     CHECK(count_of(drain(ed, c), "lightvolumebake") == 1);
@@ -2424,7 +2530,7 @@ static void tests_round397() {
       g->add<LightVolumeComponent>();
       vols.push_back(g);
     }
-    CHECK(ed.livelink_start(0));
+    CHECK(start_transport(ed, 0));
     ed.livelink_for_test()->set_interval_for_test(0);
     net::LineClient c;
     CHECK(c.connect(ed.livelink_for_test()->port()));
@@ -2467,7 +2573,7 @@ static void tests_round382() {
       for (int f = 0; f <= 600; f += 10) clip->track(strprintf("Bone %d", b), "Rotation", 2).set_key((float)f, (float)(f % 90));
     clip->touch();
     rig->add<Animation>()->clip = "Assets/Animations/r382_clip.anim";
-    const bool started = ed.livelink_start(0);
+    const bool started = start_transport(ed, 0);
     CHECK(started);
     if (!started) return;
     ed.livelink_for_test()->set_interval_for_test(0);
@@ -2542,7 +2648,7 @@ static void tests_round382() {
     if (!ready) return;
     for (int i = 0; i < 30; i++) ed.step_frame_headless();
     ed.command("paint size 20");
-    const bool started = ed.livelink_start(0);
+    const bool started = start_transport(ed, 0);
     CHECK(started);
     if (!started) return;
     ed.livelink_for_test()->set_interval_for_test(0);
@@ -2605,7 +2711,7 @@ static void tests_round382() {
     ed.select_for_test(body->id, false);
     ed.command("component SkinModifier");
     ed.command("set SkinModifier.Armature Armature");
-    const bool started = box && ed.livelink_start(0);
+    const bool started = box && start_transport(ed, 0);
     CHECK(started);
     if (!started) return;
     ed.livelink_for_test()->set_interval_for_test(0);
@@ -2659,7 +2765,7 @@ static void tests_round639_live_paint() {
     ed.command("paint size 12");
     ed.step_frame_headless();
     ed.command("perf wait");
-    const bool started = ed.paint_for_test() && ed.livelink_start(0);
+    const bool started = ed.paint_for_test() && start_transport(ed, 0);
     CHECK(started);
     if (!started) return;
     auto *link = ed.livelink_for_test();
@@ -2814,7 +2920,7 @@ static void tests_round0961() {
     CHECK(ac123::encode_compound(set, cc->data));
     ed.commit_change("Install collision roles");
     ed.step_frame_headless();
-    CHECK(ed.livelink_start(0));
+    CHECK(start_transport(ed, 0));
     auto *link = ed.livelink_for_test();
     if (!link) return;
     link->set_interval_for_test(0);
@@ -2911,7 +3017,7 @@ static void tests_round0961() {
     ed.commit_change("Install doorway and legacy fit");
     ed.step_frame_headless();
 
-    const bool started = ed.livelink_start(0);
+    const bool started = start_transport(ed, 0);
     CHECK(started);
     if (!started) return;
     auto *link = ed.livelink_for_test();
@@ -3088,7 +3194,820 @@ static void tests_round1366() {
   });
 }
 
+void tests_save1549() {
+  test("1552: immediate saves send one updated unbaked wall after a resize and door cut", [] {
+    Editor ed;
+    ed.init_headless(640, 400);
+    auto &scene = ed.scene();
+    scene.path.clear();
+    auto *owner = scene.create("Live wall");
+    owner->add<Blockout>()->cell = .08f;
+    owner->add<MeshFilter>()->mesh = std::make_shared<Mesh>();
+    owner->add<MeshRenderer>();
+    auto *wall = scene.create("Solid", owner)->add<BlockoutPiece>();
+    wall->size = {4, 3, .4f};
+    const auto path = fs::join(test_dir(), "Editable-" + std::to_string(test_run_stamp()) + ".scene");
+    ed.command("save " + path);
+    CHECK(fs::exists(path));
+    if (!ed.livelink_start(0)) { CHECK(false); return; }
+    net::LineClient client;
+    CHECK(client.connect(ed.livelink_for_test()->port()));
+    CHECK(count_of(until(ed, client, "sync_end"), "sync_end") == 1);
+    drain(ed, client);
+    auto changed = [&]() {
+      ed.command("save");
+      auto messages = until(ed, client, "mesh");
+      CHECK(count_of(messages, "mesh") == 1);
+      CHECK(count_of(drain(ed, client), "mesh") == 0);
+      return messages.empty() ? std::string() : messages.back().bin;
+    };
+    std::vector<LogEntry> entries;
+    const auto mark = Log::fetch(0, entries);
+    entries.clear();
+    wall->size.x = 6;
+    CHECK(drain(ed, client, 16, 50).empty());
+    const auto resized = changed();
+    auto *door = scene.create("Door", owner);
+    auto *cut = door->add<BlockoutPiece>();
+    cut->opening = 1;
+    cut->depth = 2;
+    door->set_local_position({0, -1.5f, 0});
+    const auto opened = changed();
+    CHECK(!resized.empty() && !opened.empty() && opened != resized);
+    ed.command("save");
+    CHECK(drain(ed, client, 12).empty());
+    Log::fetch(mark, entries);
+    for (const auto &entry : entries) {
+      CHECK(entry.text.find("Live Link peer ") == std::string::npos);
+      CHECK(entry.text.find("Live Link transfer budget changed") == std::string::npos);
+    }
+  });
+
+  test("1549: automatic exit saves stay local by default and manual saves supersede the exclusion", [] {
+    const std::string root = fs::join(test_dir(), "save1549-" + std::to_string(test_run_stamp()));
+    CHECK(fs::make_dirs(root));
+    const std::string path = fs::join(root, "Room.scene");
+    Scene scene;
+    scene.path = path;
+    scene.name = "Unpublished";
+    CHECK(!saved_link::include_auto(root));
+    CHECK(saved_link::save_exit(root, path, scene));
+    CHECK(saved_link::eligible(root, path).empty());
+    scene.name = "Manual";
+    CHECK(save_scene(scene, path));
+    saved_link::manual(root, path);
+    CHECK(saved_link::eligible(root, path) == path);
+    std::string manual;
+    CHECK(fs::read_file(path, manual) && !manual.empty());
+    for (const char *name : {"Exit one", "Exit two"}) {
+      scene.name = name;
+      CHECK(saved_link::save_exit(root, path, scene));
+      std::string eligible, local;
+      CHECK(fs::read_file(saved_link::eligible(root, path), eligible) && eligible == manual);
+      CHECK(fs::read_file(path, local) && local != manual);
+    }
+    CHECK(saved_link::configure(root, true));
+    CHECK(saved_link::include_auto(root) && !saved_link::include_auto(fs::join(root, "other")));
+    CHECK(saved_link::save_exit(root, path, scene));
+    CHECK(saved_link::eligible(root, path) == path);
+    CHECK(saved_link::configure(root, false) && !saved_link::include_auto(root));
+  });
+
+  test("1549: two clients see only saved positions, with no replay for idle frames or unchanged saves", [] {
+    Editor ed;
+    ed.init_headless(640, 400);
+    ed.scene().path.clear();
+    auto *wall = make_cube(ed, "Saved wall");
+    CHECK(wall && ed.livelink_start(0));
+    auto *link = ed.livelink_for_test();
+    if (!wall || !link || !link->running()) return;
+    net::LineClient first, second;
+    CHECK(first.connect(link->port()));
+    wall->set_local_position(Vec3(0, 1, 0));
+    CHECK(drain(ed, first, 8, 30).empty());
+    const std::string path = fs::join(test_dir(), "SavedWall-" + std::to_string(test_run_stamp()) + ".scene");
+    ed.command("save " + path);
+    CHECK(fs::exists(path));
+    wall->set_local_position(Vec3(0, 2, 0));  // after the save, before the first frame
+    auto initial = [&](net::LineClient &peer, int height) {
+      auto messages = until(ed, peer, "sync_end");
+      CHECK(count_of(messages, "sync_end") == 1);
+      int matches = 0;
+      for (const auto &m : messages) {
+        if (m.type() != "object" || m.j["name"].str != "Saved wall") continue;
+        ++matches;
+        CHECK(m.j["position"][1].number() == height);
+      }
+      CHECK(matches == 1);
+      drain(ed, peer, 4, 30);
+    };
+    initial(first, 1);
+    CHECK(second.connect(link->port()));
+    initial(second, 1);
+    auto quiet = [&] {
+      CHECK(drain(ed, first, 8, 50).empty());
+      CHECK(drain(ed, second, 2, 50).empty());
+    };
+    quiet();
+    for (int y = 3; y <= 8; ++y) wall->set_local_position(Vec3(0, float(y), 0));
+    quiet();
+    wall->set_local_position(Vec3(0, 1, 0));  // cancel the drag
+    ed.command("save");
+    quiet();
+    wall->set_local_position(Vec3(0, 9, 0));
+    ed.command("save");
+    wall->set_local_position(Vec3(0, 10, 0));
+    for (auto *peer : {&first, &second}) {
+      auto messages = drain(ed, *peer);
+      CHECK(messages.size() == 1 && count_of(messages, "transform") == 1);
+      if (messages.size() == 1) {
+        CHECK(messages.front().j["id"].number() == double(wall->id));
+        CHECK(messages.front().j["position"][1].number() == 9);
+      }
+    }
+    wall->set_local_position(Vec3(0, 9, 0));
+    for (int i = 0; i < 10; ++i) {
+      ed.command("save");
+      ed.step_frame_headless();
+    }
+    quiet();
+    ed.livelink_stop();
+  });
+  auto managed_hello = [](bool late) {
+    namespace disk = std::filesystem;
+    namespace transport = artist126::transport;
+    const auto root = disk::canonical(disk::u8path(test_dir())) / ("late-managed-" + std::to_string(test_run_stamp()));
+    const auto project = root / "project";
+    const std::string token(32, 'a');
+    CHECK(disk::create_directories(project / ".git"));
+    CHECK(disk::create_directory(project / "wall.scene.ll125"));
+    CHECK(fs::write_file((project / ".git/HEAD").u8string(), "ref: refs/heads/main\n"));
+    CHECK(fs::write_file((project / "wall.scene.ll125/identity").u8string(), token));
+    Editor ed;
+    ed.init_headless(640, 400);
+    auto &scene = ed.scene();
+    auto *wall = make_cube(ed, "Saved wall");
+    CHECK(wall && wall->mesh_filter() && wall->mesh_filter()->mesh);
+    if (!wall || !wall->mesh_filter() || !wall->mesh_filter()->mesh) return;
+    scene.path = (project / "wall.scene").u8string();
+    CHECK(save_scene(scene, scene.path));
+    livelink::Link link;
+    CHECK(link.start(0));
+    link.revision_context((root / "state").u8string(), project.u8string(), scene.path, token, 1);
+    CHECK(link.use_saved_scene(project.u8string(), scene, 1, true));
+    link.transport_edit(0, false, transport::Profile::Efficient, transport::MeshMode::Full);
+    link.allow_references(true);
+    const auto code = link.enable_pairing();
+    CHECK(!code.empty());
+    net::LineClient client;
+    CHECK(client.connect(link.port()));
+    double now = 1;
+    std::vector<Message> messages;
+    auto frame = [&](double seconds) {
+      link.tick(scene, false, now += seconds, nullptr, 1, token);
+      link.wait_meshes_for_test();
+      Message m;
+      while (client.read(m.line, m.bin, 5)) {
+        JsonParser parser{m.line.data(), m.line.data() + m.line.size()};
+        m.j = parser.value();
+        messages.push_back(m);
+      }
+    };
+    if (late) {
+      // A silent socket gets its legacy snapshot even without further input.
+      for (int i = 0; i < 100 && !count_of(messages, "mesh"); ++i) frame(.02);
+      CHECK(count_of(messages, "sync") == 1 && !count_of(messages, "sync126"));
+      messages.clear();
+    } else {
+      // Step an actual frame after accept, before the bridge writes its first line.
+      for (int i = 0; i < 1000 && !link.net_stats().accepted; ++i)
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+      CHECK(link.take_activity());
+      frame(.02);
+      CHECK(messages.empty() && link.has_pending_work());
+    }
+    JsonWriter hello;
+    hello.obj().key("t").str("client").key("pair126").str(code)
+        .key("ll125").str("1|receiver-a|ready|geometry126=1,managed127=1,save1549=1").end();
+    CHECK(client.send(hello.out));
+    for (int i = 0; i < 100 && !count_of(messages, "sync126"); ++i) frame(.02);
+    CHECK(count_of(messages, "sync126") == 1);
+    auto check_delivery = [&](bool change) {
+      int received = 0;
+      for (int i = 0; i < 16; ++i) frame(.08);
+      for (auto &m : messages) {
+        if (m.type() != "mesh" || m.j["id"].number() != double(wall->id) || m.j["meshSource"].str.empty()) continue;
+        ++received;
+        CHECK(!m.bin.empty());
+        if (change) {
+          CHECK(m.j["revision126"]["op"].str == "final");
+          const auto glb = glb_json(m.bin);
+          const auto position = glb["meshes"][0]["primitives"][0]["attributes"]["POSITION"].integer();
+          CHECK(glb["accessors"][position]["min"][0].number() == -2);
+        }
+        else CHECK(m.j["revision126"].type == Json::Null);
+      }
+      CHECK(received == 1);
+      if (!change && !late) {
+        CHECK(count_of(messages, "sync") == 1 && count_of(messages, "sync_end") == 1);
+        CHECK(std::count_if(messages.begin(), messages.end(), [&](const Message &m) {
+          return m.type() == "mesh" && m.j["id"].number() == double(wall->id);
+        }) == 1);
+      }
+      messages.clear();
+    };
+    check_delivery(false);
+    auto &mesh = mesh_make_mutable(wall->mesh_filter()->mesh);
+    mesh->positions[0].x = 2;
+    mesh->touch();
+    CHECK(save_scene(scene, scene.path));
+    link.saved_revision(scene.clone(), 1);
+    check_delivery(true);
+    link.stop();
+  };
+  test("1593: a late managed hello sends one paired mesh and the next saved edit", [&] {
+    managed_hello(true);
+  });
+  test("1607: a managed hello after accept gets only the paired snapshot and the next saved edit", [&] {
+    managed_hello(false);
+  });
+  test("1553: a paired receiver gets only the saved mesh across frame swings and an acknowledgement", [] {
+    namespace disk = std::filesystem;
+    namespace transport = artist126::transport;
+    const auto root = disk::canonical(disk::u8path(test_dir())) / ("pace-" + std::to_string(test_run_stamp()));
+    const auto project = root / "project";
+    const std::string token(32, 'a');
+    CHECK(disk::create_directories(project / ".git"));
+    CHECK(disk::create_directory(project / "wall.scene.ll125"));
+    CHECK(fs::write_file((project / ".git/HEAD").u8string(), "ref: refs/heads/main\n"));
+    CHECK(fs::write_file((project / "wall.scene.ll125/identity").u8string(), token));
+    Editor ed;
+    ed.init_headless(640, 400);
+    auto &scene = ed.scene();
+    auto *wall = make_cube(ed, "Saved wall");
+    CHECK(wall && wall->mesh_filter() && wall->mesh_filter()->mesh);
+    if (!wall || !wall->mesh_filter() || !wall->mesh_filter()->mesh) return;
+    scene.path = (project / "wall.scene").u8string();
+    CHECK(save_scene(scene, scene.path));
+    livelink::Link link;
+    CHECK(link.start(0));
+    link.revision_context((root / "state").u8string(), project.u8string(), scene.path, token, 1);
+    CHECK(link.use_saved_scene(project.u8string(), scene, 1, true));
+    link.transport_edit(0, false, transport::Profile::Efficient, transport::MeshMode::Full);
+    link.allow_references(true);
+    const auto code = link.enable_pairing();
+    CHECK(!code.empty());
+    net::LineClient client;
+    CHECK(client.connect(link.port()));
+    JsonWriter hello;
+    hello.obj().key("t").str("client").key("pair126").str(code)
+        .key("ll125").str("1|receiver-a|ready|geometry126=1,references127=1,save1549=1,lights=1,environment=1,ack=1").end();
+    CHECK(client.send(hello.out));
+
+    double now = 1;
+    std::vector<Message> messages;
+    auto frame = [&](double seconds) {
+      link.tick(scene, false, now += seconds, nullptr, 1, token);
+      link.wait_meshes_for_test();
+      Message m;
+      while (client.read(m.line, m.bin, 5)) {
+        JsonParser parser{m.line.data(), m.line.data() + m.line.size()};
+        m.j = parser.value();
+        messages.push_back(m);
+      }
+    };
+    for (int i = 0; i < 100 && (!count_of(messages, "save1549") || !count_of(messages, "mesh") ||
+                                !count_of(messages, "ll125_lights")); ++i) frame(.016);
+    CHECK(count_of(messages, "sync126") == 1 && count_of(messages, "save1549") == 1);
+    const auto light = std::find_if(messages.begin(), messages.end(), [](const Message &m) {
+      return m.type() == "ll125_lights";
+    });
+    CHECK(light != messages.end() && count_of(messages, "mesh") > 0);
+    if (light == messages.end()) return;
+    // Geometry uses revision126. The starter scene may have both a light and an environment.
+    for (int i = 0; i < 4; ++i) frame(.016);
+    std::vector<std::string> receipts;
+    for (const auto &message : messages) {
+      if (message.type() != "ll125_lights") continue;
+      const auto &sky = message.j;
+      JsonWriter ack;
+      ack.obj().key("t").str("ll125_ack").key("v").integer(1).key("version").integer(1)
+          .key("feature").str("lights").key("peer").str(sky["peer"].str).key("scene").str(sky["scene"].str)
+          .key("session").str(sky["session"].str).key("owner").str(sky["owner"].str)
+          .key("revision").str(sky["revision"].str).key("status").str("applied").end();
+      receipts.push_back(ack.out);
+    }
+    messages.clear();
+    std::vector<LogEntry> entries;
+    const auto mark = Log::fetch(0, entries);
+    entries.clear();
+    auto stretch = [&](float x) {
+      auto &mesh = mesh_make_mutable(wall->mesh_filter()->mesh);
+      mesh->positions[0].x = x;
+      mesh->touch();
+    };
+    auto swing = [&] {
+      frame(.050);
+      for (int i = 0; i < 8; ++i) frame(.010);
+    };
+    stretch(2);
+    swing();
+    CHECK(messages.empty());
+    CHECK(save_scene(scene, scene.path));
+    link.saved_revision(scene.clone(), 1);
+    auto saved_mesh = wall->mesh_filter()->mesh;
+    stretch(3);
+    frame(.050);  // Complete the worker job before the next transport pump.
+    for (const auto &ack : receipts) CHECK(client.send(ack));
+    swing();
+    auto applied = [&] {
+      const auto peers = link.sessions().status();
+      return peers.size() == 1 && peers.front().applied == receipts.size() && peers.front().pending == 0;
+    };
+    for (int i = 0; i < 100 && (!applied() || !count_of(messages, "mesh")); ++i) frame(.010);
+    CHECK(applied());
+    swing();
+    CHECK(count_of(messages, "mesh") == 1 && count_of(messages, "deform") == 0);
+    for (const auto &m : messages) {
+      if (m.type() != "mesh") continue;
+      CHECK(m.j["id"].number() == double(wall->id) && m.j["revision126"]["op"].str == "final");
+      const auto glb = glb_json(m.bin);
+      const auto position = glb["meshes"][0]["primitives"][0]["attributes"]["POSITION"].integer();
+      // The GLB mirrors X when converting to glTF coordinates.
+      CHECK(glb["accessors"][position]["min"][0].number() == -2);
+    }
+    messages.clear();
+    // Undo the unsaved edit by restoring the saved mesh. Calling touch() again
+    // would explicitly create another topology revision before the no-op save.
+    wall->mesh_filter()->mesh = saved_mesh;
+    CHECK(save_scene(scene, scene.path));
+    link.saved_revision(scene.clone(), 1);
+    swing();
+    CHECK(messages.empty());
+    // A rebuilt copy may have a new revision but still export identical channels.
+    stretch(2);
+    CHECK(save_scene(scene, scene.path));
+    link.saved_revision(scene.clone(), 1);
+    swing();
+    for (const auto &m : messages) fprintf(stderr, "unexpected %.500s\n", m.line.c_str());
+    CHECK(messages.empty());
+    Log::fetch(mark, entries);
+    for (const auto &entry : entries) {
+      CHECK(entry.text.find("Live Link peer ") == std::string::npos);
+      CHECK(entry.text.find("Live Link transfer budget changed") == std::string::npos);
+    }
+    link.stop();
+  });
+  auto paired_atlas = [](bool late_hello) {
+    namespace disk = std::filesystem;
+    const auto root = disk::canonical(disk::u8path(test_dir())) / ("atlas-" + std::to_string(test_run_stamp()));
+    const auto project = root / "project";
+    const std::string token(32, 'b');
+    CHECK(disk::create_directories(project / ".git"));
+    CHECK(disk::create_directory(project / "room.scene.ll125"));
+    CHECK(fs::write_file((project / ".git/HEAD").u8string(), "ref: refs/heads/main\n"));
+    CHECK(fs::write_file((project / "room.scene.ll125/identity").u8string(), token));
+    Editor ed;
+    r35_open(ed);
+    auto &scene = ed.scene();
+    scene.lighting.directional_mode = late_hello ? 0 : 1;
+    auto *source = scene.create("Observatory");
+    source->add<Blockout>();
+    source->active = false;
+    auto *mesh = r35_add(ed, "Cube", "Converted room", {}, Vec3(1), Vec3(.8f));
+    source->blockout_peer = mesh->id;
+    mesh->blockout_peer = source->id;
+    r35_sun_mode(ed, 2);
+    r35_bake(ed);
+    LightingData data = ed.lighting_data_for_test();
+    CHECK(data.dir_pages.empty() == late_hello);
+    for (auto &dir : data.dir_pages) dir.alpha.clear(); // Reopened RGB HDR has no directional divisor.
+    CHECK(data.entries.count(mesh->id) && !data.entries.count(source->id) && data.pages.size() == 1);
+    if (!data.entries.count(mesh->id) || data.pages.size() != 1) return;
+    const size_t corner_count = data.entries.at(mesh->id).tri_uv.size();
+    scene.path = (project / "room.scene").u8string();
+    CHECK(save_scene(scene, scene.path));
+    livelink::Link link;
+    CHECK(link.start(0));
+    link.revision_context((root / "state").u8string(), project.u8string(), scene.path, token, 1);
+    CHECK(link.use_saved_scene(project.u8string(), scene, 1, true));
+    const auto code = link.enable_pairing();
+    CHECK(!code.empty());
+    net::LineClient client;
+    CHECK(client.connect(link.port()));
+    JsonWriter hello;
+    hello.obj().key("t").str("client").key("app").str("Unity").key("pair126").str(code)
+        .key("ll125").str("1|receiver-a|ready|geometry126=1,save1549=1,atlas=1,bake127=1,transport=1,ack=1").end();
+    if (!late_hello) CHECK(client.send(hello.out));
+
+    bool allowed = true, mesh_received = false, initial_sync = false, paired = false;
+    double now = 1;
+    std::unique_ptr<ll125::TransferQueue> receiver;
+    std::vector<Json> atlases;
+    auto frame = [&] {
+      link.tick(scene, false, now += .05, &data, 1, token, artist126::mesh::Event::Edit,
+                [&](uint64_t id) { return allowed || id != source->id; });
+      link.wait_meshes_for_test();
+      Message m;
+      while (client.read(m.line, m.bin, 5)) {
+        JsonParser parser{m.line.data(), m.line.data() + m.line.size()};
+        m.j = parser.value();
+        CHECK(parser.ok && m.type() != "lightmap" && m.type() != "lightmapbind");
+        if (m.type() == "sync126") paired = true;
+        if (m.type() == "sync") mesh_received = false;
+        if (m.type() == "sync_end") initial_sync = true;
+        // A full snapshot sends exact GLBs directly to its recipients. Only later
+        // mesh changes use a revision126 envelope, so require the paired snapshot
+        // and check the actual mesh rather than counting an earlier legacy GLB.
+        if (paired && m.type() == "mesh" && m.j["id"].number() == double(source->id)) {
+          const auto glb = glb_json(m.bin);
+          const auto &primitive = glb["meshes"][0]["primitives"][0];
+          const int indices = primitive["indices"].integer();
+          const auto &revision = m.j["revision126"];
+          mesh_received = (revision.type == Json::Null || revision["op"].str == "final") &&
+                          indices >= 0 && glb["accessors"][indices]["count"].number() == double(corner_count);
+        }
+        if (m.type() != "ll125_chunk" || m.j["key"].str != "atlas") continue;
+        CHECK(mesh_received);
+        const auto &j = m.j;
+        const ll125::Binding binding{j["peer"].str, j["scene"].str, j["session"].str};
+        if (!receiver) receiver = std::make_unique<ll125::TransferQueue>(binding);
+        const ll125::TransferChunk chunk{{binding, "atlas", std::strtoull(j["rev"].str.c_str(), nullptr, 10),
+            size_t(j["total"].number()), size_t(j["offset"].number()), uint32_t(j["crc"].number())},
+            size_t(j["raw"].number()), j["codec"].str, m.bin};
+        std::string bytes;
+        CHECK(receiver->receive(chunk, bytes));
+        if (bytes.empty()) continue;
+        const auto end = bytes.find('\n');
+        CHECK(end != std::string::npos);
+        if (end == std::string::npos) return;
+        JsonParser message{bytes.data(), bytes.data() + end};
+        const auto atlas = message.value();
+        CHECK(message.ok && atlas["t"].str == "ll125_atlas" && !atlas["body"]["bake127"].str.empty());
+        atlases.push_back(atlas);
+        JsonWriter ack;
+        ack.obj().key("t").str("ll125_ack").key("v").integer(1).key("version").integer(1)
+            .key("feature").str("atlas").key("peer").str(binding.peer).key("scene").str(binding.scene)
+            .key("session").str(binding.session).key("owner").str("0")
+            .key("revision").str(atlas["revision"].str).key("status").str("applied").end();
+        CHECK(client.send(ack.out));
+      }
+    };
+    auto receive = [&](size_t count) {
+      for (int i = 0; i < 160; ++i) {
+        frame();
+        const auto peers = link.sessions().status();
+        if (atlases.size() >= count && peers.size() == 1 && peers.front().applied >= count &&
+            !peers.front().bake_pending) break;
+      }
+      CHECK(atlases.size() == count);
+      const auto peers = link.sessions().status();
+      CHECK(peers.size() == 1 && peers.front().applied == count && !peers.front().bake_pending);
+      return atlases.size() == count;
+    };
+    auto save = [&] {
+      CHECK(save_scene(scene, scene.path));
+      link.saved_revision(scene.clone(), 1);
+      link.saved_lighting(std::make_unique<LightingData>(data), {}, 0);
+    };
+    auto quiet = [&](size_t count) {
+      for (int i = 0; i < 24; ++i) frame();
+      CHECK(atlases.size() == count && receiver && !receiver->depth());
+    };
+    if (late_hello) {
+      // The original save has already been consumed by the initial legacy sync.
+      for (int i = 0; i < 100 && !initial_sync; ++i) frame();
+      CHECK(initial_sync && atlases.empty());
+      CHECK(client.send(hello.out));
+    }
+    if (!receive(1)) return;
+    const auto &first = atlases.front()["body"];
+    CHECK(first["pages"].size() == 1 && first["bindings"].size() == 1 && first["corners"].size() == 1);
+    CHECK(first["bindings"][0]["owner"].str == std::to_string(source->id));
+    CHECK(first["corners"][0]["owner"].str == std::to_string(source->id));
+    if (late_hello) {
+      quiet(1);
+      return;
+    }
+    const auto page = first["pages"][0]["id"].str;
+    data.pages.front().texels.front().x += 1;
+    quiet(1);
+    save();
+    if (!receive(2)) return;
+    CHECK(atlases.back()["body"]["pages"][0]["id"].str != page);
+    save();
+    quiet(2);
+    const auto peers = link.sessions().status();
+    CHECK(peers.size() == 1);
+    if (peers.size() != 1) return;
+    ll125::presets::Preset filter;
+    filter.exclude.insert("atlas");
+    CHECK(link.sessions().preset(peers.front().client, peers.front().binding, filter));
+    data.pages.front().texels.front().x += 1;
+    save();
+    quiet(2);
+    CHECK(link.sessions().preset(peers.front().client, peers.front().binding, {}));
+    allowed = false;
+    data.pages.front().texels.front().x += 1;
+    save();
+    quiet(2);
+    allowed = true;
+    data.entries.at(mesh->id).hash ^= 1;
+    save();
+    quiet(2);
+    data = {};
+    save();
+    if (!receive(3)) return;
+    CHECK(atlases.back()["body"]["clears"][0].str == std::to_string(source->id));
+    quiet(3);
+  };
+  test("1563: a paired Unity scene receives saved Blockout lighting once, after its mesh", [&] {
+    paired_atlas(false);
+  });
+  test("1563: pairing after the initial sync sends the last saved atlas without another save", [&] {
+    paired_atlas(true);
+  });
+}
+
+static void tests_round1567() {
+  test("1567: the editor wakes for a queued transfer with change-only redraw and stops after the last chunk", [] {
+    Editor ed;
+    ed.init_headless(640, 400);
+    CHECK(start_transport(ed, 0));
+    auto *link = ed.livelink_for_test();
+    if (!link || !link->running()) return;
+    net::LineClient client;
+    const bool connected = client.connect(link->port()) &&
+        client.send(R"({"t":"client","app":"Unity","ll125":"1|unity-a|ready|transport=1,atlas=1"})");
+    CHECK(connected);
+    if (!connected) return;
+    CHECK(count_of(until(ed, client, "ll125"), "ll125") == 1);
+    auto &sessions = link->sessions();
+    const auto peers = sessions.status();
+    CHECK(peers.size() == 1);
+    if (peers.size() != 1) return;
+    const auto &peer = peers.front();
+    CHECK(!sessions.has_pending_transfer());
+    for (const char *key : {"page1", "page2", "page3"})
+      CHECK(sessions.push(peer.client, peer.binding, "atlas", 1, key, 1, "payload", false));
+    CHECK(sessions.pause(peer.client, peer.binding, true));
+    ed.step_frame_headless();
+    CHECK(!sessions.has_pending_transfer());
+    CHECK(sessions.status().front().depth == 3);
+    CHECK(sessions.pause(peer.client, peer.binding, false));
+    ed.set_clock_for_test(ed.clock_for_test() + 1);
+    int chunks = 0;
+    for (int frame = 0; frame < 80 && sessions.has_pending_transfer(); ++frame) {
+      const auto messages = drain(ed, client, 1, 10);
+      chunks += count_of(messages, "ll125_chunk");
+      if (!sessions.has_pending_transfer()) break;
+      const double wake = ed.next_wakeup_for_test();
+      CHECK(wake > ed.clock_for_test() && wake <= ed.clock_for_test() + .025);
+      ed.set_clock_for_test(wake);
+    }
+    CHECK(!sessions.has_pending_transfer());
+    CHECK(chunks + count_of(drain(ed, client, 0), "ll125_chunk") == 3);
+    CHECK(ed.next_wakeup_for_test() != ed.clock_for_test() + .025);
+    CHECK(sessions.push(peer.client, peer.binding, "atlas", 1, "page4", 1, "payload", false));
+    sessions.forget(peer.client);
+    CHECK(!sessions.has_pending_transfer());
+    ed.livelink_stop();
+  });
+}
+
+static void tests_round1570() {
+  test("1570: Live Link shows the requested engine and action in the tray and its duration toast", [] {
+    using ll125::BridgeAction;
+    Editor ed;
+    ed.init_headless(800, 600);
+    ed.step_frame_headless();
+    const std::pair<BridgeAction, const char *> actions[] = {
+        {BridgeAction::Preview, "Inspecting"}, {BridgeAction::Install, "Installing"},
+        {BridgeAction::Replace, "Replacing"}, {BridgeAction::Restore, "Restoring"}};
+    const std::pair<const char *, const char *> engines[] = {
+        {"unity", "Unity"}, {"blender", "Blender"}, {"godot", "Godot"}, {"unreal", "Unreal"}};
+    for (const auto &[engine, name] : engines) {
+      for (const auto &[action, verb] : actions) {
+        const std::string label = std::string(verb) + " the " + name + " bridge";
+        ed.clear_toasts_for_test();
+        ed.bridge_job_for_test(engine, action);
+        CHECK(ed.jobs_ran_for_test(label) >= 0);
+        ed.jobs_age_for_test(label, 2.0);
+        ed.step_frame_headless();
+        CHECK(all_toasts(ed).find(label + " done in ") != std::string::npos);
+      }
+    }
+  });
+  test("1570: previewing a Unity project reports inspection before the worker returns", [] {
+    Editor ed;
+    ed.init_headless(800, 600);
+    if (ed.bridges_dir_for_test().empty()) return;
+    const std::string root = test_dir() + "/bridge-preview1570";
+    fs::make_dirs(root + "/Assets");
+    fs::make_dirs(root + "/ProjectSettings");
+    ed.clear_toasts_for_test();
+    ed.set_async_jobs_for_test(true);
+    ed.command("livelink install preview unity " + root);
+    CHECK(last_toast(ed) == "Inspecting the Unity bridge...");
+    for (int i = 0; i < 1200 && ed.bridge_job_running_for_test(); ++i) {
+      ed.bridge_job_poll_for_test();
+      std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    CHECK(!ed.bridge_job_running_for_test());
+    CHECK(!fs::exists(root + "/Packages/com.blendity.livelink"));
+  });
+}
+
+static void tests_round1571() {
+  auto wait_for_input = [](auto &source) {
+    for (int i = 0; i < 1000; ++i) {
+      if (source.take_activity()) return true;
+      std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    }
+    return false;
+  };
+  test("1571: idle Live Link handles a new client and a delayed Unity hello without input", [&] {
+    Editor ed;
+    ed.init_headless(640, 400);
+    CHECK(start_transport(ed, 0));
+    auto *link = ed.livelink_for_test();
+    if (!link || !link->running()) return;
+    net::LineClient client;
+    CHECK(client.connect(link->port()));
+    CHECK(wait_for_input(*link));
+    CHECK(!link->take_activity());
+    ed.step_frame_headless();
+    CHECK(count_of(drain(ed, client, 0), "sync_end") == 1);
+    CHECK(client.send(R"({"t":"client","app":"Unity","ll125":"1|unity-a|ready|transport=1,atlas=1"})"));
+    CHECK(wait_for_input(*link));
+    CHECK(!link->take_activity());
+    ed.step_frame_headless();
+    CHECK(count_of(drain(ed, client, 0), "ll125") == 1);
+    CHECK(link->sessions().status().size() == 1);
+    client.close();
+    CHECK(wait_for_input(*link));
+    CHECK(!link->take_activity());
+    ed.step_frame_headless();
+    CHECK(link->sessions().status().empty());
+    ed.livelink_stop();
+  });
+  test("1571: a saved wall finishes its background upload using only scheduled frames", [&] {
+    Editor ed;
+    ed.init_headless(640, 400);
+    ed.scene().path.clear();
+    auto *wall = make_cube(ed, "Gallery wall");
+    CHECK(wall != nullptr);
+    if (!wall) return;
+    const auto path = fs::join(test_dir(), "Idle-" + std::to_string(test_run_stamp()) + ".scene");
+    ed.command("save " + path);
+    CHECK(fs::exists(path));
+    CHECK(ed.livelink_start(0));
+    auto *link = ed.livelink_for_test();
+    if (!link || !link->running()) return;
+    net::LineClient client;
+    CHECK(client.connect(link->port()));
+    CHECK(wait_for_input(*link));
+    ed.set_clock_for_test(10);
+    ed.step_frame_headless();
+    CHECK(link->has_pending_work());
+    // Finish the worker between frames. The main thread must still consume
+    // its completion and the saved scene's deferred comparison.
+    link->wait_meshes_for_test();
+    int frames = 0;
+    while (frames < 100 && link->has_pending_work()) {
+      const double wake = ed.next_wakeup_for_test();
+      CHECK(wake > ed.clock_for_test() && wake <= ed.clock_for_test() + .025);
+      if (wake <= ed.clock_for_test()) break;
+      ed.set_clock_for_test(wake);
+      ed.step_frame_headless();
+      ++frames;
+    }
+    CHECK(frames > 0);
+    CHECK(!link->has_pending_work());
+    const auto messages = drain(ed, client, 0);
+    CHECK(count_of(messages, "sync_end") == 1);
+    // Headless startup can include another mesh. Require one delivery per
+    // actual scene mesh, including exactly one for the new gallery wall.
+    int expected = 0;
+    ed.scene().for_each([&](GameObject &object) {
+      if (!object.mesh_filter() || !object.mesh_filter()->mesh) return;
+      ++expected;
+      CHECK(std::count_if(messages.begin(), messages.end(), [&](const Message &m) {
+        return m.type() == "mesh" && (uint64_t)m.j["id"].number() == object.id;
+      }) == 1);
+    });
+    CHECK(expected > 0 && count_of(messages, "mesh") == expected);
+    CHECK(ed.next_wakeup_for_test() != ed.clock_for_test() + .025);
+    ed.livelink_stop();
+  });
+  test("1607: the deadline reader catches a queued hello and releases silent and partial clients", [&] {
+    net::Server server;
+    CHECK(server.start(0));
+    net::LineClient silent, partial, introduced;
+    for (auto *client : {&silent, &partial, &introduced}) {
+      CHECK(client->connect(server.port()));
+      CHECK(wait_for_input(server));
+    }
+    // Use a grace shorter than the idle reader poll. The first deadline
+    // check must request a read before it can release either incomplete peer.
+    CHECK(partial.send_bytes("{"));
+    CHECK(introduced.send(R"({"t":"client","app":"Unity"})"));
+    std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    auto admitted = server.take_new_clients(5);
+    CHECK(admitted.size() <= 1);
+    std::vector<std::string> hellos;
+    for (int i = 0; i < 1000; ++i) {
+      for (int id : admitted) hellos.push_back(server.client_hello(id));
+      if (!server.has_new_clients()) break;
+      std::this_thread::sleep_for(std::chrono::milliseconds(1));
+      admitted = server.take_new_clients(5);
+    }
+    CHECK(!server.has_new_clients() && hellos.size() == 3);
+    CHECK(std::count(hellos.begin(), hellos.end(), R"({"t":"client","app":"Unity"})") == 1);
+    CHECK(std::count(hellos.begin(), hellos.end(), "") == 2);
+    server.stop();
+  });
+  test("1607: a waiting connection misses broadcasts and can close before admission", [&] {
+    net::Server server;
+    CHECK(server.start(0));
+    net::LineClient client;
+    CHECK(client.connect(server.port()));
+    CHECK(wait_for_input(server));
+    CHECK(server.take_new_clients(200).empty() && server.has_new_clients());
+    server.broadcast(R"({"t":"change"})");
+    CHECK(server.stats().queued_bytes == 0 && server.stats().messages == 0);
+    client.close();
+    CHECK(wait_for_input(server));
+    CHECK(server.take_new_clients(200).empty() && !server.has_new_clients());
+    CHECK(client.connect(server.port()));
+    CHECK(wait_for_input(server));
+    CHECK(server.take_new_clients(200).empty() && server.has_new_clients());
+    server.stop();
+    CHECK(!server.has_new_clients() && !server.take_activity());
+  });
+  test("1571: only complete return lines wake the editor and all remain available", [&] {
+    net::Server server;
+    CHECK(server.start(0));
+    net::LineClient client;
+    CHECK(client.connect(server.port()));
+    CHECK(wait_for_input(server));
+    const auto fresh = server.take_new_clients();
+    CHECK(fresh.size() == 1);
+    if (fresh.size() != 1) return;
+    const int id = fresh.front();
+    CHECK(client.send("{}"));
+    CHECK(wait_for_input(server));
+    CHECK(server.client_hello(id) == "{}");
+    server.reset_lines(id);
+    CHECK(client.send_bytes("{"));
+    for (int i = 0; i < 1000 && !server.client_stats(id).inbound_bytes; ++i)
+      std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    CHECK(server.client_stats(id).inbound_bytes == 1);
+    CHECK(!server.take_activity());
+    CHECK(client.send_bytes("}\n{}\n"));
+    for (int i = 0; i < 1000 && server.client_stats(id).inbound_lines != 2; ++i)
+      std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    CHECK(server.take_activity());
+    CHECK(!server.take_activity());
+    const auto lines = server.take_lines(id);
+    CHECK(lines.size() == 2 && lines[0] == "{}" && lines[1] == "{}");
+    server.stop();
+    CHECK(!server.take_activity());
+  });
+}
+
 void run_livelink_tests() {
+  test("1598: glass panes stay see-through on Live Link without changing the source", [] {
+    using namespace artist126::material;
+    for (auto name : {"Glass", "Frosted Glass"}) {
+      auto source = make_material_preset(name);
+      auto native = closest_native_surface(*source);
+      CHECK(native.has_value());
+      if (!native) return;
+      for (const auto &surface : {source, std::make_shared<Material>(*native)}) {
+        auto glass = glass_for_link(source, surface);
+        CHECK(glass->surface == int(MaterialSurface::Transparent));
+        CHECK(glass->base_color == source->base_color && glass->roughness == source->roughness);
+        CHECK(glass->alpha > 0 && glass->alpha < 1);
+        CHECK((glass->alpha > 0.3f) == (source->roughness > 0));
+        const auto data = gltf_material_json(*glass);
+        JsonParser parser{data.data(), data.data() + data.size()};
+        auto j = parser.value();
+        CHECK(parser.ok && j["alphaMode"].str == "BLEND");
+        CHECK_NEAR(j["pbrMetallicRoughness"]["baseColorFactor"][3].number(), glass->alpha, 1e-5);
+      }
+      CHECK(source->surface == int(MaterialSurface::Glass) && source->alpha == 1);
+      source->alpha = 0.25f;
+      CHECK(glass_for_link(source, source)->alpha == 0.25f);
+      CHECK(glass_for_link(source, std::make_shared<Material>(*native))->alpha == 1);
+    }
+    auto tint = make_material_preset("Transparent");
+    CHECK(glass_for_link(tint, tint) == tint);
+  });
+  tests_round1571();
+  tests_round1570();
+  tests_round1567();
+  tests_save1549();
   test("0861: Live Link reports the current bridge only and reconnects after Stop", [] {
     Editor ed;
     ed.init_headless(1300, 880);
@@ -3100,7 +4019,7 @@ void run_livelink_tests() {
     const auto name = ed.scene().path.empty() ? std::string("Unsaved scene") : fs::filename(ed.scene().path);
     CHECK(ed.button_rect_for_test("livelink:source:" + name, row));
     for (const std::string app : {"First", "Second"}) {
-      const bool started = ed.livelink_start(0);
+      const bool started = start_transport(ed, 0);
       CHECK(started);
       if (!started) return;
       net::LineClient client;
@@ -3120,7 +4039,7 @@ void run_livelink_tests() {
   test("0904: Live Link keeps only current mesh jobs through repeated LOD changes, deletion and a late join", [] {
     Editor ed;
     ed.init_headless(640, 400);
-    CHECK(ed.livelink_start(0));
+    CHECK(start_transport(ed, 0));
     auto *link = ed.livelink_for_test();
     if (!link || !link->running()) return;
     link->set_interval_for_test(0);

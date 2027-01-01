@@ -86,6 +86,99 @@ class CoverageMapTest(unittest.TestCase):
         result = self.audit("--check")
         self.assertIn("| command | `focus` | 3 |", result.stdout)
 
+    def test_top_level_cpp_sources_match_the_build_list(self):
+        self.write_witnesses("")
+        self.nested_test("editor_journey.cpp", 'ed.command("focus");')
+        self.nested_test("other/editor_journey.cpp", 'ed.command("focus");')
+        result = self.audit("--check")
+        self.assertIn("| command | `focus` | 1 |", result.stdout)
+        self.assertIn("2 tests read", result.stdout)
+
+    def test_collider_and_live_link_sources_match_the_build_list(self):
+        self.write_witnesses("")
+        for path in ("ac123/test_batch.cpp", "ll125/test_1063.cpp"):
+            self.nested_test(path, 'ed.command("focus");')
+        for path in ("ac123/helper.cpp", "ac123/sub/test_batch.cpp", "ll125/test_106.cpp",
+                     "ll125/test_106x.cpp", "ll125/test_10630.cpp", "ll125/sub/test_1063.cpp"):
+            self.nested_test(path, 'ed.command("focus");')
+        result = self.audit("--check")
+        self.assertIn("| command | `focus` | 2 |", result.stdout)
+        self.assertIn("3 tests read", result.stdout)
+
+    def test_inline_and_callback_registrations_stop_at_their_own_call(self):
+        self.witnesses.write_text(
+            '  test("focus", callback);\n'
+            '  test("focus", [] { CHECK(true); });\n'
+            '  test("split "\n       "title", [] { auto json = R"data({"value":")"})data"; });\n'
+            '  // test("comment", [] { ed.command("focus"); });\n'
+            '  test("focus", [] { CHECK(name == ")"); ed.command("focus"); });\n'
+            '    test("focus", [] { ed.command("focus"); });\n'
+            '  void unrelated() { ed.command("focus"); }\n', encoding="utf-8")
+        result = self.audit("--check")
+        self.assertIn("| command | `focus` | 2 |", result.stdout)
+        self.assertIn("5 tests read", result.stdout)
+
+    def test_multiline_raw_strings_cannot_register_tests_or_end_a_witness(self):
+        self.witnesses.write_text('''  test("data", [] {
+    const char *data = R"json(
+      });
+      test("fake", [] { ed.command("focus"); });
+    )json";
+  });
+  test("real", [] {
+    auto data = R"(
+      );
+    )";
+    ed.command("focus");
+  });
+''', encoding="utf-8")
+        result = self.audit("--check")
+        self.assertIn("| command | `focus` | 1 | real", result.stdout)
+        self.assertIn("2 tests read", result.stdout)
+
+    def test_library_download_needs_registered_enabled_click_and_request(self):
+        with self.controls.open("a", encoding="utf-8") as controls:
+            controls.write('u.button({0, 0, 20, 20}, "Download...");\n'
+                           'u.button({0, 0, 20, 20}, "Download");\n')
+        fixture = '''struct LibraryDownloadTests {
+  static void check(int width) {
+    ed.button_rect_for_test("Download...", download);
+    const int x = download.x + download.w / 2, y = download.y + download.h / 2;
+    switch_libraries(false);
+    r34_click(ed, x, y);
+    switch_libraries(true);
+    r34_click(ed, x, y);
+    CHECK(ed.upd_.manual && ed.upd_.want_libs && !ed.upd_.download);
+  }
+  static void run() {
+    test("Download...", [] { check(640); });
+    test("Download...", [] { ed.button_rect_for_test("Download...", r); });
+  }
+};
+void run_editor_tests() {
+  bl::LibraryDownloadTests::run();
+  test("other", [] { ed.command("focus"); check(1280); });
+}
+'''
+        self.write_baseline(self.known + [["button", "Download"]])
+        self.witnesses.write_text(fixture, encoding="utf-8")
+        result = self.audit("--check", "--widget-baseline")
+        self.assertIn("| widget:button | `Download...` | 1 | Download...", result.stdout)
+        self.assertIn("| widget:button | `Download` | 0 |", result.stdout)
+        for missing in ("bl::LibraryDownloadTests::run();", "check(640);", "switch_libraries(true);",
+                        "CHECK(ed.upd_.manual && ed.upd_.want_libs && !ed.upd_.download);"):
+            with self.subTest(missing=missing):
+                self.witnesses.write_text(fixture.replace(missing, ""), encoding="utf-8")
+                result = self.audit("--check", "--widget-baseline", status=1)
+                self.assertIn("New uncovered widget: button 'Download...'", result.stderr)
+        for expression in ("!ed.upd_.want_libs", "!(ed.upd_.want_libs)", "ed.upd_.want_libs == false",
+                           "ed.upd_.want_libs && ready ? confirmed : idle", "ed.upd_.want_libs || ready", "is_disabled(ed.upd_.want_libs)"):
+            with self.subTest(expression=expression):
+                self.witnesses.write_text(fixture.replace("ed.upd_.want_libs", expression), encoding="utf-8")
+                result = self.audit("--check", "--widget-baseline", status=1)
+                self.assertIn("New uncovered widget: button 'Download...'", result.stderr)
+                self.assertIn("| widget:button | `Download...` | 0 |", result.stdout)
+
     def test_unbuilt_sources_and_comments_cannot_cover_required_routes(self):
         self.write_witnesses("")
         for path in ("vg124/test_123.cpp", "vg124/test_123x.cpp", "vg124/test_12345.cpp",
@@ -120,6 +213,36 @@ class CoverageMapTest(unittest.TestCase):
         self.controls.write_text(original, encoding="utf-8")
         stale = self.audit("--check", "--widget-baseline", status=1)
         self.assertIn("Stale widget baseline entry: button 'Edit UVs'", stale.stderr)
+
+    def test_face_assignment_requires_a_recorded_rectangle_and_click(self):
+        with self.controls.open("a", encoding="utf-8") as controls:
+            controls.write('Recti assign{x, y, w, h};\nu.button(assign, "Assign to Faces");\n')
+        self.write_witnesses('ed.command("focus");\nCHECK(find("Assign to Faces", assign));')
+        failed = self.audit("--check", "--widget-baseline", status=1)
+        self.assertIn("New uncovered widget: button 'Assign to Faces'", failed.stderr)
+        self.write_witnesses('ed.command("focus");\nCHECK(ed.button_rect_for_test("Assign to Faces", assign));')
+        failed = self.audit("--check", "--widget-baseline", status=1)
+        self.assertIn("New uncovered widget: button 'Assign to Faces'", failed.stderr)
+        lookup = ('ed.command("focus");\n'
+                  'auto find = [&](const std::string &name, Recti &r) { return ui.button_rects.find(name); };\n'
+                  'CHECK(find("Assign to Faces", assign));\n')
+        events = 'for (auto event : {R34ET::MouseDown, R34ET::MouseUp})\n'
+        self.write_witnesses(lookup + events +
+                             '  step({r34_mouse(event, slot.x, slot.y)});\n'
+                             'for (auto event : {R34ET::MouseMove})\n'
+                             '  step({r34_mouse(event, assign.x, assign.y)});')
+        failed = self.audit("--check", "--widget-baseline", status=1)
+        self.assertIn("New uncovered widget: button 'Assign to Faces'", failed.stderr)
+        self.write_witnesses(lookup + events +
+                             '  step({r34_mouse(event, assign.x + assign.w / 2, assign.y + assign.h / 2)});')
+        passed = self.audit("--check", "--widget-baseline")
+        self.assertIn("| widget:button | `Assign to Faces` | 1 | fixture interaction", passed.stdout)
+
+    def test_renaming_face_assignment_exposes_the_new_label(self):
+        with self.controls.open("a", encoding="utf-8") as controls:
+            controls.write('Recti assign{x, y, w, h};\nu.button(assign, "Apply to Faces");\n')
+        failed = self.audit("--check", "--widget-baseline", status=1)
+        self.assertIn("New uncovered widget: button 'Apply to Faces'", failed.stderr)
 
     def test_matching_widget_baseline_keeps_required_route_gate(self):
         self.write_witnesses("")

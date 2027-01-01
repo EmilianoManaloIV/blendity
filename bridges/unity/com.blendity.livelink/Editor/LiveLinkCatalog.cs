@@ -50,6 +50,7 @@ namespace Blendity.LiveLink
         {
             if (requested != 0) Submit("cancel", requested);
             requested = 0;
+            registration = null;
             catalogRevision = null;
             liveOwners.Clear();
             removals.Clear();

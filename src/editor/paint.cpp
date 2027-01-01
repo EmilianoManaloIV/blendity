@@ -5,6 +5,7 @@
 // tiles it touched; fills by polygroup, island, material or object; the material's albedo texture written during the
 // stroke so the views follow the dabs.
 #include "editor.h"
+#include "export_session.h"
 #include "../core/core.h"
 #include "../core/jobs.h"
 #include "../core/ramp.h"
@@ -1823,9 +1824,24 @@ void Editor::export_textures_command(const std::vector<std::string> &t) {
   const std::string packing = to_lower(arg(2, "gltf"));
   std::string dir = arg(3, "Exports/Textures");
   const bool assign = std::find(t.begin(), t.end(), "--assign") != t.end();
-  if (dir == "--assign") dir = "Exports/Textures";
+  if (dir == "--assign" || dir == "--allow-jpeg") dir = "Exports/Textures";
   std::vector<std::string> files;
-  if (!export_texture_set(*pt, packing, resolve_asset_path(dir), files, &why)) {
+  export_session::Session session;
+  if (!artist_ready_[0] || !export_session::load(session, artist_raw_[0])) {
+    Log::warn("Check project and Hub export preferences.");
+    return;
+  }
+  TextureSetOptions options;
+  auto fields = [&](const char *category) {
+    auto result = export_preferences::resolve(session.global, session.project, {}, {}, {}, category).texture;
+    if (*category && to_lower(result.format) == "jpeg") result.format = "png";  // data channels require lossless pixels
+    return result;
+  };
+  options.color = fields("");
+  options.normal = fields("normal");
+  options.material = fields("material");
+  options.allow_jpeg = std::find(t.begin(), t.end(), "--allow-jpeg") != t.end();
+  if (!export_texture_set(*pt, packing, resolve_asset_path(dir), files, &why, options)) {
     Log::warn("export textures: %s", why.c_str());
     return;
   }
@@ -1837,7 +1853,7 @@ void Editor::export_textures_command(const std::vector<std::string> &t) {
     return;
   }
   /* The material needs one image per channel. Reuse the files when the export already used the separate packing. */
-  if (packing != "separate" && !export_texture_set(*pt, "separate", resolve_asset_path(dir), files, &why)) {
+  if (packing != "separate" && !export_texture_set(*pt, "separate", resolve_asset_path(dir), files, &why, options)) {
     Log::warn("export textures --assign: %s", why.c_str());
     return;
   }

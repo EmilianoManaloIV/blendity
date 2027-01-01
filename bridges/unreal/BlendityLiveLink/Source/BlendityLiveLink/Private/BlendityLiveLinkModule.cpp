@@ -69,7 +69,7 @@ private:
 		const FBlendityLinkApplier* A = Client.GetApplier();
 		if (!A)
 			return FText::GetEmpty();
-		return FText::FromString(FString::Printf(TEXT("%d messages, %d objects%s"), Client.Messages, A->ObjectCount(), A->IsPlaying() ? TEXT(" - Blendity is in Play mode") : TEXT("")));
+		return FText::FromString(FString::Printf(TEXT("%s | %d messages, %d objects%s"), *A->MeshProgress(), Client.Messages, A->ObjectCount(), A->IsPlaying() ? TEXT(" - Blendity is in Play mode") : TEXT("")));
 	}
 
 	TSharedRef<SDockTab> SpawnTab(const FSpawnTabArgs&)
@@ -133,7 +133,7 @@ private:
 			+ SVerticalBox::Slot().AutoHeight().Padding(6)
 			[
 				SNew(STextBlock).AutoWrapText(true).Text(LOCTEXT("VolumeScope",
-					"Use one Blendity scene per level. Baking updates matching group IDs in the current level."))
+					"Linked lighting is a preview. Baking scene assets disconnects the preview and does not build Unreal lighting. Paired textures use PNG and leave native import settings unchanged. Restore or unlink missing previews below. Use one scene per level. Volume baking updates matching group IDs."))
 			]
 			+ SVerticalBox::Slot().AutoHeight().Padding(6)
 			[

@@ -4,11 +4,13 @@
 // (Nielsen H9: help the user recognise, diagnose and recover). The log line stays, so the Console and the tests reading
 // the log see nothing new. The HCI study's instrument writes the same events to a file when BLENDITY_HCI_LOG names one.
 #include "editor.h"
+#include "blockout_snap.h"
 #include "editor_collaboration.h"
 
 #include "../core/core.h"
 
 #include <algorithm>
+#include <array>
 #include <cstdlib>
 #include <fstream>
 #include <string_view>
@@ -222,12 +224,15 @@ void Editor::toasts_poll() {
 
 /* The clicks on the toasts, taken before the Scene view's own handling: the text opens the Console, the Fix button runs
  * its command (deferred a frame, as a palette command is). The rectangles are the last draw's. */
-bool Editor::toasts_update(const Recti &) {
+bool Editor::toasts_update(const Recti &view) {
   if (toasts_.empty() || toast_rects_.empty()) return false;
   auto &u = ui_;
+  // Adjust Last paints after the notices. Its actual bounds win on the frame it changes size.
+  if (scene_drawn_ && !last_op_hidden_ &&
+      (u.hovered(obj_last_rect_) || u.hovered(last_op_rect_))) return false;
   bool over = false;
   for (const ToastRects &tr : toast_rects_) {
-    if (!u.hovered(tr.frame)) continue;
+    if (!u.hovered(tr.frame.intersect(view))) continue;
     over = true;
     const auto it = std::find_if(toasts_.begin(), toasts_.end(), [&](const Toast &t) { return t.text == tr.key; });
     if (it != toasts_.end()) it->born = clock_now() - 0.5;  // (the timer waits while the pointer is on it: 2.5 s left once it leaves)
@@ -252,28 +257,120 @@ void Editor::draw_toasts(const Recti &view) {
   if (toasts_.empty()) return;
   auto &u = ui_;
   const int lh = u.font.line_height(), pad = u.px(8), gap = u.px(6);
-  int y = view.y + u.px(10);
-  for (size_t i = 0; i < toasts_.size(); i++) {
-    Toast &t = toasts_[i];
-    std::string text = t.text;
-    if (t.count > 1) text += strprintf("  x%d", t.count);
+  const int min_h = std::max(lh + 2 * pad, tablet_ ? u.px(34) : 0);
+  const int chrome = 2 * pad + lh;
+  Recti area = view.shrink(u.px(10));
+  int bottom = area.bottom();
+  if (scene_drawn_) {
+    // These controls draw later and need their full hit areas even on the first frame.
+    const bool panel = !last_op_hidden_ && obj_last_valid();
+    if (room_.active || (!playing_ && !edit_mode_ && scene_ && blockout_snap::selected(*scene_, selection_))) {
+      const Recti bar = blockout_snap::placement_bar(u, view, panel);
+      if (!bar.empty()) bottom = std::min(bottom, bar.y - gap);
+    }
+    if (panel || (!last_op_hidden_ && edit_mode_ && last_op_valid())) {
+      // Prefer the full width above the last measured panel. Until it has drawn,
+      // or while it expands, use the strip beside it to avoid covering its controls.
+      const Recti measured = panel ? obj_last_rect_ : last_op_rect_;
+      const bool open = panel ? obj_last_open_ : last_op_open_;
+      const int reserve = blockout_snap::adjust_panel_width(u, view) + gap;
+      const int top = scene_drawn_ && !piloted_camera() ? view_gizmo_rect(view).bottom() + gap : area.y;
+      const bool beside = area.w - reserve >= chrome + lh;
+      if (!measured.empty() && measured.intersect(view) == measured &&
+          (!open || measured.h > u.row_h() + u.px(6)) &&
+          (!beside || measured.y - gap - top >= min_h + lh)) {
+        bottom = std::min(bottom, measured.y - gap);
+      }
+      else {
+        area.x += reserve;
+        area.w -= reserve;
+      }
+    }
+  }
+  if (scene_drawn_ && !piloted_camera()) {
+    // draw_scene_view paints the statistics and gizmo over the toasts. Reserve
+    // the tallest statistics block, including the extra Edit Mode row.
+    const int rows = (edit_mode_ ? 6 : 5) + (shading_ == Shading::Shaded ? 1 : 0);
+    if (show_stats_) area.y = view.y + u.px(8) + rows * lh + gap;
+    const Recti gizmo = view_gizmo_rect(view);
+    const int below = std::max(area.y, gizmo.bottom() + gap);
+    const int left_width = gizmo.x - gap - area.x;
+    if (bottom - below >= min_h + lh || left_width < chrome + lh) area.y = below;
+    else area.w = left_width;  // A shallow view still has room beside the gizmo.
+  }
+  area.h = bottom - area.y;
+  // Measure the whole stack before placing it. A wrapped warning can take
+  // several rows, and clipping it early would hide its remedy.
+  struct NoticeLayout {
+    std::string text;
+    std::vector<std::pair<size_t, size_t>> lines;
+    int width = 0, height = 0, button_width = 0;
+    size_t shown = 0;
+  };
+  std::array<NoticeLayout, 3> layouts;
+  size_t visible = 0;
+  int y = area.y;
+  for (Toast &t : toasts_) {
+    const int available = area.bottom() - y;
+    if (available < min_h || area.w < chrome + lh || visible == layouts.size()) break;
+    auto &layout = layouts[visible++];
+    auto &text = layout.text;
+    // Limit per-frame measurement and wrapping of long diagnostics. Keep the full log key.
+    size_t end_byte = std::min<size_t>(t.text.size(), 2048);
+    while (end_byte && end_byte < t.text.size() && (t.text[end_byte] & 0xc0) == 0x80) --end_byte;
+    text = t.text.substr(0, end_byte);
+    if (end_byte < t.text.size()) text += "...";
+    else if (t.count > 1) text += strprintf("  x%d", t.count);
     auto *action = notice_find(t.notice);
     if (action && !notice_ready(*action)) action->command = nullptr;
-    const int bw = !action || !action->command ? 0 : u.font.text_width("Fix: " + t.fix_label) + u.px(28);
-    const int w = std::min(view.w - u.px(40), u.font.text_width(text) + 2 * pad + lh + (bw ? bw + gap : 0));
-    const Recti r{view.x + (view.w - w) / 2, y, w, tablet_ ? std::max(lh + 2 * pad, u.px(34)) : lh + 2 * pad};  // (task 0270: 7 mm in Tablet Mode)
+    int bw = !action || !action->command ? 0 : u.font.text_width("Fix: " + t.fix_label) + u.px(28);
+    if (bw) {
+      // Keep a usable Fix target even when the full caption only fits in its tooltip.
+      bw = std::min(bw, area.w - chrome - gap - lh);
+      if (bw < u.font.text_width("Fix") + 2 * pad) bw = 0;
+    }
+    const int extra = chrome + (bw ? bw + gap : 0);
+    layout.button_width = bw;
+    layout.width = std::min(area.w, u.font.text_width(text) + extra);
+    layout.lines = u.wrap_lines(text, layout.width - extra);
+    layout.shown = std::min(layout.lines.size(), size_t((available - 2 * pad) / lh));
+    layout.height = std::max(min_h, int(layout.shown) * lh + 2 * pad);
+    y += layout.height + gap;
+  }
+  // Keep the center free for picking and the Move handle. In a shallow
+  // view, use the full space reserved above so the warning stays readable.
+  const int lower = view.y + view.h / 2 + u.px(64);
+  const int stack_height = y - area.y - gap;
+  y = area.y;
+  if (scene_drawn_) y = std::max(area.y, std::min(lower, bottom - stack_height));
+  for (size_t i = 0; i < visible; i++) {
+    Toast &t = toasts_[i];
+    const auto &layout = layouts[i];
+    const auto &text = layout.text;
+    const auto &lines = layout.lines;
+    const size_t count = layout.shown;
+    const int w = layout.width, bw = layout.button_width;
+    const int extra = chrome + (bw ? bw + gap : 0);
+    const Recti r{area.x + (area.w - w) / 2, y, w, layout.height};
     const uint32_t accent = t.level == LogLevel::Error ? u.theme.error : t.level == LogLevel::Warning ? u.theme.warning : u.theme.accent;
     u.frame(r, u.theme.button, accent, u.px(4));
     const int a = lh - u.px(4);
     const ui::Icon icon = t.level == LogLevel::Error ? ui::Icon::Error : t.level == LogLevel::Warning ? ui::Icon::Warning : ui::Icon::Info;
     u.draw_icon(icon, {r.x + pad, r.y + (r.h - a) / 2, a, a}, accent);
-    const Recti tr{r.x + pad + lh, r.y, std::max(0, w - 2 * pad - lh - (bw ? bw + gap : 0)), r.h};
-    u.canvas.text_ellipsis(u.font, tr.x, tr.y + (tr.h - lh) / 2, tr.w, text, u.theme.text_bright);
+    const Recti tr{r.x + pad + lh, r.y, w - extra, r.h};
+    int ty = tr.y + (tr.h - int(count) * lh) / 2;
+    for (size_t line = 0; line < count; ++line, ty += lh) {
+      const auto [start, end] = lines[line];
+      if (line + 1 == count && count < lines.size())
+        u.canvas.text_ellipsis(u.font, tr.x, ty, tr.w, text.substr(start, end - start) + "...", u.theme.text_bright);
+      else
+        u.canvas.text(u.font, tr.x, ty, text.c_str() + start, end - start, u.theme.text_bright);
+    }
     ToastRects rects;
     rects.frame = r, rects.text = tr, rects.key = t.text, rects.notice = bw ? t.notice : 0;
     if (u.record_buttons) u.button_rects["toast:" + t.text] = r;  // (for the tests: a toast hovered or clicked by its text)
     if (bw) {
-      const Recti fb{r.right() - pad - bw, r.y + u.px(3), bw, r.h - u.px(6)};
+      const Recti fb{r.right() - pad - bw, r.y + (r.h - min_h) / 2 + u.px(3), bw, min_h - u.px(6)};
       // Pointer presses were consumed in toasts_update. Also allow keyboard activation.
       if (artist126::ui126::draw_accessible_control(u, fb,
           {"notice." + std::to_string(t.notice), "Fix: " + t.fix_label, text, false, true}, ui::Icon::Play))

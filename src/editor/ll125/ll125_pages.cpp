@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "ll125_pages.h"
 #include "../../render/lightmapper.h"
+#include "../../image/lightmap_export.h"
 #include <algorithm>
 #include <utility>
 
@@ -14,7 +15,8 @@ bool matches_page(const Lightmap &plane, const Lightmap &rgb) {
 }
 
 bool encode_page(const LightingData &data, size_t index, bool direction, bool mask,
-                 std::vector<uint8_t> &bytes) {
+                 const export_preferences::Fields &lightmap, std::vector<uint8_t> &bytes,
+                 export_results::Result &result) {
   const Lightmap &rgb = data.pages[index];
   if (rgb.width <= 0 || rgb.height <= 0 || rgb.width > 2048 || rgb.height > 2048 ||
       rgb.texels.size() != size_t(rgb.width) * rgb.height) return false;
@@ -59,13 +61,18 @@ bool encode_page(const LightingData &data, size_t index, bool direction, bool ma
       page.mask.insert(page.mask.end(), {v.x, v.y, v.z, m.alpha.empty() ? 1.0f : m.alpha[i]});
     }
   }
-  return encode_atlas(page, bytes);
+  auto copy = image_export::export_lightmap(page, lightmap, {});
+  if (!copy.error.empty() || copy.atlas.empty()) return false;
+  result = export_results::lightmap(copy, page, lightmap);
+  bytes.swap(copy.atlas);
+  return true;
 }
 
 }  // namespace
 
 bool BakeTransfer::prepare(const LightingData &data, const std::vector<BakeOwner> &owners,
-                           bool direction, bool mask, BakeDelta &out) {
+                           bool direction, bool mask, BakeDelta &out, bool complete,
+                           const export_preferences::Fields &lightmap) {
   if (generation_ == UINT64_MAX) return false;
   direction = direction && !data.dir_pages.empty() && !owners.empty();
   mask = mask && !data.mask_pages.empty() && !owners.empty();
@@ -80,14 +87,15 @@ bool BakeTransfer::prepare(const LightingData &data, const std::vector<BakeOwner
     auto &hash = hashes[item.page];
     if (!hash) {
       std::vector<uint8_t> bytes;
-      if (!encode_page(data, item.page, direction, mask, bytes)) return false;
+      if (!encode_page(data, item.page, direction, mask, lightmap, bytes, delta.results[item.page])) return false;
       hash = atlas_hash(bytes);
       next.pages.insert(hash);
-      if (!known_.pages.count(hash)) {
+      if (complete || !known_.pages.count(hash)) {
         auto inserted = delta.pages.try_emplace(hash, std::move(bytes));
         if (!inserted.second && inserted.first->second != bytes) return false;
       }
     }
+    if (complete) next.indices.emplace(item.owner, item.page);
     AtlasBinding binding = item.binding;
     binding.page = hash;
     auto &encoded = next.bindings[item.owner];
@@ -95,6 +103,14 @@ bool BakeTransfer::prepare(const LightingData &data, const std::vector<BakeOwner
     auto old = known_.bindings.find(item.owner);
     if (old == known_.bindings.end() || old->second != encoded || uncertain_.count(item.owner))
       delta.bindings.emplace(item.owner, encoded);
+  }
+
+  // Send every dependency on a change, even after a successful receipt.
+  if (complete) {
+    if (!awaiting_ && next.bindings == known_.bindings && next.indices == known_.indices)
+      delta.pages.clear();
+    else
+      delta.bindings = next.bindings;
   }
 
   // An acknowledgement can be lost after application. Until the next confirmed

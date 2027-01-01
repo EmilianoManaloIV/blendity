@@ -38,7 +38,12 @@ fi
 STAGE=build/package/dmg
 rm -rf "$STAGE"
 mkdir -p "$STAGE"
-cp -R "$APP" "$STAGE/"
+cp -R "$APP" "$STAGE/Blendity $VERSION.app"
+# Keep the release smoke test's path valid after mounting. Finder should
+# offer only the versioned bundle for dragging into Applications.
+ln -s "Blendity $VERSION.app" "$STAGE/Blendity.app"
+chflags -h hidden "$STAGE/Blendity.app"
+test -x "$STAGE/Blendity.app/Contents/MacOS/Blendity"
 ln -s /Applications "$STAGE/Applications"
 rm -f "$OUT/Blendity-$VERSION-macos.dmg"
 hdiutil create -volname "Blendity $VERSION" -srcfolder "$STAGE" -ov -format UDZO "$OUT/Blendity-$VERSION-macos.dmg"

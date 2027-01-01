@@ -97,7 +97,8 @@ void FBlendityBulk::Consume(FBlendityLinkApplier& Link, const blendity_link::Mes
 	uint64& Latest = Atlas ? AtlasRevision : AssetRevision;
 	auto Reject = [&]() { Link.Receipt(Reply, false); };
 	auto Found = Jobs.find(Key);
-	if (Rev <= Latest || (Found != Jobs.end() && Rev < Found->second.Revision))
+	const bool Replay = Atlas && Rev == Latest && !AtlasContent.empty();
+	if ((!Replay && Rev <= Latest) || (Found != Jobs.end() && Rev < Found->second.Revision))
 	{
 		// A replay is one rejected transaction, not one receipt per chunk.
 		if (J["offset"].num == 0) Reject();
@@ -138,9 +139,14 @@ void FBlendityBulk::Consume(FBlendityLinkApplier& Link, const blendity_link::Mes
 		Inner["feature"].str != Reply["feature"].str || Inner["owner"].str != Owner ||
 		Inner["revision"].str != J["rev"].str || Inner.has("bin") || !Number(Inner["v"], 1) || !Inner["v"].num)
 		return Reject();
-	const bool Ok = Atlas ? AtlasDelta(Link, Inner["body"], Data.data() + N + 1, Data.size() - N - 1) :
+	if (Replay && Inner["body"]["bake127"].str != AtlasContent) return Reject();
+	const bool Ok = Atlas ? AtlasDelta(Link, Inner["body"], Data.data() + N + 1, Data.size() - N - 1, Replay) :
 		Data.size() == N + 1 && AssetsDelta(Link, int64(revision(Owner)), Inner["body"]);
-	if (Ok) Latest = Rev;
+	if (Ok)
+	{
+		Latest = Rev;
+		if (Atlas) AtlasContent = Inner["body"]["bake127"].str;
+	}
 	Link.Receipt(Reply, Ok);
 }
 
@@ -290,6 +296,7 @@ void FBlendityBulk::InvalidateChart(int64 Owner)
 {
 	const auto* Chart = Charts.Find(Owner);
 	if (!Chart) return;
+	AtlasContent.clear();
 	const uint64 Page = Chart->Page;
 	Charts.Remove(Owner);
 	for (const auto& Entry : Charts)

@@ -8,6 +8,7 @@
 //             or Brush (keep a live modifier; the cutter shows as wire and
 //             stays out of renders). Solver: Manifold, as Blender's.
 #include "editor.h"
+#include "../scene/blockout_pair.h"
 #include "vg124/remap.h"
 
 #include <unordered_set>
@@ -58,6 +59,16 @@ GameObject *Editor::join_target() {
 }
 
 void Editor::join_selected() {
+  if (!edit_mode_ && has_blockout_selection()) return open_blockout_review(false);
+  // Ordinary Join consumes its input objects. Consuming a linked peer would
+  // orphan its hidden source and close cuts on the next Blockout rebuild.
+  if (!edit_mode_) {
+    for (auto *g : selected_objects(false)) {
+      if (!g->blockout_peer || blockout_pair::resolve(*scene_, *g).mesh != g) continue;
+      Log::warn("Join: '%s' is a linked mesh. Show its original Blockout and join the sources instead.", g->name.c_str());
+      return;
+    }
+  }
   fold_edit_shape();  // (round 406: an open shape edit folds before the positions are worked on)
   if (edit_mode_) {
     Log::warn("Join combines objects: leave Edit Mode first (Tab)");

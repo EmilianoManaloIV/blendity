@@ -13,12 +13,13 @@ namespace Blendity.LiveLink
         public int Port;
         public string Scene = "";
         public string App = "";
+        public string Pair = "", UnityProject = "";
     }
 
     public static class LiveLinkDiscovery
     {
         public const string Protocol = "blendity-livelink/1";
-        public const string BridgeVersion = "1.2.6";
+        public const string BridgeVersion = "1.2.7";
 
         public static string FilePath()
         {
@@ -46,7 +47,7 @@ namespace Blendity.LiveLink
             int port = (int)d.GetNumber("port");
             if (port < 1 || port > 65535)
                 return null;
-            return new LiveLinkEndpoint { Port = port, Scene = d.GetString("scene"), App = d.GetString("app") };
+            return new LiveLinkEndpoint { Port = port, Scene = d.GetString("scene"), App = d.GetString("app"), Pair = d.GetString("pair126"), UnityProject = d.GetString("unityProject") };
         }
 
         /// <summary>The line a bridge sends first: identity and supported wire features.</summary>

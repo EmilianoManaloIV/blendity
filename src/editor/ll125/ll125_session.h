@@ -34,6 +34,7 @@ class Sessions {
  public:
   void editor_context(Editor *editor, const std::string &directory);
   ReviewProject *review() const { return review_.get(); }
+  const std::string &last_atlas_export(int client, const Binding &active) const;
   const monitor::Monitor *monitor(int client) const;
   bool preset(int client, const Binding &active, const presets::Preset &preset);
   std::string submit_bake(int client, const Binding &active, Scene &scene, const LightingData &data,
@@ -52,6 +53,10 @@ class Sessions {
   void legacy_project(int client);
   bool allows(int client, const Binding &binding, const std::string &feature, int version) const;
   const Binding *binding(int client) const;
+  std::string app(int client) const {
+    const auto it = peers_.find(client);
+    return it == peers_.end() ? std::string{} : it->second.app;
+  }
   bool push(int client, const Binding &binding, const std::string &feature, int version,
             const std::string &key, uint64_t revision, const std::string &bytes, bool interactive);
   std::function<bool(int, const std::string &)> catalog_line;
@@ -63,6 +68,7 @@ class Sessions {
   std::vector<SessionStatus> status() const;
   bool unpaused(int client) const;
   bool pause(int client, const Binding &active, bool paused);
+  bool has_pending_transfer() const;
   void pump(net::Server &server);
   void forget(int client);
   void clear();
@@ -78,6 +84,7 @@ class Sessions {
     std::map<std::pair<uint64_t, int>, std::string> lighting;
     uint64_t revision = 0;
     bool paused = false;
+    bool can_pump() const { return !paused && queue && queue->depth(); }
     std::unique_ptr<monitor::Monitor> meter;
     presets::Preset filter;
     struct Descriptor {

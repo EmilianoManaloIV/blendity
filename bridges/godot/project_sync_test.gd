@@ -33,7 +33,9 @@ func connect_pair(client: Client, mode: String) -> bool:
 	var hello := client._hello()
 	var offer = JSON.parse_string(hello.get_string_from_utf8())
 	if not check(offer is Dictionary and hello.size() <= 512 and offer.get("pair126") == PAIR
-			and offer.get("png126") == true and "geometry126=1" in offer.ll125, "offer local pair and PNG"):
+			and offer.get("png126") == true and "geometry126=1" in offer.ll125
+			and "auto127=1" in offer.ll125 and "enforce127=1" in offer.ll125
+			and "history127=1" in offer.ll125, "offer local pair, PNG, import modes and history"):
 		return false
 	var start := packet(client, "sync126").merged(SCOPE).merged({"mode":mode})
 	check(not send(client, start), "no pairing before session announcement")
@@ -71,6 +73,13 @@ func geometry(client: Client, wall: MeshInstance3D) -> void:
 	var exact := wall.mesh
 	var preview := change(client, "mesh", "mesh", "preview", "9")
 	var payload := glb([1, 0])
+	var invalid_restore := preview.merged({"history127":true, "meshSource":"mesh_" + str(ID), "instanceMode":"follow"})
+	send(client, invalid_restore, payload)
+	check(client.project.display.active.is_empty() and wall.mesh == exact, "a preview cannot restore history")
+	invalid_restore = change(client, "mesh", "mesh", "final", "8").merged(
+			{"history127":true, "meshSource":"mesh_18", "instanceMode":"follow"})
+	send(client, invalid_restore, payload)
+	check(wall.mesh == exact, "a different source cannot restore history")
 	for field in ["project", "branch", "scene", "object", "session", "peer"]:
 		var wrong := preview.duplicate(true)
 		if field in ["session", "peer"]:
@@ -160,6 +169,12 @@ func pixels(client: Client, wall: MeshInstance3D) -> void:
 
 
 func recovery(client: Client, wall: MeshInstance3D, archive: bool) -> void:
+	client._base_total = 1
+	client._attempted.clear()
+	var foreign := change(client, "mesh", "mesh", "final", "20")
+	foreign.session = "foreign"
+	send(client, foreign, glb([1]))
+	check(client._attempted.is_empty(), "another session cannot consume the pending base")
 	var mode: String = client.project.mode
 	var visibility := mode == "protect" or not archive
 	var exact := wall.mesh
@@ -167,6 +182,7 @@ func recovery(client: Client, wall: MeshInstance3D, archive: bool) -> void:
 	if not check(owned_node(client) == wall, "bare delete cannot remove paired owner"):
 		return
 	send(client, change(client, "delete", "root", "delete", "20"))
+	check(client._base_total == -1, "paired deletion retires the initial count")
 	check(wall.visible == visibility and wall.mesh == exact, "%s respects local archival %s" % [mode, archive])
 	send(client, change(client, "restore126", "root", "restore", "19"))
 	send(client, change(client, "mesh", "mesh", "final", "21"), glb([1]))
@@ -206,7 +222,29 @@ func recovery(client: Client, wall: MeshInstance3D, archive: bool) -> void:
 		"stale snapshot owner cannot resurrect or block healthy owners")
 
 
+func progress_case() -> void:
+	var host := Node3D.new()
+	root.add_child(host)
+	var receiver := attach(host)
+	check(begin(receiver) and receiver.import_progress() == "Registering objects 1 / 1", "registration is distinct from mesh application")
+	check(send(receiver, {"t":"sync_end", "baseMeshes":1}) and receiver.import_progress() == "Meshes applied 0 / 1", "delayed mesh")
+	receiver.note_editor_input()
+	check(receiver.import_budget_ms() < Client.BUDGET_MS, "interactive initial import yields")
+	check(mesh(receiver, [0], "first") and mesh(receiver, [0], "repeat") and receiver.import_progress() == "Meshes applied 1", "count unique meshes")
+	check(receiver.import_budget_ms() == Client.BUDGET_MS, "ordinary saves keep previous budget")
+	host.free()
+	host = Node3D.new()
+	root.add_child(host)
+	receiver = attach(host)
+	check(begin(receiver) and send(receiver, {"t":"sync_end","baseMeshes":1}), "second room")
+	receiver.note_editor_input()
+	send(receiver, {"t":"mesh","id":ID}, PackedByteArray([0]))
+	check(receiver.import_budget_ms() == Client.BUDGET_MS and "unconfirmed" in receiver.import_progress(), "rejected mesh releases adaptive budget")
+	host.free()
+
+
 func run() -> void:
+	progress_case()
 	var pair_before = ProjectSettings.get_setting(Sync.PAIR, null)
 	var archive_before = ProjectSettings.get_setting(Sync.ARCHIVE, null)
 	var holder := Node3D.new()
@@ -225,6 +263,16 @@ func run() -> void:
 				pixels(client, wall)
 			recovery(client, wall, config[1])
 		holder.free()
+	holder = Node3D.new()
+	root.add_child(holder)
+	var delayed := attach(holder)
+	if connect_pair(delayed, "protect"):
+		check(begin(delayed) and send(delayed, {"t":"sync_end","baseMeshes":1}), "paired delayed base")
+		delayed.note_editor_input()
+		send(delayed, {"t":"mesh","id":ID}, PackedByteArray([0]))
+		check(delayed.import_budget_ms() == Client.BUDGET_MS and "unconfirmed" in delayed.import_progress(),
+			"paired ordinary rejection ends initial scheduling")
+	holder.free()
 	holder = Node3D.new()
 	root.add_child(holder)
 	var rename_client := attach(holder)

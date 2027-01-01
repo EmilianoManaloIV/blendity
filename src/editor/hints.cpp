@@ -96,8 +96,6 @@ const std::vector<Editor::HintRow> &Editor::hint_rows() const {
          return std::string("Draw ") + kDrawShapes[std::max(0, std::min(kDrawShapeCount - 1, e.draw_.shape))] +
                 ": click the points on the surface or the grid  |  type a length  |  Enter or right-click: finish  |  Esc: cancel";
        }, "drawing"},
-      {"sketch", [](const Editor &e) { return e.sketch_.active && !e.tablet_ && e.sketch_in_world(); },
-       [](const Editor &) { return std::string("Sketch: the pen draws, its eraser erases  |  Ctrl: freehand  |  arrows, W S: move the view  |  Esc: stop"); }, "perspective"},
       {"gizmo drag", [](const Editor &e) { return e.drag_ == Drag::Gizmo; },
        [](const Editor &) { return std::string("Dragging: type a number for an exact amount  |  V: snap to a vertex  |  Ctrl+Shift: drop onto a surface  |  Esc: cancel"); }, "transform"},
       {"uv editor", [](const Editor &e) { return e.uv_rect_.w > 0 && e.uv_rect_.contains(e.ui_.in.mx, e.ui_.in.my); },
@@ -238,8 +236,6 @@ int Editor::hint_lesson() {
     case WindowKind::LiveLink: return topic("assets");
     case WindowKind::Editing: return topic("develop");
     case WindowKind::MyTools: return topic("customize");
-    case WindowKind::Draw:
-    case WindowKind::Layers: return topic("sketch");
     case WindowKind::History: return topic("undo");
     case WindowKind::Board: return topic("papers");
     case WindowKind::VersionControl: return topic("version-control");

@@ -1,0 +1,2 @@
+# 1550 Save progress crash
+Preserve original project and interrupted outputs. Verify both Windows dumps, reproduce an asynchronous save in the windowed editor on scratch data and keep the progress display independent of SaveJob field offsets. Refresh all readers, test both distributions with Live Link running and disabled, validate the recovered file, back up and replace only verified local binaries. No publication.

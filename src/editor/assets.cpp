@@ -1271,7 +1271,7 @@ void Editor::repoint_moved_clips() {
   });
   if (!any) return;
   scene_dirty_ = true;
-  stable_ = scene_->clone();  // (the step just committed holds the new paths too)
+  refresh_stable_scene();  // (the step just committed holds the new paths too)
 }
 
 /* Round 407: export anim <out.anim> [clip] - the open clip (or the one named) as a Unity AnimationClip file. */

@@ -48,6 +48,9 @@ std::string path_for(const Install &in, const std::string &path);
 std::string wsl_path(const std::string &windows_path);
 /* The distributions `wsl.exe -l -q` lists (it writes UTF-16; UTF-8 is read too), in its order. */
 std::vector<std::string> parse_wsl_list(const std::string &output);
+/* A single successful WSL probe. Paths may contain spaces, architecture and version are identifiers. */
+enum class WslProbe { Architecture, Home, Version };
+std::string parse_wsl_value(const std::string &output, WslProbe probe);
 /* The last percentage in MoonRay's output ("[+] Rendering [=====    ] 45.2%"), 0..1, or -1 when there is none. */
 float parse_progress(const std::string &text);
 /* Unpacks a checked archive into ~/.blendity/moonray/<tag> (in WSL on Windows) and checks it renders its test scene;

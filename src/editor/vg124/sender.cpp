@@ -162,7 +162,7 @@ VolumeUpdate VolumeSender::update(const Model &model, const ProfileCatalog &prof
   for (const auto &[id, group] : groups) {
     WireEvent next;
     next.group = id;
-    bool force = false;
+    bool force = replay_;
     if (!group || group->members.size() > 65535) {
       next.op = WireOp::Unavailable;
     } else {
@@ -189,7 +189,7 @@ VolumeUpdate VolumeSender::update(const Model &model, const ProfileCatalog &prof
     publish(old, std::move(next), force, out);
     if (old.op == WireOp::Unavailable) ++out.pending;
   }
-  reset_ = dirty_ = false;
+  replay_ = reset_ = dirty_ = false;
   changed_.clear();
   recreated_.clear();
   return out;

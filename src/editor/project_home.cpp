@@ -2,6 +2,7 @@
 #include "editor.h"
 #include "version_control.h"
 #include "../core/project_files.h"
+#include "../core/hub_projects.h"
 #include "../core/jobs.h"
 #include "../core/profiling.h"
 #include "../core/net.h"
@@ -53,11 +54,8 @@ static std::string bookmark_dir(const std::string &prefs) {
 
 void Editor::remember_project(const std::string &root) {
   if (prefs_path_.empty() || (headless_ && !prefs_for_test_) || !fs::is_dir(fs::join(root, "Assets"))) return;
-  const auto path = fs::normalize(root);
-  if (!std::filesystem::u8path(path).is_absolute()) return;
-  const auto dir = bookmark_dir(prefs_path_);
-  const auto file = fs::join(dir, net::sha256(path) + ".path");
-  if (!fs::make_dirs(dir) || !project_files::remember_bookmark(file, path)) Log::warn("Could not remember the project in Blendity Hub.");
+  if (!hub_projects::remember(fs::parent(prefs_path_), root))
+    Log::warn("Could not remember the project in Blendity Hub.");
 }
 
 void Editor::load_bookmarks() {
@@ -128,12 +126,8 @@ void Editor::draw_bookmarks() {
       return;
     }
     if (!pin && !forget) continue;
-    const auto marker = b.file + ".pin";
-    bool ok = true;
-    if (forget || b.pinned) {
-      if (fs::exists(marker)) ok = fs::remove_file(marker);
-      if (ok && forget) ok = fs::remove_file(b.file);
-    } else ok = fs::write_file(marker, "1");
+    const auto prefs = fs::parent(prefs_path_);
+    const bool ok = forget ? hub_projects::forget(prefs, b.path) : hub_projects::pin(prefs, b.path, !b.pinned);
     hub_message_ = ok ? "" : "Could not change this bookmark. Check preference folder permissions.";
     if (pin && !b.pinned) bookmark_page_ = 0;
     load_bookmarks();

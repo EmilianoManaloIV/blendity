@@ -724,6 +724,8 @@ void Context::tooltip(const std::string &text) {
   if (record_buttons && !text.empty())  // (task 0293: the sweep asks which controls explain themselves)
     tooltip_texts[std::to_string(last_widget_.x) + "," + std::to_string(last_widget_.y) + "," + std::to_string(last_widget_.w) + "," + std::to_string(last_widget_.h)] = text;
   if (keyboard_tip_ || !last_hovered_ || active_ != 0 || text.empty()) return;
+  // A pointer left on a combo arrow must not cover the choices it just opened.
+  if (current_layer_ < (int)popups_.size()) return;
   if (reason_key_ != 0 && rect_key(last_widget_) == reason_key_ && text != reason_text_) return;  // (a disabled button: its reason, not its help)
   /* An elided button (task 0293): its whole label first, then what the caller says - one tooltip, one timer. */
   const bool elided = elided_key_ != 0 && rect_key(last_widget_) == elided_key_;
@@ -2088,6 +2090,9 @@ void Context::open_dropdown(Id i, const Recti &anchor) {
 }
 
 void Context::open_popup(Id i, const Recti &anchor, bool submenu_of_top) {
+  // A control may have already supplied a hover tip earlier in this frame.
+  if (!keyboard_tip_) tooltip_text_.clear();
+  hover_id_ = 0;
   if (!submenu_of_top) popups_.clear();
   else if ((int)popups_.size() > current_layer_) popups_.resize(current_layer_);
   Popup p;
@@ -2244,7 +2249,10 @@ void Context::draw_popups() {
     int h = std::max(p.content_h, row_h());
     Recti r = p.submenu ? Recti{p.anchor.right(), p.anchor.y - px(4), p.width, h} : Recti{p.anchor.x, p.anchor.bottom(), p.width, h};
     if (r.right() > canvas.width()) r.x = p.submenu ? p.anchor.x - p.width : canvas.width() - r.w;
-    if (p.list && r.bottom() > canvas.height()) {
+    // A tall menubar menu must not put the first action under the pointer
+    // that opened it. The release would select that action immediately.
+    const bool menubar = !p.submenu && p.anchor.y == 0 && p.anchor.h == row_h() + px(2);
+    if ((p.list || menubar) && r.bottom() > canvas.height()) {
       /* Task 0264: a list longer than the room below goes to the larger side and fits it - never over its own field,
        * where the release of the click that opened it would pick a row - and the wheel scrolls the rest. */
       const int below = canvas.height() - p.anchor.bottom(), above = std::max(0, p.anchor.y);

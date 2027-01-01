@@ -1,0 +1,33 @@
+{
+  "commit": "5e67f86246f737d9fb708239167724bc68fdae2d",
+  "tree": "9fdc3c55cecc652736739e9a329e6565b766d78d",
+  "version": "1.2.6",
+  "executables": {
+    "Blendity.exe": "48ed2c6b1a0eb408034db3e2a129a4b87125a67ff3e1256053ddb5dcf49c1576",
+    "Blendity-full.exe": "6bb122509edfb0ba6bc272824a20f1c7c7406d46b04ceca73c91266af2927461"
+  },
+  "files": {
+    "room/Assets/room/ceiling/albedo.png": "5fd64abab85c3e3e95e4d029c434ea1010e53d24b25bbcaef9800e4690a9fca9",
+    "room/Assets/room/materials/Floor.mat": "665db4052fb0e77f4bee35360ff6186ab781eb49602f2fbf25db3bd47bff7ad2",
+    "room/Assets/room/materials/Office Ceiling.mat": "5ac1e11d439230095b9b1dbdf8308db377b142ac2eff7544b9e79e99eacd290e",
+    "room/Assets/room/materials/Ramp Finish.mat": "70dacc1868c60e998a35aee3bcabadb8490d2e9ba8dd5df8e31fc6fb75be7bee",
+    "room/Assets/room/materials/Room Exterior.mat": "e0dd0e3e7abdb227e8087f41f49dfceb5e4822f19233098bf273ce76e7206416",
+    "room/Assets/room/materials/Room Walls Copy.mat": "1455bf5065518c6ff3eb9f631b3d4833c596552f365b3c80d1d644c0e3bf04fa",
+    "room/Assets/room/materials/Room Walls.mat": "b6e65402b97ea99532786468466d51609a8d8cb176855ef58c42d3e446995611",
+    "room/Assets/room/materials/Stair Finish.mat": "dd5624e1fb67c3f49ae7ff30f847a5ecae7a5495d38c2cdf5f41c78e594888af",
+    "room/Assets/room/wall/albedo.png": "c126451bc47798797881ef4678127eb0218cb4a49c5226aec52e747a77eca200",
+    "room/Assets/room/wall/normal.png": "3c55019781bd589c596f0b673b9eab18a903e3bb70b11891fa6b72c81851e557",
+    "room/Assets/room/wall/roughness.png": "78d3d74eea4cff2ceb424556937705eda84912c40156b04588066b42e4d2a3fc",
+    "room/room.json": "369e9315e94f8efb9a4a9d0996f9ddcaba4ef90339d4783b2204c1db9e8bd589",
+    "room/room.scene": "0985737e333a0df393ac52739f3db0774373b642271cd982fce0660e458b6077",
+    "volumes/checkpoints.scene": "fc8327af77327bbcb4c16c7d4cd7463ddd4bf45de114154f58040d3060a626e1",
+    "volumes/mansion.scene": "6d566877be552eb59469f4e10a8e23f5dbcaa1be5e6426f302d57cb744574235",
+    "volumes/underwater.scene": "f8bbdfa22c33abb7575f6ff14c234180eb54ae359667f35e0adbb1d6dd462c59"
+  },
+  "observations_2026_12_28": {
+    "artist126_room": "canonical fixture verified",
+    "vg124": "3 scenes matched geometry, records and point crossings",
+    "native": "unverified",
+    "binary_build_revision": "unverified"
+  }
+}

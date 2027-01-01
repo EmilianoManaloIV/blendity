@@ -595,6 +595,9 @@ static UINT dpi_at(int x, int y) {
   return dx;
 }
 
+bool hub_maximized(Window *w) { return IsZoomed(w->hwnd) != FALSE; }
+void hub_maximize(Window *w, bool on) { ShowWindow(w->hwnd, on ? SW_MAXIMIZE : SW_RESTORE); }
+
 void set_fullscreen(Window *w, bool on) {
   if (w->fullscreen == on) return;
   w->fullscreen = on;

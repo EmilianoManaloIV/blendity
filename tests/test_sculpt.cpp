@@ -4223,6 +4223,116 @@ static void tests_round891() {
   test("sculpt (round 891): radial Draw respects interleaved protection across copies, Undo and Redo", [&] { check_draw(true); });
 }
 
+static void tests_round1685() {
+  using platform::EventType;
+  auto escape = [](Editor &ed) {
+    step(ed, {r540_key(platform::KEY_ESCAPE)});
+    platform::Event up = r540_key(platform::KEY_ESCAPE);
+    up.type = EventType::KeyUp;
+    step(ed, {up});
+  };
+  test("sculpt (round 1685): Escape after status Undo leaves Sculpt with the pointer still on the button", [&] {
+    Editor ed;
+    GameObject *g = sphere_scene(ed);
+    CHECK(g);
+    if (!g) return;
+    ed.record_buttons_for_test(true);
+    const Recti view = ed.scene_rect_for_test();
+    const Vec2 p = pixel_of(ed, g->world_position());
+    const int x = view.x + (int)p.x, y = view.y + (int)p.y;
+    const auto before = g->mesh_filter()->mesh->positions;
+    // A Ctrl drag from empty space starts a mask rectangle. Escape drops that gesture first.
+    platform::Event start = r540_ev(EventType::MouseDown, view.x + 30, view.y + 30);
+    start.mods = platform::MOD_CTRL;
+    step(ed, {r540_ev(EventType::MouseMove, start.x, start.y)});
+    step(ed, {start});
+    step(ed, {r540_ev(EventType::MouseMove, x, y)});
+    escape(ed);
+    step(ed, {r540_ev(EventType::MouseUp, x, y)});
+    CHECK(ed.sculpt_for_test());
+    step(ed, {r540_ev(EventType::MouseMove, x, y)});
+    step(ed, {r540_ev(EventType::MouseDown, x, y)});
+    escape(ed);
+    CHECK(ed.sculpt_for_test());
+    step(ed, {r540_ev(EventType::MouseMove, x + 6, y)});
+    step(ed, {r540_ev(EventType::MouseUp, x + 6, y)});
+    step(ed);
+    CHECK(changed_count(before, g->mesh_filter()->mesh->positions) > 0);
+    Recti button;
+    const bool have_undo = ed.button_rect_for_test("status:Undo", button);
+    CHECK(have_undo);
+    if (!have_undo) return;
+    const int bx = button.x + button.w / 2, by = button.y + button.h / 2;
+    CHECK(!view.contains(bx, by));
+    for (EventType t : {EventType::MouseMove, EventType::MouseDown, EventType::MouseUp})
+      step(ed, {r540_ev(t, bx, by)});
+    CHECK(ed.sculpt_for_test());
+    GameObject *restored = ed.active_object_for_test();
+    CHECK(restored && restored->mesh_filter() && restored->mesh_filter()->mesh);
+    if (!restored || !restored->mesh_filter() || !restored->mesh_filter()->mesh) return;
+    CHECK(changed_count(before, restored->mesh_filter()->mesh->positions) == 0);
+    escape(ed);
+    CHECK(!ed.sculpt_for_test());
+  });
+  test("sculpt (round 1685): Escape cancels a numeric edit before leaving Sculpt", [&] {
+    Editor ed;
+    r540_sculpt_window(ed);
+    const float radius = ed.sculpt_brush_for_test().radius;
+    CHECK(r540_click(ed, "field:Size", 2));
+    CHECK(ed.ui_for_test().wants_keyboard());
+    platform::Event digit;
+    digit.type = EventType::Text, digit.codepoint = '9';
+    step(ed, {digit});
+    escape(ed);
+    CHECK(ed.sculpt_for_test() && !ed.ui_for_test().wants_keyboard());
+    CHECK(ed.sculpt_brush_for_test().radius == radius);
+    escape(ed);
+    CHECK(!ed.sculpt_for_test());
+  });
+  test("sculpt (round 1685): Escape cancels an active transform before leaving Sculpt", [&] {
+    Editor ed;
+    GameObject *g = sphere_scene(ed);
+    CHECK(g);
+    if (!g) return;
+    const Recti view = ed.scene_rect_for_test();
+    const int x = view.x + view.w / 2, y = view.y + view.h / 2;
+    step(ed, {r540_ev(EventType::MouseMove, x, y)});
+    step(ed, {r540_key(platform::KEY_G)});
+    step(ed, {r540_ev(EventType::MouseMove, x + 10, y)});
+    CHECK(ed.transform_active_for_test());
+    step(ed, {r540_ev(EventType::MouseMove, x, view.bottom() + 1)});
+    escape(ed);
+    CHECK(!ed.transform_active_for_test() && ed.sculpt_for_test());
+    escape(ed);
+    CHECK(!ed.sculpt_for_test());
+  });
+  test("sculpt (round 1685): Escape closes the brush picker before leaving Sculpt", [&] {
+    Editor ed;
+    r540_sculpt_window(ed);
+    auto brush = [&](Recti &r) {
+      for (const auto &c : ed.ui_for_test().controls) {
+        if (std::string(c.kind) != "combo" || c.label != "Draw" || c.r.w <= 0) continue;
+        r = c.r;
+        return true;
+      }
+      return false;
+    };
+    r540_scroll_to(ed, brush);
+    Recti r;
+    const bool found = brush(r);
+    CHECK(found);
+    if (!found) return;
+    for (EventType t : {EventType::MouseMove, EventType::MouseDown, EventType::MouseUp})
+      step(ed, {r540_ev(t, r.x + r.w / 2, r.y + r.h / 2)});
+    step(ed);
+    CHECK(ed.popup_count_for_test() > 0);
+    escape(ed);
+    CHECK(ed.popup_count_for_test() == 0 && ed.sculpt_for_test());
+    escape(ed);
+    CHECK(!ed.sculpt_for_test());
+  });
+}
+
 void run_sculpt_tests() {
   tests_round256();
   tests_round256_pointer();
@@ -4241,4 +4351,5 @@ void run_sculpt_tests() {
   tests_round562_te();
   tests_round643();
   tests_round891();
+  tests_round1685();
 }

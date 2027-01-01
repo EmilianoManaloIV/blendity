@@ -1,0 +1,12 @@
+# 1637–1640 Blendity decals
+- **Status:** in review
+- Authorization: owner approved the 32 decal tasks, local installation after verification, no PR. See 0251.
+- C 1637 owns src/scene/decal_projection.{h,cpp}, tests/test_decal_geometry.cpp. Evaluate one decal against all target meshes. Clip triangles in projector local coordinates with interpolated host UVs, material indices and world normals. Finite, stable, no host changes. Projector origin is surface patch center for planar/conform, shape center for cylinder/sphere. +Z outward, XY width/height, origin at middle of depth. Cover seam and first-hit cases, mirrored and degenerate geometry. Expose callable void run_decal_geometry_tests().
+- D/E 1638 owns src/image/decal_bake.{h,cpp}, tests/test_decal_material.cpp. Check uv layout and generate optional unique UV on derived mesh. Rasterize mapped decal triangles to UV maps, or produce standalone portable map for wrapped mode. Straight alpha color, data maps, normal with height detail, AO fallback, emission, padding. Tests void run_decal_material_tests().
+- B/F/G 1639 hub owns state, material setup, scene/registry, commands, Inspector, help, save integration, tests/test_decal_editor.cpp and test_main. Keep editable source, live preview, freeze, exclusion, non destructive layering, automatic fallback, commands and gestures.
+- H-K/L 1640 native test lane owns tools/verification/decal127 and scratch native work. Test generated meshes and image assets in Unity, Godot, Blender and Unreal, disabled channels, saves, deletion, placement, alpha. No production project or uploads. Record verified versus blocked clearly.
+- Each row has own numbered spec and fragment. Separate build slots through hub, one Linux compiler, independent review before install. Verify real UI and CLI and stress. Use scratch only.
+
+The 1638 implementation uses unique_uv on a derived mesh, remap by material slot and bake for both output modes. The six cases in tests/test_decal_material.cpp and src/image/decal_bake.cpp passed MSVC /Zs. The hub owns runtime tests. The bake accepts 1 through 4096 pixels per side and uses RGBA8. Height detail joins the normal map and AO darkens the color when a shader has no AO input. Source UVs are required to remap a tiled texture.
+
+The initial Lite run in C:/bdwork/lite-run.log showed a stripe fixture failure. A two-texel repeating image interpolates between black and red across every pixel. The fixture now uses four texels per stripe to verify each color away from the filtered edges at the original thresholds. The hub owns the rerun.

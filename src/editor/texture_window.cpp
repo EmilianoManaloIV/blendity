@@ -367,7 +367,7 @@ void Editor::draw_textures_window(const Recti &r) {
   if (texture_selected_ && texture_asset(texture_selected_->asset_path) != texture_selected_) texture_selected_ = nullptr;  // deleted or replaced
   texture_multi_.sync(list, texture_selected_);  // the multi-selection (task 0053)
   const bool asking = texture_delete_ || !texture_delete_many_.empty();  // a question is up: no new selection or Delete
-  /* Toolbar: New (presets), size, Assign to Selection, search. */
+  /* Keep export in sight. Wrap the selected texture's tools when the toolbar gets narrow. */
   const int bh = u.row_h() + u.px(8);
   Recti bar{r.x, r.y, r.w, bh};
   u.canvas.fill_rect(bar, u.theme.bar);
@@ -382,6 +382,18 @@ void Editor::draw_textures_window(const Recti &r) {
       ui_.submenu(theme, ui_.px(190), [this, theme] { draw_texture_preset_items(theme); });
     ui_.menu_separator();
     if (ui_.menu_item("Empty")) new_texture_asset(""), made = true;
+    if (ui_.menu_item("Decal...")) defer([this] { decal_browse(); });
+    ui_.tooltip("Choose an image to place on a mesh or a Blockout. Click a surface in the Scene view.");
+    // Keep the asset action reachable in a narrow detached Textures panel.
+    ui_.submenu("Decal from Assets", std::min(ui_.px(320), ui_.canvas.width()), [this] {
+      const auto &images = image_assets();
+      if (images.empty()) ui_.menu_label("No images in Assets");
+      for (const auto &path : images) {
+        if (ui_.menu_item(path)) defer([this, path] { decal_command({"decal", "place", path}); });
+        ui_.tooltip(path);
+      }
+    });
+    ui_.tooltip("Choose a project image. Point at the surface and click or press Enter. Escape cancels placement.");
     ui_.menu_separator();
     if (ui_.menu_item("Surface on the Selected Object", nullptr, false, active_object() != nullptr)) surface_new(""), made = true;  // (task 0273)
     ui_.tooltip("A layered surface on the selected object's material: Paint, the smart materials and the masks work on it.");
@@ -391,17 +403,31 @@ void Editor::draw_textures_window(const Recti &r) {
     }
   });
   int x = nb.right() + u.px(6);
-  if (bar.w > u.px(720)) {  /* Task 0257: Export Textures... - the texture set's export as a dialog, not a console command only. */
-    const int ew = u.font.text_width("Export Textures...") + u.px(14);
+  auto next_row = [&] {
+    bar.y += bh;
+    u.canvas.fill_rect(bar, u.theme.bar);
+    x = bar.x + u.px(6);
+  };
+  const int ew = u.font.text_width("Export Textures...") + u.px(14);
+  if (x + ew + u.px(6) > bar.right()) next_row();
+  {
+    // Task 0257: export the active object's surface, even without a selected thumbnail.
+    const int width = std::max(0, std::min(ew, bar.right() - x - u.px(6)));
     std::string why;
     const bool can = surface_of(active_object(), &why) != nullptr;
-    if (u.button_enabled({x, nb.y, ew, nb.h}, "Export Textures...", can, can ? "" : ("Export needs a surface: " + why).c_str())) {
+    if (u.button_enabled({x, bar.y + u.px(3), width, nb.h}, "Export Textures...", can, can ? "" : ("Export needs a surface: " + why).c_str())) {
       dialog_ = Dialog::ExportTextures;
       dialog_text_ = "Exports/Textures";
     }
     u.tooltip("The active object's surface as a texture set: a packing (glTF, Unity, HDRP, Unreal, separate maps) into a folder under the project.");
-    x += ew + u.px(6);
+    x += width + u.px(6);
   }
+  // On two rows the search can use the space beside New and Export.
+  const int search_room = u.px(60 + 12);
+  const bool wrap = texture_selected_ && x + u.px(80 + 150 + 60 + 80 + 24) + search_room > bar.right();
+  const bool search_above = wrap && x + search_room <= bar.right();
+  const int search_x = x, search_y = bar.y;
+  if (wrap) next_row();
   if (texture_selected_) {
     static const char *sizes[] = {"256", "512", "1024", "2048"};
     int si = texture_selected_->width >= 2048 ? 3 : texture_selected_->width >= 1024 ? 2 : texture_selected_->width >= 512 ? 1 : 0;
@@ -422,11 +448,13 @@ void Editor::draw_textures_window(const Recti &r) {
       u.label({x, bar.y, slot_width, bh}, "Slot 0", u.theme.text_dim);
       x += slot_width;
     }
+    if (x + u.px(150 + 6) > bar.right()) next_row();
     const Recti ab{x, bar.y + u.px(3), u.px(150), bh - u.px(6)};
     texture_ui_rects_["assign"] = ab;
     if (u.button(ab, compact_assign ? "Assign to Slot 0" : "Assign to Selection", false)) assign_texture_asset_to_selection(texture_selected_->asset_path);
-    u.tooltip("Apply this texture to Slot 0 (Element 0) on selected renderers. Other slots stay unchanged.");
+    u.tooltip("Apply to Slot 0 on selected renderers. Other slots stay unchanged.\nFor a Blockout, select its parent. For one piece, use its Inspector material fields.");
     x = ab.right() + u.px(6);
+    if (x + u.px(60 + 80 + 12) > bar.right()) next_row();
     const Recti eb{x, bar.y + u.px(3), u.px(60), bh - u.px(6)};
     texture_ui_rects_["edit"] = eb;
     if (u.button(eb, "Edit", false)) {
@@ -441,14 +469,18 @@ void Editor::draw_textures_window(const Recti &r) {
     u.tooltip("Delete this texture (it goes to the Recycle Bin / Trash). Also: right-click a thumbnail, or Del.");
     x = db.right() + u.px(6);
   }
-  const Recti sf{x + u.px(6), bar.y + u.px(4), std::max(u.px(60), std::min(u.px(200), bar.right() - x - u.px(12))), bh - u.px(8)};
+  if (!search_above && x + search_room > bar.right()) next_row();
+  const int sx = search_above ? search_x : x;
+  const int sy = search_above ? search_y : bar.y;
+  const Recti sf{sx + u.px(6), sy + u.px(4), std::max(0, std::min(u.px(200), bar.right() - sx - u.px(12))), bh - u.px(8)};
   u.text_field(u.id("tex_search"), sf, texture_search_, nullptr, "Search textures");
   if (!f.empty() && list.size() < all)
-    u.label({sf.right() + u.px(8), bar.y, std::max(0, bar.right() - sf.right() - u.px(12)), bh}, strprintf("Showing %zu of %zu (search)", list.size(), all),
+    u.label({sf.right() + u.px(8), sy, std::max(0, bar.right() - sf.right() - u.px(12)), bh}, strprintf("Showing %zu of %zu (search)", list.size(), all),
             u.theme.text_dim);
   /* The grid of thumbnails, the selected texture's editor below. */
   const bool editing = texture_selected_ != nullptr;
-  const int grid_h = editing ? std::max(u.px(110), (r.h - bh) / 4) : r.h - bh;
+  const int remaining = std::max(0, r.bottom() - bar.bottom());
+  const int grid_h = editing ? std::min(remaining, std::max(u.px(110), remaining / 4)) : remaining;
   Recti grid{r.x, bar.bottom(), r.w, grid_h};
   const int tile = u.px(72), pad = u.px(6);
   const int cols = std::max(1, (grid.w - pad) / (tile + pad));

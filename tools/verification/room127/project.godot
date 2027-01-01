@@ -1,0 +1,6 @@
+; SPDX-License-Identifier: GPL-2.0-or-later
+config_version=5
+
+[application]
+config/name="Room 127 Engine Reference"
+run/main_scene="res://Entry.tscn"

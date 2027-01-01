@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-// The connection: a TcpClient read from EditorApplication.update, at most 20 ms of applying a frame so the Editor
+// The connection: a TcpClient read from EditorApplication.update, with a per-update budget so the Editor
 // stays responsive; what isn't read stays in the socket, where Blendity replaces stale updates with newer ones.
 // A script recompile or entering Play mode reloads the Editor's code: the link closes cleanly before and connects
 // again after (Blendity sends the whole scene to a new connection).
@@ -30,12 +30,15 @@ namespace Blendity.LiveLink
         static NetworkStream net;
         static readonly byte[] chunk = new byte[1 << 20];
         static LiveLinkStream stream = new LiveLinkStream();
+        static LiveLinkMessage nextMessage;
         static double nextWatch;
         static TcpClient pending;  // a connection under way, finished on the Editor's update (never waited for)
         static IAsyncResult pendingResult;
         static double pendingDeadline;
         static int pendingPort;
         static int resumePort;
+        static bool editorReady;
+        static bool CanAutoConnect => editorReady && !EditorApplication.isCompiling && !EditorApplication.isUpdating;
         static bool Paused { get { return EditorApplication.isPlayingOrWillChangePlaymode || Application.isPlaying; } }
         static string pendingScene = "";
 
@@ -45,14 +48,14 @@ namespace Blendity.LiveLink
 
         // Diagnostic boundary only. Readability also signals a closed socket.
         internal static bool MansionDrained(LiveLinkApplier owner) =>
-            Connected && owner == Applier && stream.PendingBytes == 0 &&
+            Connected && owner == Applier && nextMessage == null && stream.PendingBytes == 0 &&
             !client.Client.Poll(0, SelectMode.SelectRead);
         public static bool Connected { get { return client != null; } }
         internal static bool Drained(LiveLinkApplier owner)
         {
             try
             {
-                return Connected && owner == Applier && stream != null && stream.PendingBytes == 0 &&
+                return Connected && owner == Applier && nextMessage == null && stream != null && stream.PendingBytes == 0 &&
                     client.Connected && !client.Client.Poll(0, SelectMode.SelectRead) &&
                     !client.Client.Poll(0, SelectMode.SelectError);
             }
@@ -77,7 +80,10 @@ namespace Blendity.LiveLink
         static LiveLinkClient()
         {
             AssemblyReloadEvents.beforeAssemblyReload += BeforeReload;
+            // During reload the first update can precede a long asset refresh.
+            EditorApplication.delayCall += () => editorReady = true;
             EditorApplication.update += Watch;
+            EditorApplication.projectChanged += () => Applier?.InvalidateSavedOwners();
             ObjectChangeEvents.changesPublished += OnChanges;
             EditorApplication.playModeStateChanged += state =>
             {
@@ -86,8 +92,19 @@ namespace Blendity.LiveLink
             };
             EditorSceneManager.activeSceneChangedInEditMode += (oldScene, newScene) => SceneChanged();
             EditorApplication.quitting += () => Disconnect();
-            EditorSceneManager.sceneSaving += (scene, path) => Applier?.FlushMeshAssets();
-            EditorSceneManager.sceneOpened += (scene, mode) => SceneChanged();
+            EditorSceneManager.sceneSaving += (scene, path) =>
+            {
+                SavedReferences.Saving(scene, path);
+                Applier?.FlushMeshAssets();
+            };
+            EditorSceneManager.sceneSaved += SavedReferences.Saved;
+            EditorSceneManager.sceneClosing += (scene, removing) => SavedReferences.Close(scene);
+            EditorSceneManager.sceneOpened += (scene, mode) =>
+            {
+                SceneChanged();
+                if (mode == OpenSceneMode.Single && EditorPrefs.HasKey(LiveLinkApplier.SceneKey()))
+                    SavedReferences.Prepare(scene);
+            };
             EditorSceneManager.newSceneCreated += (scene, setup, mode) => SceneChanged();
             int port = SessionState.GetInt(ReconnectKey, 0);
             if (port == 0)
@@ -124,14 +141,15 @@ namespace Blendity.LiveLink
         static void Watch()
         {
             if (Paused) return;
-            if (resumePort != 0 && !Held)
-            {
-                Connect(resumePort);
-                return;
-            }
             if (pending != null)
             {
                 FinishPending();
+                return;
+            }
+            if (!CanAutoConnect) return;
+            if (resumePort != 0 && !Held)
+            {
+                Connect(resumePort);
                 return;
             }
             if (client != null || Held || !AutoConnect || EditorApplication.timeSinceStartup < nextWatch)
@@ -144,6 +162,7 @@ namespace Blendity.LiveLink
         {
             if (Busy)  // (task 0295: connected or connecting already - a second try would drop that link and start over)
                 return Connected;
+            if (!CanAutoConnect) return false;
             var found = LiveLinkDiscovery.Read();
             int port = EditorPrefs.GetInt(PortKey, 0);
             if (port == 0 && found != null)
@@ -201,9 +220,16 @@ namespace Blendity.LiveLink
                 c.EndConnect(pendingResult);
                 opened = true;
                 c.SendTimeout = 20;
-                Applier = new LiveLinkApplier();
-                var hello = Applier.Hello();
+                c.NoDelay = true;
+                var receiver = new LiveLinkApplier(deferRoot: true);
+                receiver.MatchLocalProject(pendingPort);
+                var hello = receiver.Hello();
                 c.GetStream().Write(hello, 0, hello.Length);
+                // Capture the saved scene before creating a root can mark it dirty
+                // and before Opened registers the first incoming message pump.
+                SavedReferences.Prepare(UnityEngine.SceneManagement.SceneManager.GetActiveScene());
+                receiver.CreateLegacyRoot();
+                Applier = receiver;
             }
             catch (Exception error)
             {
@@ -223,7 +249,6 @@ namespace Blendity.LiveLink
         static void Opened(TcpClient c, int port, string scene)
         {
             client = c;
-            client.NoDelay = true;
             net = client.GetStream();
             stream = new LiveLinkStream();
             Messages = 0;
@@ -246,9 +271,11 @@ namespace Blendity.LiveLink
             net = null;
             Status = why;
             stream = null;
+            nextMessage = null;
             var previous = Applier;
             Applier = null;
             if (previous == null) return;
+            previous.DropReferences();
             try { previous.CloseReceiver(); }
             finally
             {
@@ -284,7 +311,9 @@ namespace Blendity.LiveLink
         // Called by editor modules only. Keep submissions on the owning live socket.
         public static bool SendExtension(LiveLinkApplier owner, string line) => Send(owner, line, false);
 
-        static bool Send(LiveLinkApplier owner, string line, bool catalog)
+        internal static bool SendReference(LiveLinkApplier owner, string line) => Send(owner, line, false, true);
+
+        static bool Send(LiveLinkApplier owner, string line, bool catalog, bool reference = false)
         {
             if (!Connected || Paused || owner == null || owner != Applier || !owner.Bound ||
                 owner.Pipeline != LiveLinkApplier.CurrentPipeline() || string.IsNullOrEmpty(line) ||
@@ -292,9 +321,11 @@ namespace Blendity.LiveLink
             try
             {
                 var json = MiniJson.Parse(line, true) as System.Collections.Generic.Dictionary<string, object>;
-                if (!owner.Matches(json) || (catalog ? json.GetString("t") != "catalog126" :
+                if (!(reference && line == SavedReferences.Notification) &&
+                    (!owner.Matches(json) || (reference ? json.GetString("t") != "referenceChunk127" :
+                    catalog ? json.GetString("t") != "catalog126" :
                     !json.GetString("t").StartsWith("ll125_", StringComparison.Ordinal))
-                    || json.ContainsKey("bin")) return false;
+                    || json.ContainsKey("bin"))) return false;
                 var bytes = System.Text.Encoding.UTF8.GetBytes(line + "\n");
                 if (bytes.Length > 4096) return false;
                 net.Write(bytes, 0, bytes.Length);
@@ -327,6 +358,12 @@ namespace Blendity.LiveLink
                 }
                 Pump();
             }
+            catch (LiveLinkApplier.PairingChanged e)
+            {
+                // A reconnect cannot resolve competing ownership without review.
+                Held = true;
+                Disconnect(e.Message);
+            }
             catch (Exception e)
             {
                 Disconnect("Stopped: " + e.Message);  // (a bad message must not leave a dead update with the socket open)
@@ -336,28 +373,65 @@ namespace Blendity.LiveLink
 
         /// <summary>Applies whole messages, reading more only when none is buffered, until the budget is spent; then what
         /// waits for meshes to settle (asset writes and collider cooking).</summary>
+        // Keep the usual cadence for later saves. During the first import,
+        // reserve room for editor input and yield between indivisible asset operations.
+        static double ImportBudget(bool editing, bool busy) => editing ? 5 : busy ? 10 : 30;
+
         static void Pump()
         {
             Applier.ExpireVolumes(EditorApplication.timeSinceStartup);
-            PumpMessages();
-            Applier?.Settle();
+            var clock = Stopwatch.StartNew();
+            bool initial = Applier.InitialImport;
+            double budget = initial ? ImportBudget(GUIUtility.hotControl != 0 || EditorGUIUtility.editingTextField,
+                EditorApplication.isUpdating || EditorApplication.isCompiling) : BudgetMs;
+            PumpMessages(clock, budget);
+            if (Applier == null) return;
+            if (Applier.InitialImport)
+                Applier.SettleInitial(() => clock.Elapsed.TotalMilliseconds >= budget);
+            else Applier.Settle();
         }
 
-        static void PumpMessages()
+        static void PumpMessages(Stopwatch clock, double budget)
         {
-            var clock = Stopwatch.StartNew();
-            while (Connected && !Paused && clock.Elapsed.TotalMilliseconds < BudgetMs)
+            while (Connected && !Paused && clock.Elapsed.TotalMilliseconds < budget)
             {
-                var m = stream.Next();
+                var m = nextMessage ?? stream.Next();
+                nextMessage = null;
                 if (m != null)
                 {
-                    Applier.Apply(m);
-                    Messages++;
+                    if (m.Type != "ll125" && m.Type != "sync126" && m.Type != "save1549" &&
+                        m.Type != "savedAck1549" && m.Type != "referencePoll127")
+                        SavedReferences.BeforeIncoming();
+                    if (budget > BudgetMs && Applier.CanBatchBase(m))
+                        ApplyInitialBatch(m, clock, budget);
+                    else
+                    {
+                        Applier.ApplyIncoming(m);
+                        Messages++;
+                    }
                     continue;
                 }
                 if (!ReadAvailable())
                     return;
             }
+        }
+
+        static void ApplyInitialBatch(LiveLinkMessage first, Stopwatch clock, double budget)
+        {
+            var batch = new System.Collections.Generic.List<LiveLinkMessage> { first };
+            while (batch.Count < LiveLinkApplier.InitialBatchLimit && clock.Elapsed.TotalMilliseconds < budget)
+            {
+                var next = stream.Next();
+                if (next == null) break;
+                if (!Applier.CanBatchBase(next) || batch.Exists(m => m.Json.GetId("id") == next.Json.GetId("id")))
+                {
+                    nextMessage = next;
+                    break;
+                }
+                batch.Add(next);
+            }
+            Applier.ApplyInitialBatch(batch);
+            Messages += batch.Count;
         }
 
         /// <summary>More bytes into the stream: false when none are waiting (or Blendity closed the connection).</summary>

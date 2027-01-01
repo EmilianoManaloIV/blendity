@@ -93,16 +93,7 @@ Cli::Cli(const gh::Commands *commands)
 gh::Output Cli::run(std::vector<std::string> args, const std::atomic<bool> *cancel) const {
   if (executable_.empty() || cancelled(cancel)) return {-1, {}};
   gh::Env environment;
-  for (const char *key : {"GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN",
-                          "GH_DEBUG", "GH_REPO", "GH_FORCE_TTY", "DEBUG", "GH_HTTP_UNIX_SOCKET", "SSLKEYLOGFILE",
-                          "GH_EDITOR", "GH_BROWSER"})
-    environment[key] = std::nullopt;
-  environment["GH_HOST"] = "github.com";
-  environment["GH_PROMPT_DISABLED"] = "1";
-  environment["GH_NO_UPDATE_NOTIFIER"] = "1";
-  environment["GH_NO_EXTENSION_UPDATE_NOTIFIER"] = "1";
-  environment["GH_NO_TELEMETRY"] = "1";
-  environment["GH_PAGER"] = "cat";
+  gh::configure_cli_environment(environment);
   args.insert(args.begin(), executable_);
   return commands_.run(args, environment, cancel);
 }

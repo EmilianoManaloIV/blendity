@@ -7,6 +7,7 @@
 #include "../src/render/probe_sh.h"
 #include "../src/render/tetrahedra.h"
 #include "../src/render/unity_lightmaps.h"
+#include "../src/editor/ll125/ll125_charts.h"
 #include "../src/scene/unity_scene.h"
 #include "../src/render/light_pick.h"
 #include "../src/render/sampler.h"
@@ -528,12 +529,12 @@ static void round35_tests() {
     d.valid[0] = 0;
     light_volume_fit(d, dark, one, sh);
     CHECK(sh.validity[0] == 1.0f);  // (inside geometry: 1, which the package fills from its neighbours)
-    /* Unity's axes: x reversed, L1's x negated - and back. */
+    /* The old mirror cancelled in a round trip but reversed the actual package lighting. Check each boundary. */
     LightVolumeSH grid;
     grid.res[0] = 2, grid.res[1] = 1, grid.res[2] = 1;
     grid.l0 = {Vec3(1, 0, 0), Vec3(2, 0, 0)}, grid.l1r = {Vec3(0.5f, 0.25f, 0), Vec3(0)}, grid.l1g = grid.l1b = {Vec3(0), Vec3(0)}, grid.validity = {1, 0};
     const LightVolumeSH u = light_volume_to_unity(grid), back = light_volume_from_unity(u);
-    CHECK(u.l0[0].x == 2.0f && u.l1r[1].x == -0.5f && u.l1r[1].y == 0.25f && u.validity[0] == 0.0f);
+    CHECK(u.unity_axes && !back.unity_axes && u.bytes() == grid.bytes());
     CHECK(back.l0[0].x == 1.0f && back.l1r[0].x == 0.5f && back.checksum() == grid.checksum());
     /* The package's textures (RGBAHalf, its packing: L1 times 1.65) read back to the SH they hold. */
     auto half = [](float f) {  // (exact for these values: 0, 0.5, 1, 2 and their multiples of 1.65's halves)
@@ -552,6 +553,7 @@ static void round35_tests() {
     CHECK(light_volume_from_textures(tex({1.0f, 0.5f, 2.0f, 1.65f}), tex({3.3f, 0.0f, 0.0f, 0.0f}), tex({0.0f, 0.0f, 0.0f, 0.0f}), read, why));
     std::printf("    read back: L0 (%g %g %g), L1 red (%g %g %g) %s\n", read.l0[0].x, read.l0[0].y, read.l0[0].z, read.l1r[0].x, read.l1r[0].y, read.l1r[0].z, why.c_str());
     CHECK(read.unity_axes && read.l0[0].y == 0.5f && std::fabs(read.l1r[0].x - 2.0f) < 2e-3f && std::fabs(read.l1r[0].z - 1.0f) < 2e-3f);
+    CHECK(light_volume_from_unity(read).bytes() == read.bytes());
     CHECK(!light_volume_from_textures(tex({1, 1, 1, 1}), "not a texture", tex({1, 1, 1, 1}), read, why));
     /* The file: saved, read back equal; one byte changed, refused by its checksum. */
     const std::string path = fs::join(test_dir(), "lv_bakes.bin");
@@ -12107,30 +12109,68 @@ static void tests_round507_te() {
     r507te::bake_until_landed(ed, scene);
     CHECK(!ed.baking_for_test() && !ed.lighting_data_for_test().empty());
     const std::string dir = ed.lighting_dir_for_test();
-    const auto pages = r507_pages(ed);
+    const LightingData baked = ed.lighting_data_for_test();
     const bool moving = ed.lighting_moving_for_test();
-    ed.command("save " + scene2);
-    const std::string dir2 = ed.lighting_dir_for_test();
+    // Save As changes the live path only after the worker succeeds. Checking
+    // lighting_dir immediately can accidentally check the original bake twice.
+    const std::string expected = resolve_asset_path(scene2);
+    const std::string dir2 = fs::join(fs::parent(expected), fs::stem(expected));
     CHECK(dir2 != dir);
-    /* Round 569: until the Save As has landed and the bake's files have moved, not the move and then a fixed 20 frames.
-     * The save is written on a worker and the lightmaps go next to the new file from one of two places: the move's
-     * poll, when the files were still on their way at the Save As (the scene is elsewhere by then), or the save's own
-     * landing, when the move had already finished in the frame the bake landed. Which it is depends on how fast the
-     * move's thread ran; in the second case the worker had 20 quick frames to write the scene, and on a loaded machine
-     * it had not - no LightingData.bin yet (failed once in a group run, 5 of 5 alone). Both orders are still what the
-     * test pins; it now waits on the jobs' state, as round 511 made its neighbour below do. */
+    if (dir2 == dir || dir2.empty()) return;
+    r507te::drop(dir2, scene2);
+    ed.command("save " + scene2);
     int frames = 0;
-    ed.step_frame_headless();
-    for (; frames < 5000 && (ed.save_job_running_for_test() || ed.lighting_moving_for_test()); frames++)
-      ed.step_frame_headless(), std::this_thread::sleep_for(std::chrono::milliseconds(2));
-    for (int i = 0; i < 4; i++) ed.step_frame_headless();  // (the frame that lands the save, and the move's poll after it)
+    for (; frames < 5000 && (ed.file_jobs_running() || ed.lighting_moving_for_test()); frames++) {
+      ed.step_frame_headless();
+      std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    }
     std::printf("    files still moving at the Save As: %s; the save and the move done after %d frame(s)\n", moving ? "yes" : "no", frames);
-    CHECK(!ed.save_job_running_for_test() && !ed.lighting_moving_for_test());
+    CHECK(!ed.file_jobs_running() && !ed.lighting_moving_for_test());
+    CHECK(ed.scene().path == expected);
+    CHECK(ed.lighting_dir_for_test() == dir2);
+    const auto &recent = ed.recent_scenes_for_test();
+    CHECK(recent.size() >= 2 && recent.front() == expected && recent[1] == resolve_asset_path(scene));
+    std::error_code ec;
+    CHECK(std::filesystem::file_size(std::filesystem::u8path(expected), ec) > 0 && !ec);
+    CHECK(std::filesystem::file_size(std::filesystem::u8path(fs::join(dir2, "LightingData.bin")), ec) > 0 && !ec);
     const auto after = r507_pages(ed);
     std::printf("    new folder %s: LightingData.bin %d\n", dir2.c_str(), (int)fs::exists(fs::join(dir2, "LightingData.bin")));
     CHECK(fs::exists(fs::join(dir2, "LightingData.bin")));
-    CHECK(after.size() == pages.size());
+    CHECK(after.size() == baked.pages.size());
+    LightingData disk;
+    std::string error;
+    CHECK(disk.load(dir2, error));
+    auto check_hdr = [](const std::vector<Lightmap> &original, const std::vector<Lightmap> &loaded) {
+      CHECK(!original.empty() && loaded.size() == original.size());
+      for (size_t k = 0; k < std::min(original.size(), loaded.size()); k++) {
+        const Lightmap &a = original[k], &b = loaded[k];
+        CHECK(a.width > 0 && a.height > 0 && b.width == a.width && b.height == a.height);
+        CHECK(a.texels.size() == (size_t)a.width * a.height && b.texels.size() == a.texels.size());
+        // RGBE stores a shared exponent. Use the same tolerance as the reopen test below.
+        bool match = true;
+        for (size_t i = 0; i < std::min(a.texels.size(), b.texels.size()); i++) {
+          const Vec3 d = a.texels[i] - b.texels[i];
+          match &= std::fabs(d.x) < 0.05f && std::fabs(d.y) < 0.05f && std::fabs(d.z) < 0.05f;
+        }
+        CHECK(match);
+      }
+    };
+    check_hdr(baked.pages, disk.pages);
+    check_hdr(baked.dir_pages, disk.dir_pages);
     CHECK(!fs::exists(dir + ".baking") && !fs::exists(dir2 + ".baking"));
+    // An existing directory passes the console's existence check but cannot be replaced by a scene.
+    const auto before_failure = recent;
+    const std::string invalid = fs::join(dir2, "Invalid.scene");
+    CHECK(fs::make_dirs(invalid));
+    ed.command("save " + invalid);
+    CHECK(ed.file_jobs_running());
+    for (int i = 0; i < 5000 && ed.file_jobs_running(); i++) {
+      ed.step_frame_headless();
+      std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    }
+    CHECK(!ed.file_jobs_running());
+    CHECK(std::filesystem::is_directory(std::filesystem::u8path(invalid), ec));
+    CHECK(ed.scene().path == expected && ed.recent_scenes_for_test() == before_failure);
     r507te::drop(dir, scene);
     r507te::drop(dir2, scene2);
   });
@@ -13584,7 +13624,36 @@ static void tests_light_modifiers_0986() {
 }
 
 
+static void tests_padding1578() {
+  test("Lightmap Padding keeps the first island clear of every page edge for Live Link", [] {
+    BakeSettings settings;
+    settings.texels_per_unit = 48;
+    settings.max_size = 512;
+    settings.padding = 4;
+    const auto floor = r35_object(1, primitives::plane(10.0f, 4), Mat4::identity());
+    LightmapLayout layout;
+    lightmap_layout({floor}, settings, layout);
+    CHECK(layout.data.pages.size() == 1 && layout.charts == 1);
+    const auto &entry = layout.data.entries.at(floor.id);
+    const auto &page = layout.data.pages.at(entry.page);
+    const auto &mesh = floor.mesh->render_mesh();
+    std::vector<ll125::ChartCorner> corners;
+    for (size_t i = 0; i < mesh.indices.size(); ++i) {
+      const auto c = mesh.tri_corner[i];
+      corners.push_back({mesh.positions[mesh.indices[i]], {}, "Floor", floor.mesh->corner_verts[c], c});
+    }
+    const auto result = ll125::verify_baked_charts(corners, entry.tri_uv, page.width, page.height, settings.padding);
+    CHECK(result.error.empty());
+    // With the old three-pixel inset, the first island reached the fourth pixel from the edge.
+    for (auto uv : entry.tri_uv) {
+      CHECK(uv.x * page.width >= settings.padding && (1 - uv.x) * page.width >= settings.padding);
+      CHECK(uv.y * page.height >= settings.padding && (1 - uv.y) * page.height >= settings.padding);
+    }
+  });
+}
+
 void run_lighting_tests() {
+  tests_padding1578();
   tests_light_modifiers_0986();
   tests_bake0898();
   tests_reflections0874();

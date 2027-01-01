@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "controller.h"
+#include "../../scene/reference_exclusion.h"
 #include "../editor.h"
 #include "../../core/edit_epoch.h"
 #include "../../scene/ac123/budget.h"
@@ -154,6 +155,7 @@ bool identify_faces(FitInput &input) {
 }  // namespace
 
 const char *body_problem(const GameObject &owner, int preset) {
+  if (reference_exclusion::excluded(owner)) return "Engine references cannot generate automatic colliders.";
   const auto profile = profile_defaults(static_cast<ProfileId>(preset));
   if (!profile.limit) return "Choose a valid preset.";
   if (owner.get<ColliderComponent>()) return "Remove the single Collider before fitting.";

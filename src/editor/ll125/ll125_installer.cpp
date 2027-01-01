@@ -1,8 +1,15 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "ll125_installer.h"
 #include "../../core/json.h"
+#include "../../core/net.h"
 
+#include <algorithm>
 #include <array>
+#include <ctime>
+#include <iterator>
+#include <mutex>
+#include <set>
+#include <sstream>
 #include <chrono>
 #include <filesystem>
 #include <fstream>
@@ -102,9 +109,156 @@ struct Change {
   Path relative;
   std::string before, after;
   bool existed;
+  bool erase = false;
 };
 
-BridgeResult apply(const Path &root, const std::vector<Change> &changes, std::string report, const std::function<bool()> &activate) {
+struct Snapshot {
+  Path folder;
+  std::string version, host, date, digest;
+  std::map<Path, std::string> files, added;
+};
+
+std::string identity(const Path &root, const std::string &engine) {
+  return "Blendity bridge 1 " + engine + " " + net::sha256(root.generic_u8string());
+}
+
+std::string utc_now() {
+  const auto stamp = std::chrono::system_clock::to_time_t(std::chrono::system_clock::now());
+  std::tm utc{};
+#ifdef _WIN32
+  gmtime_s(&utc, &stamp);
+#else
+  gmtime_r(&stamp, &utc);
+#endif
+  char date[32]{};
+  std::strftime(date, sizeof(date), "%Y-%m-%d %H:%M:%S UTC", &utc);
+  return date;
+}
+
+std::string checksum(const Path &path) {
+  return net::sha256(read_bytes(path));
+}
+
+Path saved_path(const Path &relative) {
+  return Path(relative).concat(".bak");
+}
+
+void check_relative(const Path &file) {
+  const auto name = file.generic_u8string();
+  require(!name.empty() && !file.has_root_path() && name.find_first_of(":\t\r\n\\") == std::string::npos,
+          "Unexpected backup filename.");
+  for (const auto &part : file) require(part != ".." && part != "." && !part.empty(), "Invalid backup path.");
+}
+
+std::vector<Snapshot> history(const Path &root, const std::string &engine) {
+  std::vector<Snapshot> saved;
+  if (!disk::exists(root)) return saved;
+  const std::string prefix = ".blendity-bridge-backup-";
+  for (const auto &dir : disk::directory_iterator(root)) {
+    const auto name = dir.path().filename().u8string();
+    if (name.find(prefix) != 0 || name.find_first_not_of("0123456789", prefix.size()) != std::string::npos) continue;
+    if (!disk::is_directory(dir.symlink_status()) || disk::canonical(dir.path()) != dir.path()) continue;
+    // Incomplete old installations are recovery evidence, never restore targets.
+    if (present(dir.path(), "protected.txt")) continue;
+    if (!present(dir.path(), "completed.txt") || !present(dir.path(), "snapshot.txt")) continue;
+    const auto body = read_bytes(dir.path() / "snapshot.txt");
+    Snapshot item{};
+    item.digest = net::sha256(body);
+    if (read_bytes(dir.path() / "completed.txt") != item.digest) continue;
+    std::istringstream in(body);
+    std::string line;
+    if (!std::getline(in, line) || line != identity(root, engine)) continue;
+    if (!std::getline(in, item.host) || !std::getline(in, item.version) || !std::getline(in, item.date)) continue;
+    item.folder = dir.path();
+    while (std::getline(in, line)) {
+      const auto split = line.find('\t', 1);
+      require(split != std::string::npos && (line[0] == '+' || line[0] == '='), "Incomplete backup manifest.");
+      const auto file = disk::u8path(line.substr(split + 1));
+      check_relative(file);
+      (line[0] == '+' ? item.added : item.files)[file] = line.substr(1, split - 1);
+    }
+    if (!item.files.empty()) saved.push_back(std::move(item));
+  }
+  std::sort(saved.begin(), saved.end(), [](const Snapshot &a, const Snapshot &b) {
+    return a.folder.filename() > b.folder.filename();
+  });
+  return saved;
+}
+
+// Prune only files this installer created. Never recursively delete a directory
+// that might contain extra work, redirected paths or an unrelated backup.
+void prune(const Path &root, const std::string &engine) {
+  const auto items = history(root, engine);
+  if (items.size() <= 5) return;
+  for (size_t i = 0; i < 5; ++i) {
+    for (const auto &entry : items[i].files) {
+      const auto path = saved_path(entry.first);
+      require(present(items[i].folder, path) && checksum(items[i].folder / path) == entry.second,
+              "Keeping older versions because a newer backup is incomplete.");
+    }
+  }
+  for (size_t i = 5; i < items.size(); ++i) {
+    const auto &item = items[i];
+    std::set<Path> folders;
+    for (const auto &entry : item.files) {
+      const auto path = saved_path(entry.first);
+      require(present(item.folder, path) && checksum(item.folder / path) == entry.second, "Backup has changed.");
+      for (Path p = path.parent_path(); !p.empty(); p = p.parent_path()) folders.insert(p);
+    }
+    require(present(item.folder, "rollback.txt"), "Missing rollback receipt.");
+    disk::remove(item.folder / "completed.txt");
+    for (const auto &entry : item.files) disk::remove(item.folder / saved_path(entry.first));
+    disk::remove(item.folder / "snapshot.txt");
+    disk::remove(item.folder / "rollback.txt");
+    std::error_code ec;
+    for (auto it = folders.rbegin(); it != folders.rend(); ++it) disk::remove(item.folder / *it, ec);
+    disk::remove(item.folder, ec);
+  }
+}
+
+std::string snapshot(const Path &root, const Path &dest, const Path &backup, const std::string &engine,
+                     const std::string &declared, const std::string &installed, const std::vector<Change> &changes) {
+  std::string body = identity(root, engine) + "\n" + declared + "\n" + installed + "\n" + utc_now() + "\n";
+  std::map<Path, std::string> hashes;
+  if (disk::exists(root / dest)) {
+    require(disk::canonical(root / dest) == root / dest && disk::is_directory(disk::symlink_status(root / dest)),
+            "Cannot back up redirected package.");
+    for (const auto &f : disk::recursive_directory_iterator(root / dest)) {
+      const auto relative = f.path().lexically_relative(root);
+      check_relative(relative);
+      require(!f.is_symlink() && disk::canonical(f.path()) == f.path(), "Cannot back up redirected package content.");
+      if (f.is_directory()) continue;
+      require(present(root, relative), "Package changed during backup.");
+      const auto bytes = read_bytes(f.path());
+      write_bytes(backup / saved_path(relative), bytes);
+      hashes[relative] = net::sha256(bytes);
+    }
+  }
+  for (const auto &change : changes) {
+    if (change.existed) {
+      const auto digest = net::sha256(change.before);
+      if (hashes.count(change.relative)) require(hashes.at(change.relative) == digest, "Package changed during backup.");
+      else {
+        write_bytes(backup / saved_path(change.relative), change.before);
+        hashes[change.relative] = digest;
+      }
+    } else body += "+" + net::sha256(change.after) + "\t" + change.relative.generic_u8string() + "\n";
+  }
+  for (const auto &entry : hashes) {
+    require(checksum(backup / saved_path(entry.first)) == entry.second && checksum(root / entry.first) == entry.second,
+            "Backup verification failed. Installation stopped.");
+    body += "=" + entry.second + "\t" + entry.first.generic_u8string() + "\n";
+  }
+  write_bytes(backup / "snapshot.txt", body);
+  return net::sha256(body);
+}
+
+
+BridgeResult apply(const Path &root, const std::vector<Change> &changes, std::string report, const std::function<bool()> &activate,
+                   const Path &dest, const std::string &engine, const std::string &host, const std::string &installed,
+                   bool recoverable) {
+  const bool prior_package = disk::exists(root / dest);
+  std::string digest;
   Path backup;
   size_t written = 0;
   std::vector<Path> created;
@@ -114,9 +268,13 @@ BridgeResult apply(const Path &root, const std::vector<Change> &changes, std::st
     std::string inventory;
     for (const auto &c : changes) {
       inventory += (c.existed ? "restore " : "remove ") + c.relative.generic_u8string() + "\n";
-      if (c.existed) write_bytes((backup / c.relative).concat(".bak"), c.before);
     }
     write_bytes(backup / "rollback.txt", inventory);
+    digest = snapshot(root, dest, backup, engine, host, installed, changes);
+    if (prior_package && !recoverable) {
+      write_bytes(backup / "protected.txt", "Incomplete prior package. Preserve these files for manual recovery.\n");
+      report += " | Incomplete prior installation kept for manual recovery";
+    }
     report += " | Backup " + backup.u8string();
   }
   try {
@@ -129,9 +287,18 @@ BridgeResult apply(const Path &root, const std::vector<Change> &changes, std::st
         if (disk::create_directory(parent)) created.push_back(parent);
       }
       ++written;
-      write_bytes(root / c.relative, c.after);
+      if (c.erase) require(disk::remove(root / c.relative), "Cannot remove superseded bridge file.");
+      else write_bytes(root / c.relative, c.after);
     }
     require(!activate || activate(), "Bridge activation failed");
+    if (!digest.empty() && prior_package) {
+      write_bytes(backup / "completed.txt", digest);
+      try {
+        if (recoverable) prune(root, engine);
+      } catch (const std::exception &e) {
+        report += " | Backup cleanup deferred. " + std::string(e.what());
+      }
+    }
     return {true, report};
   } catch (const std::exception &e) {
     bool restored = true;
@@ -230,11 +397,65 @@ std::string package_version(const std::string &engine, const std::string &text) 
   return field(text, "version");
 }
 
+// A partially written descriptor must not strand the artist without a restore
+// action. An intact descriptor naming a different package is still a conflict.
+std::string installed_version(const std::string &engine, const std::string &text) {
+  std::string version;
+  if (engine == "unity" || engine == "unreal") {
+    Json j;
+    try {
+      j = object(text);
+    } catch (const std::runtime_error &) {
+      return "damaged";
+    }
+    const bool unity = engine == "unity";
+    const auto name = j[unity ? "name" : "FriendlyName"].str;
+    if (name.empty()) return "damaged";
+    require(name == (unity ? "com.blendity.livelink" : "Blendity Live Link"), "Unexpected installed package.");
+    version = j[unity ? "version" : "VersionName"].str;
+  } else {
+    const auto name = field(text, engine == "godot" ? "script" : "id");
+    if (name.empty()) return "damaged";
+    require(name == (engine == "godot" ? "plugin.gd" : "blendity_livelink"), "Unexpected installed package.");
+    version = field(text, "version");
+  }
+  try {
+    number(version);
+  } catch (const std::runtime_error &) {
+    return "damaged";
+  }
+  return version;
+}
+
 }  // namespace
 
+std::vector<BridgeBackup> bridge_history(const std::string &project, const std::string &engine) try {
+  std::vector<BridgeBackup> items;
+  if (project.empty()) return items;
+  const auto root = disk::canonical(disk::u8path(project));
+  for (const auto &item : history(root, engine)) {
+    items.push_back({item.folder.filename().u8string() + "-" + item.digest,
+                     item.version + "  |  " + item.date + "  |  " + item.digest.substr(0, 8)});
+  }
+  return items;
+} catch (const std::exception &) {
+  return {};
+}
+
 BridgeResult install_bridge(const std::string &bridges, const std::string &engine, const std::string &project, BridgeAction action,
-                            const std::string &version, const std::function<bool()> &activate) try {
+                            const std::string &version, const std::function<bool()> &activate, const BridgeResult *review) {
+  return install_bridge(bridges, engine, project, action, version, activate, review, "");
+}
+
+BridgeResult install_bridge(const std::string &bridges, const std::string &engine, const std::string &project, BridgeAction action,
+                            const std::string &version, const std::function<bool()> &activate, const BridgeResult *review,
+                            const std::string &backup_id) try {
+  static std::mutex installer;
+  const std::lock_guard<std::mutex> guard(installer);
   require(!project.empty() && !bridges.empty(), "Choose a project and a bridge source");
+  if (review)
+    require(review->ok && !review->plan_digest.empty() && disk::u8path(project).is_absolute() && disk::is_directory(disk::u8path(project)),
+            "Choose an existing destination and preview again.");
   Path root = disk::absolute(disk::u8path(project));
   Path dest, manifest, entry, settings;
   std::string declared, original, enabled, minimum;
@@ -334,6 +555,14 @@ BridgeResult install_bridge(const std::string &bridges, const std::string &engin
   require(files.count(entry) && files.count(manifest), "Incomplete bridge source");
   const Path replay = disk::u8path(bridges) / "../tests/fixtures/livelink_stream.bin";
   if (engine == "unreal" && disk::is_regular_file(replay)) files["Resources/livelink_stream.bin"] = replay;
+  // Hash the same buffers used to build the write plan. Fixed-width field
+  // hashes preserve boundaries even for binary files and arbitrary paths.
+  const bool bind = action == BridgeAction::Preview || review;
+  std::string inputs;
+  if (bind) {
+    inputs = net::sha256(root.generic_u8string()) + net::sha256(engine) + net::sha256(declared) + net::sha256(bundled);
+    inputs += net::sha256(settings.generic_u8string()) + net::sha256(original) + net::sha256(enabled);
+  }
   std::vector<Change> changes;
   size_t replacements = 0;
   for (const auto &file : files) {
@@ -341,15 +570,23 @@ BridgeResult install_bridge(const std::string &bridges, const std::string &engin
     const bool exists = present(root, relative);
     auto before = exists ? read_bytes(root / relative) : "";
     auto after = read_bytes(file.second);
+    if (bind) {
+      inputs += net::sha256(relative.generic_u8string());
+      inputs += exists ? '1' : '0';
+      inputs += net::sha256(before) + net::sha256(after);
+    }
     if (exists && before == after) continue;
     replacements += exists;
     changes.push_back({relative, std::move(before), std::move(after), exists});
   }
   std::string installed = "none", state = "missing";
   if (present(root, dest / manifest)) {
-    installed = package_version(engine, read_bytes(root / dest / manifest));
-    const auto old = number(installed);
-    state = old < target ? "older" : old > target ? "newer" : changes.empty() ? "current" : "modified";
+    installed = installed_version(engine, read_bytes(root / dest / manifest));
+    if (installed == "damaged") state = "modified";
+    else {
+      const auto old = number(installed);
+      state = old < target ? "older" : old > target ? "newer" : changes.empty() ? "current" : "modified";
+    }
   } else if (replacements || disk::exists(root / dest))
     state = "modified";
   std::string report = engine + " " + (declared.empty() ? "unknown" : declared) + " | " + state + " " + installed + " -> " + bundled + " | add " +
@@ -359,12 +596,59 @@ BridgeResult install_bridge(const std::string &bridges, const std::string &engin
     report += " | enable in " + settings.u8string();
   }
   report += " | " + (root / dest).u8string();
-  if (action == BridgeAction::Preview) return {true, report};
+  if (action == BridgeAction::Preview) return {true, report, net::sha256(inputs)};
+  if (review)
+    require(review->message == report && review->plan_digest == net::sha256(inputs),
+            "Bridge or destination changed. Preview again.");
+  const bool recoverable = installed != "none" && installed != "damaged" && present(root, dest / entry);
+  if (action == BridgeAction::Restore) {
+    const auto backups = history(root, engine);
+    require(!backups.empty(), "No previous installation for this project.");
+    const auto found = std::find_if(backups.begin(), backups.end(), [&](const Snapshot &item) {
+      return backup_id.empty() || item.folder.filename().u8string() + "-" + item.digest == backup_id;
+    });
+    require(found != backups.end(), "Backup selection changed. Preview again.");
+    const auto &saved = *found;
+    require(saved.host == declared, "This backup belongs to a different engine version.");
+    require(saved.files.count(dest / manifest) && saved.files.count(dest / entry), "Incomplete package backup.");
+    changes.clear();
+    // Restore the package, preserving unrelated project settings and external files.
+    const auto inside = [&](const Path &file) {
+      const auto relative = file.lexically_relative(dest);
+      return !relative.empty() && *relative.begin() != ".." && relative != ".";
+    };
+    for (const auto &entry_file : saved.files) {
+      const auto &file = entry_file.first;
+      if (file == settings) continue;
+      require(inside(file) && present(saved.folder, saved_path(file)), "Unexpected or missing backup content.");
+      auto bytes = read_bytes(saved.folder / saved_path(file));
+      require(net::sha256(bytes) == entry_file.second, "Backup verification failed. Project left unchanged.");
+      const bool exists = present(root, file);
+      auto before = exists ? read_bytes(root / file) : "";
+      if (!exists || before != bytes) changes.push_back({file, std::move(before), std::move(bytes), exists});
+    }
+    // Older restores may span several upgrades. Remove only known installer additions.
+    std::set<Path> removed;
+    for (auto it = backups.begin(); it != std::next(found); ++it) {
+      for (const auto &addition : it->added) {
+        const auto &file = addition.first;
+        if (saved.files.count(file) || !removed.insert(file).second) continue;
+        require(inside(file), "Unexpected backup path.");
+        if (!present(root, file)) continue;
+        auto bytes = read_bytes(root / file);
+        if (net::sha256(bytes) == addition.second)
+          changes.push_back({file, std::move(bytes), "", true, true});
+        // A later edit breaks the installation receipt. Preserve that file in place.
+      }
+    }
+    return apply(root, changes, "Restored " + engine + " " + saved.version + " | " + saved.date, activate,
+                 dest, engine, declared, installed, recoverable);
+  }
   require(state != "newer", "Downgrade blocked | " + report);
   require(action == BridgeAction::Replace || state == "current" || state == "missing",
           "Review local edits first. To back up and overwrite use livelink install replace " + engine + " | " + report);
   if (!disk::exists(root)) disk::create_directories(root);
-  return apply(root, changes, report, activate);
+  return apply(root, changes, report, activate, dest, engine, declared, installed, recoverable);
 } catch (const std::exception &e) {
   return {false, e.what()};
 }

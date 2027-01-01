@@ -41,10 +41,12 @@ class Overlay:
             if any(type(msg[k]) is not int or not 0 < msg[k] <= 2048 for k in ("width", "height")):
                 raise ValueError("Unsupported preview size")
             images = bpy.data.images
-            image = texture_files.packed_png(images, bpy.app.tempdir, msg, att, msg["key"])
+            image = texture_files.packed_texture(images, bpy.app.tempdir, msg, att, msg["key"])
             try:
                 pixels = np.empty(len(image.pixels), dtype=np.float32)
                 image.pixels.foreach_get(pixels)
+                if not np.isfinite(pixels).all():
+                    raise ValueError("Non-finite texture preview")
                 data = tuple(image.size), pixels
             finally:
                 images.remove(image)
